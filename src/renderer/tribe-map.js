@@ -118,6 +118,86 @@ const TribeMap = (() => {
     for (let i = 0; i < world.tiles.length; i++) paintTile(i);
   }
 
+  // ---------- seasons: overlays painted from the tiles, faded in and out ----------
+  const SPX = 4; // overlay pixels per tile
+  let over = null, overAt = 0, overDirty = false;
+  function buildOverlays() {
+    const w = world.W * SPX, hh = world.H * SPX;
+    const mk = () => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = hh;
+      const g = c.getContext('2d');
+      return { c, g, img: g.createImageData(w, hh) };
+    };
+    const snow = mk(), autumn = mk(), bloom = mk(), dry = mk();
+    const put = (o, k, r, g, b, a) => {
+      o.img.data[k] = r;
+      o.img.data[k + 1] = g;
+      o.img.data[k + 2] = b;
+      o.img.data[k + 3] = a;
+    };
+    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
+      const tx = (x / SPX) | 0, ty = (y / SPX) | 0, i = ty * world.W + tx, t = world.tiles[i];
+      const k = (y * w + x) * 4;
+      const n = h(x * 7919 + y, 31);
+      const fx = (x % SPX) / SPX - 0.4, fy = (y % SPX) / SPX - 0.4, inCrown = fx * fx + fy * fy < 0.16;
+      if (t === T.WATER) {
+        // ice creeps out from the shore
+        const shore = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => {
+          const j = (ty + b) * world.W + tx + a;
+          return tx + a >= 0 && tx + a < world.W && ty + b >= 0 && ty + b < world.H && world.tiles[j] !== T.WATER;
+        });
+        if (shore) put(snow, k, 215, 232, 245, 150 + n * 60);
+        continue;
+      }
+      if (t === T.TREE) {
+        put(snow, k, 245, 248, 252, n < 0.55 ? 235 : 70);
+        if (inCrown || n < 0.3) {
+          const hue = h(i, 33);
+          const c = hue < 0.4 ? [214, 112, 40] : hue < 0.7 ? [226, 170, 48] : [176, 62, 38];
+          put(autumn, k, c[0], c[1], c[2], 200);
+        }
+      } else {
+        put(snow, k, 240 + n * 12, 244 + n * 10, 250, 225 + n * 30);
+        put(autumn, k, 176, 140, 64, 46);
+        put(dry, k, 196, 164, 86, t === T.FIELD ? 70 : 110);
+        if (t === T.GRASS && n > 0.985) put(bloom, k, n > 0.993 ? 250 : 240, n > 0.993 ? 250 : 170, n > 0.993 ? 240 : 200, 230);
+        if (t === T.BUSH && n > 0.8) put(bloom, k, 250, 245, 235, 230);
+      }
+    }
+    for (const o of [snow, autumn, bloom, dry]) o.g.putImageData(o.img, 0, 0);
+    over = { snow: snow.c, autumn: autumn.c, bloom: bloom.c, dry: dry.c };
+    overAt = performance.now();
+  }
+  function seasonAmounts() {
+    const se = snap.season, p = snap.seasonP || 0;
+    const ramp = (v) => Math.max(0, Math.min(1, v));
+    return {
+      snow: (se === 3 ? ramp(p / 0.15) : se === 0 ? ramp(1 - p / 0.25) : 0) * (snap.weather === 'harsh' ? 0.92 : 0.8),
+      autumn: se === 2 ? ramp(p / 0.3) : se === 3 ? ramp(1 - p / 0.15) : 0,
+      bloom: se === 0 ? Math.sin(Math.PI * p) : 0,
+      dry: snap.weather === 'drought' ? 1 : 0,
+    };
+  }
+  function drawSeason(s) {
+    if (snap.season === undefined) return;
+    if (!over || (overDirty && performance.now() - overAt > 15000)) {
+      overDirty = false;
+      buildOverlays();
+    }
+    const a = seasonAmounts();
+    ctx.save();
+    ctx.imageSmoothingEnabled = s < SPX;
+    for (const k of ['dry', 'autumn', 'bloom', 'snow']) {
+      if (a[k] <= 0.01) continue;
+      ctx.globalAlpha = a[k];
+      ctx.drawImage(over[k], sx(0), sy(0), world.W * s, world.H * s);
+    }
+    ctx.restore();
+  }
+  const flakes = Array.from({ length: 220 }, () => ({ x: Math.random(), y: Math.random(), v: 0.04 + Math.random() * 0.08, w: Math.random() * 6 }));
+
   // ---------- helpers ----------
   function resize() {
     const r = canvas.getBoundingClientRect();
@@ -145,10 +225,61 @@ const TribeMap = (() => {
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
 
+  function nearWater(x, y) {
+    if (!world || !world.tiles) return null;
+    const ix = Math.floor(x), iy = Math.floor(y);
+    let best = null, bd = 9;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+      const tx = ix + dx, ty = iy + dy;
+      if (tx < 0 || ty < 0 || tx >= world.W || ty >= world.H || world.tiles[ty * world.W + tx] !== 2) continue;
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = { x: tx + 0.5, y: ty + 0.5 }; }
+    }
+    return best;
+  }
+
   function drawPerson(pr, x, y, s, t) {
-    const [id, , , sex, age, carry, task, asleep, name] = pr;
+    const [id, , , sex, age, carry, task, asleep, name, boat] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
+    const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
+    if (boat === 1 || boat === 2 || (wet && !asleep)) {
+      // out on the water: move a fisher onto the nearest water tile, and give anyone afloat a hull
+      if (!wet) {
+        const w = nearWater(x, y);
+        if (w) { x = w.x; y = w.y; }
+      }
+      const bx = sx(x), by = sy(y), rock = Math.sin(t * 2 + id) * 0.08;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(rock + h(id, 14) * Math.PI);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath(); ctx.ellipse(r * 0.2, r * 0.25, r * 2.2, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#6e4a28';
+      ctx.beginPath(); ctx.ellipse(0, 0, r * 2.2, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4e3218';
+      ctx.beginPath(); ctx.ellipse(0, 0, r * 1.7, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+      if (boat === 2) {
+        ctx.fillStyle = '#f0ead8';
+        ctx.beginPath(); ctx.moveTo(r * 0.3, -r * 0.1); ctx.lineTo(r * 0.3, -r * 2.2); ctx.lineTo(r * 1.6, -r * 0.2); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#4e3218'; ctx.lineWidth = Math.max(1, r * 0.12);
+        ctx.beginPath(); ctx.moveTo(r * 0.3, 0); ctx.lineTo(r * 0.3, -r * 2.3); ctx.stroke();
+      }
+      ctx.restore();
+    } else if (boat === 3 && !asleep) {
+      // an ox pulling the plough ahead of its driver
+      const ox = sx(x) + r * 2.6, oy = sy(y) - r * 0.2, sw = Math.sin(t * 4 + id) * r * 0.08;
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath(); ctx.ellipse(ox + r * 0.2, oy + r * 0.3, r * 1.5, r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#7a5a3a';
+      ctx.beginPath(); ctx.ellipse(ox, oy + sw, r * 1.5, r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
+      circle(ox + r * 1.5, oy + sw, r * 0.55, '#6a4a2e');
+      ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = Math.max(1, r * 0.15);
+      ctx.beginPath(); ctx.moveTo(ox + r * 1.6, oy - r * 0.4 + sw); ctx.lineTo(ox + r * 2.1, oy - r * 0.8 + sw);
+      ctx.moveTo(ox + r * 1.6, oy + r * 0.4 + sw); ctx.lineTo(ox + r * 2.1, oy + r * 0.8 + sw); ctx.stroke();
+      ctx.strokeStyle = '#5a4228'; ctx.lineWidth = Math.max(1, r * 0.2);
+      ctx.beginPath(); ctx.moveTo(sx(x) + r * 0.5, sy(y)); ctx.lineTo(ox - r * 1.4, oy); ctx.stroke();
+    }
     const skin = SKIN[Math.floor(h(id, 11) * SKIN.length)];
     const cloth = CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
@@ -200,21 +331,38 @@ const TribeMap = (() => {
     }
   }
 
-  function drawHut(b, s, t) {
-    const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), r = s * 0.85;
-    if (!b.built) {
-      ctx.strokeStyle = '#a07a4a';
-      ctx.lineWidth = Math.max(1, s * 0.08);
-      ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(160,122,74,0.5)';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, r * 0.9, -Math.PI / 2, -Math.PI / 2 + b.progress * Math.PI * 2);
-      ctx.fill();
+  const CIVIC_COL = { shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36' };
+  const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
+  function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
+  function roofPitched(cx, cy, w, hh, c1, c2) {
+    // seen from above: two roof halves split along a ridge
+    rect(cx - w / 2, cy - hh / 2, w, hh / 2, c1);
+    rect(cx - w / 2, cy, w, hh / 2, c2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
+  }
+
+  function drawHome(style, cx, cy, s, id) {
+    const r = s * 0.85;
+    if (style === 'mud') {
+      const w = r * 1.7;
+      rect(cx - w / 2 + s * 0.12, cy - w / 2 + s * 0.15, w, w, 'rgba(0,0,0,0.3)');
+      const v = Math.round((h(id, 43) - 0.5) * 24);
+      rect(cx - w / 2, cy - w / 2, w, w, `rgb(${196 + v},${154 + v},${102 + v})`);
+      rect(cx - w / 2 + w * 0.1, cy - w / 2 + w * 0.1, w * 0.8, w * 0.8, `rgb(${180 + v},${134 + v},${84 + v})`); // flat roof
+      ctx.strokeStyle = '#8f6a40';
+      ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
+      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -w * 0.25 : w * 0.08), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
+      return;
+    }
+    if (style === 'stone') {
+      const w = r * 1.8, hh = r * 1.5;
+      rect(cx - w / 2 + s * 0.12, cy - hh / 2 + s * 0.15, w, hh, 'rgba(0,0,0,0.3)');
+      rect(cx - w / 2, cy - hh / 2, w, hh, '#8d8a82');
+      roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a');
+      rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
       return;
     }
     circle(cx + s * 0.12, cy + s * 0.15, r, 'rgba(0,0,0,0.3)');
@@ -234,6 +382,172 @@ const TribeMap = (() => {
     ctx.beginPath();
     ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  function drawCivic(b, cx, cy, s, t) {
+    const lw = Math.max(1, s * 0.05);
+    const stone = b.style === 'stone', wall = stone ? '#8d8a82' : b.style === 'mud' ? '#c49a66' : '#8b6a3e';
+    const shadow = (w, hh) => rect(cx - w / 2 + s * 0.15, cy - hh / 2 + s * 0.18, w, hh, 'rgba(0,0,0,0.3)');
+    switch (b.kind) {
+      case 'shrine': { // a ring of standing stones around a flat altar
+        circle(cx, cy, s * 0.9, 'rgba(120,110,90,0.35)');
+        for (let k = 0; k < 7; k++) {
+          const a = (k / 7) * Math.PI * 2;
+          const px = cx + Math.cos(a) * s * 0.75, py = cy + Math.sin(a) * s * 0.75;
+          rect(px - s * 0.12 + s * 0.06, py - s * 0.18 + s * 0.08, s * 0.24, s * 0.36, 'rgba(0,0,0,0.3)');
+          rect(px - s * 0.12, py - s * 0.18, s * 0.24, s * 0.36, '#b8b4a8');
+        }
+        rect(cx - s * 0.25, cy - s * 0.15, s * 0.5, s * 0.3, '#9a958a');
+        return;
+      }
+      case 'granary': { // round store on stilts
+        for (const [dx, dy] of [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]]) rect(cx + dx * s - s * 0.08, cy + dy * s - s * 0.08, s * 0.16, s * 0.16, '#5a4228');
+        circle(cx + s * 0.18, cy + s * 0.22, s * 0.75, 'rgba(0,0,0,0.3)');
+        circle(cx, cy, s * 0.75, '#d9b25a');
+        circle(cx, cy, s * 0.45, '#c79c44');
+        circle(cx, cy, s * 0.15, '#a37c30');
+        return;
+      }
+      case 'kiln': { // clay dome with a smoking vent
+        circle(cx + s * 0.15, cy + s * 0.18, s * 0.7, 'rgba(0,0,0,0.3)');
+        circle(cx, cy, s * 0.7, '#a6533a');
+        circle(cx, cy, s * 0.45, '#8c4430');
+        circle(cx, cy, s * 0.2, '#ff8a3a');
+        for (let k = 0; k < 3; k++) {
+          const ph = (t * 0.4 + k / 3) % 1;
+          ctx.globalAlpha = 0.45 * (1 - ph);
+          circle(cx + Math.sin(t + k) * s * 0.2, cy - s * (0.3 + ph * 1.6), s * (0.18 + ph * 0.35), '#cfcac2');
+          ctx.globalAlpha = 1;
+        }
+        return;
+      }
+      case 'forge': { // dark smithy with a glowing hearth
+        const w = s * 1.7;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#4a4440');
+        roofPitched(cx, cy, w * 0.9, w * 0.9, '#5e5650', '#45403c');
+        ctx.save();
+        ctx.shadowColor = '#ff8a2a';
+        ctx.shadowBlur = s * (0.6 + 0.3 * Math.sin(t * 6));
+        circle(cx + w * 0.3, cy + w * 0.3, s * 0.2, '#ffa040');
+        ctx.restore();
+        return;
+      }
+      case 'hall': { // the chief's long hall
+        const w = s * 2.8, hh = s * 1.5;
+        shadow(w, hh);
+        rect(cx - w / 2, cy - hh / 2, w, hh, wall);
+        roofPitched(cx, cy, w * 0.94, hh * 0.9, stone ? '#a0543c' : '#9a7a44', stone ? '#6e3a2a' : '#7a5e32');
+        rect(cx - s * 0.12, cy + hh / 2 - s * 0.05, s * 0.24, s * 0.3, '#3a2a1a');
+        rect(cx - w * 0.38, cy - hh / 2 - s * 0.5, s * 0.08, s * 0.55, '#5a4228'); // banner pole
+        rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5, s * 0.35, s * 0.25, clanColor((snap.settlements[b.settle - 1] || {}).clan));
+        return;
+      }
+      case 'temple': { // stone platform with columns and a raised centre
+        const w = s * 2.2;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#c8c2b2');
+        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#e2dccb');
+        for (let k = 0; k < 4; k++) {
+          const off = -w * 0.42 + k * w * 0.28;
+          for (const yy of [-w * 0.42, w * 0.42]) circle(cx + off, cy + yy, s * 0.1, '#f4efe2');
+          for (const xx of [-w * 0.42, w * 0.42]) circle(cx + xx, cy + off, s * 0.1, '#f4efe2');
+        }
+        circle(cx, cy, s * 0.18, '#d8a84a');
+        return;
+      }
+      case 'market': { // a cluster of striped awnings
+        const cols = ['#c8463a', '#3a7ac8', '#d8b03a', '#4aa06a'];
+        for (let k = 0; k < 4; k++) {
+          const dx = (k % 2 ? 0.5 : -0.5) * s, dy = (k < 2 ? -0.5 : 0.5) * s;
+          rect(cx + dx - s * 0.4 + s * 0.1, cy + dy - s * 0.35 + s * 0.12, s * 0.8, s * 0.7, 'rgba(0,0,0,0.25)');
+          rect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7, cols[(k + b.id) % 4]);
+          rect(cx + dx - s * 0.4, cy + dy - s * 0.05, s * 0.8, s * 0.1, '#f4efe2');
+        }
+        return;
+      }
+      case 'mill': { // mill house with a turning water wheel
+        const w = s * 1.5;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, wall);
+        roofPitched(cx, cy, w * 0.9, w * 0.9, '#9a7a44', '#7a5e32');
+        const wx = cx + w * 0.75, wy = cy, wr = s * 0.6;
+        ctx.strokeStyle = '#5a4228';
+        ctx.lineWidth = Math.max(1, s * 0.1);
+        ctx.beginPath();
+        ctx.arc(wx, wy, wr, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let k = 0; k < 6; k++) {
+          const a = t * 1.5 + (k / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(wx, wy);
+          ctx.lineTo(wx + Math.cos(a) * wr, wy + Math.sin(a) * wr);
+          ctx.stroke();
+        }
+        return;
+      }
+      case 'school': { // courtyard building
+        const w = s * 2;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#8a4a36');
+        rect(cx - w * 0.28, cy - w * 0.28, w * 0.56, w * 0.56, '#7a9a4a'); // yard
+        circle(cx, cy, s * 0.2, '#5a7a3a');
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = lw;
+        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
+        return;
+      }
+    }
+    drawHome(b.style, cx, cy, s, b.id);
+  }
+
+  let snowNow = 0;
+  function roofSnow(b, cx, cy, s) {
+    if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
+    ctx.save();
+    ctx.globalAlpha = snowNow * 0.5;
+    ctx.fillStyle = '#f2f5f8';
+    const r = s * (b.kind === 'hut' ? 0.6 : b.kind === 'hall' ? 0.9 : 0.65);
+    if (b.kind === 'hut' && b.style === 'hide' || b.kind === 'granary' || b.kind === 'kiln') {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (b.kind === 'hall') ctx.fillRect(cx - r * 1.3, cy - r * 0.65, r * 2.6, r * 1.3);
+    else ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+  }
+
+  function drawHut(b, s, t) {
+    const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), r = s * 0.85 * (b.kind === 'hut' ? 1 : 1.2);
+    if (!b.built) {
+      ctx.strokeStyle = '#a07a4a';
+      ctx.lineWidth = Math.max(1, s * 0.08);
+      ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
+      ctx.beginPath();
+      if (b.kind === 'hut' && b.style === 'hide') ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      else ctx.rect(cx - r, cy - r, r * 2, r * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(160,122,74,0.5)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, r * 0.9, -Math.PI / 2, -Math.PI / 2 + b.progress * Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    if (b.kind === 'hut') {
+      // nudge and resize each home a little so a town does not look stamped out
+      const jx = (h(b.id, 40) - 0.5) * 0.5 * s, jy = (h(b.id, 41) - 0.5) * 0.5 * s, k = 0.85 + h(b.id, 42) * 0.3;
+      ctx.save();
+      ctx.translate(cx + jx, cy + jy);
+      ctx.scale(k, k);
+      drawHome(b.style, 0, 0, s, b.id);
+      roofSnow(b, 0, 0, s);
+      ctx.restore();
+    } else {
+      drawCivic(b, cx, cy, s, t);
+      roofSnow(b, cx, cy, s);
+    }
   }
 
   function drawFire(st, s, t, night) {
@@ -327,16 +641,28 @@ const TribeMap = (() => {
   function drawRoads(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = '#c9a070';
-    ctx.lineWidth = Math.max(1.2, s * 0.25);
-    ctx.setLineDash([Math.max(3, s * 0.8), Math.max(3, s * 0.6)]);
     for (const st of snap.settlements) {
       if (!st.parent) continue;
       const p = snap.settlements[st.parent - 1];
+      const paved = st.roads && p.roads;
       ctx.beginPath();
       ctx.moveTo(sx(p.x), sy(p.y));
       ctx.lineTo(sx(st.x), sy(st.y));
-      ctx.stroke();
+      if (paved) {
+        // a paved road: dark edge, pale stone top
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#6a6458';
+        ctx.lineWidth = Math.max(2.4, s * 0.5);
+        ctx.stroke();
+        ctx.strokeStyle = '#bdb6a4';
+        ctx.lineWidth = Math.max(1.4, s * 0.34);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = '#c9a070';
+        ctx.lineWidth = Math.max(1.2, s * 0.25);
+        ctx.setLineDash([Math.max(3, s * 0.8), Math.max(3, s * 0.6)]);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -489,6 +815,8 @@ const TribeMap = (() => {
     ctx.imageSmoothingEnabled = s < TPX;
     ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
     ctx.imageSmoothingEnabled = true;
+    drawSeason(s);
+    snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
     const far = Math.min(1, Math.max(0, (MID * 1.3 - s) / (MID * 0.5))); // 1 when fully in world view
@@ -504,8 +832,10 @@ const TribeMap = (() => {
     } else if (far < 1) {
       ctx.globalAlpha = 1 - far;
       for (const b of snap.buildings) if (b.built) {
-        ctx.fillStyle = '#8b6a3e';
-        ctx.fillRect(sx(b.x) + s * 0.1, sy(b.y) + s * 0.1, Math.max(1.5, s * 0.8), Math.max(1.5, s * 0.8));
+        const big = b.kind !== 'hut';
+        ctx.fillStyle = big ? (CIVIC_COL[b.kind] || '#d8c8a0') : STYLE_COL[b.style] || '#8b6a3e';
+        const z = Math.max(big ? 2.5 : 1.5, s * (big ? 1.4 : 0.8));
+        ctx.fillRect(sx(b.x + 0.5) - z / 2, sy(b.y + 0.5) - z / 2, z, z);
       }
       ctx.globalAlpha = 1;
     }
@@ -574,7 +904,19 @@ const TribeMap = (() => {
     ctx.restore();
     if (mid > 0) drawLabels(s, mid, false);
 
-    if (snap.rain) {
+    if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
+      // falling snow
+      const n = snap.weather === 'harsh' ? flakes.length : flakes.length * 0.45;
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let k = 0; k < n; k++) {
+        const d = flakes[k];
+        d.y += d.v * dt;
+        if (d.y > 1) d.y -= 1;
+        const x = (d.x + Math.sin(performance.now() / 900 + d.w) * 0.01) * W, y = d.y * H;
+        ctx.fillRect(x, y, d.w > 3 ? 2 : 1.5, d.w > 3 ? 2 : 1.5);
+      }
+    }
+    if (snap.rain || snap.weather === 'flood') {
       ctx.strokeStyle = 'rgba(180,210,255,0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -702,12 +1044,14 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null };
       buildTerrain();
+      over = null;
       prevPos.clear();
       curPos.clear();
     },
     update(s) {
       if (!world) return;
       if (s.tileChanges) {
+        if (s.tileChanges.length) overDirty = true;
         for (const [i, t, r] of s.tileChanges) {
           world.tiles[i] = t;
           world.res[i] = r;

@@ -206,3 +206,24 @@ test('fish are finite: water near a fishing settlement is depleted compared with
   assert.ok(nearCap > 0, 'settlement should be near water');
   assert.ok(near / nearCap < (all / allCap) * 0.8, `near ${near / nearCap} vs wild ${all / allCap}`);
 });
+
+test('nothing grows in winter, and the year turns through four seasons', () => {
+  const s = S.newTribe(0, 3);
+  while (S.snapshot(s).season !== 3 || s.tick % S.DAY > 5) S.step(s);
+  // strip every bush far from people, then run the winter
+  const far = [];
+  for (let i = 0; i < s.tiles.length; i++) {
+    if (s.tiles[i] !== S.T.BUSH) continue;
+    const x = i % S.W, y = (i / S.W) | 0;
+    if (s.people.every((p) => Math.hypot(p.x - x, p.y - y) > 30)) {
+      s.res[i] = 0;
+      far.push(i);
+    }
+  }
+  for (let k = 0; k < S.DAY - 10; k++) S.step(s);
+  assert.equal(S.snapshot(s).seasonName, 'winter');
+  assert.equal(far.reduce((a, i) => a + s.res[i], 0), 0, 'bushes regrew in winter');
+  for (let k = 0; k < S.DAY; k++) S.step(s);
+  assert.equal(S.snapshot(s).seasonName, 'spring');
+  assert.ok(far.reduce((a, i) => a + s.res[i], 0) > 0, 'bushes should regrow in spring');
+});

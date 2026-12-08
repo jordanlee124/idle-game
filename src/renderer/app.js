@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', season: '❄', weather: '☁', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -17,6 +17,13 @@ function render(snap) {
   TribeMap.update(snap);
   $('day').textContent = snap.day;
   $('year').textContent = snap.year;
+  if (snap.seasonName) {
+    const WX = { drought: '☁ Drought', harsh: '❄ Harsh winter', flood: '🌊 Floods' };
+    const ICON = { spring: '🌱', summer: '☀', autumn: '🍂', winter: '❄' };
+    $('season').textContent = `${ICON[snap.seasonName]} ${snap.seasonName[0].toUpperCase() + snap.seasonName.slice(1)}`;
+    $('weather').textContent = WX[snap.weather] || '';
+    $('seasonBadge').className = `season-badge ${snap.seasonName} ${snap.weather || ''}`;
+  }
   $('clock').textContent = snap.night ? '☾' : '☀';
   $('pop').textContent = snap.pop;
   for (const b of $('speed').querySelectorAll('button')) b.classList.toggle('on', Number(b.dataset.s) === snap.speed);

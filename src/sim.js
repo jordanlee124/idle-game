@@ -8,6 +8,10 @@
 const TICK_MS = 250;
 const DAY = 480; // ticks per day (2 real minutes)
 const YEAR = DAY * 4; // 8 real minutes
+const SEASONS = ['spring', 'summer', 'autumn', 'winter']; // each season is one day, so a year is 4 days
+const GROW = [1.35, 1.2, 0.75, 0]; // how fast plants and crops grow in each season
+const seasonOf = (s) => Math.floor((s.tick % YEAR) / DAY);
+const weatherNow = (s) => (s.weather && s.weather.until > s.tick ? s.weather.kind : '');
 const NIGHT_START = 0.76; // fraction of the day when people go to sleep
 const W = 260;
 const H = 180;
@@ -336,6 +340,7 @@ function newTribe(now = Date.now(), seed) {
     generation: 1,
     rainUntil: -1,
     fertilityUntil: -1,
+    weather: null,
     log: [],
     fishV: 1,
     dirty: [], // tile indices changed since the renderer last synced
@@ -854,10 +859,11 @@ function act(s, p, task) {
       if (!site || site.built) return true;
       if (!walk(s, p, task.tx, task.ty)) return false;
       site.work += 1 / workMul(s, kx);
-      if (site.work < 40) return false;
+      if (site.work < (site.type === 'hut' ? 40 : CIVIC_WORK)) return false;
       site.built = true;
       addKnowledge(s, 2, p, 'build');
-      moveIntoHut(s, site);
+      if (site.type === 'hut') moveIntoHut(s, site);
+      else log(s, `The people of ${st.name} finished ${CIVIC.find((c) => c.kind === site.type).name}.`, 'build');
       return true;
     }
   }
@@ -890,16 +896,71 @@ function moveIntoHut(s, hut) {
   log(s, `${head.name}'s family moved into a new hut.`, 'build');
 }
 
+// How a group builds homes: hide and branches, then mudbrick, then cut stone.
+const homeStyle = (c) => (c.techs.masonry ? 'stone' : c.techs.mudbrick ? 'mud' : 'hide');
+
+// Buildings a settlement puts up once it knows how and is big enough. First listed, first built.
+const CIVIC = [
+  { kind: 'shrine', tech: 'burial', pop: 8, name: 'a shrine' },
+  { kind: 'granary', tech: 'granary', pop: 10, name: 'a granary' },
+  { kind: 'kiln', tech: 'kiln', pop: 14, name: 'a kiln' },
+  { kind: 'forge', tech: 'copper', pop: 18, name: 'a forge' },
+  { kind: 'hall', tech: 'chiefdom', pop: 22, name: "a chief's hall" },
+  { kind: 'mill', tech: 'watermill', pop: 22, name: 'a watermill', water: true },
+  { kind: 'temple', tech: 'temples', pop: 28, name: 'a temple' },
+  { kind: 'market', tech: 'coinage', pop: 30, name: 'a market' },
+  { kind: 'school', tech: 'schools', pop: 34, name: 'a school' },
+];
+const CIVIC_WOOD = 14, CIVIC_WORK = 80;
+const nearWater = (s, x, y, r) => {
+  for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (inMap(x + dx, y + dy) && s.tiles[idx(x + dx, y + dy)] === T.WATER) return true;
+  return false;
+};
+
 function planHut(s, st) {
   const kx = clanOfSt(s, st);
-  if (!kx.techs.shelter || !st.homeless || s.buildings.some((b) => !b.built && b.settle === st.id)) return;
-  const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, (i, x, y) => {
+  if (s.buildings.some((b) => !b.built && b.settle === st.id)) return;
+  const free = (minD, maxD, extra) => (i, x, y) => {
     if (s.tiles[i] !== T.GRASS) return false;
-    if (Math.hypot(x - st.x, y - st.y) < 3) return false;
+    const d = Math.hypot(x - st.x, y - st.y);
+    if (d < minD || d > maxD) return false;
+    if (extra && !extra(x, y)) return false;
     return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
-  }, 25);
+  };
+  if (kx.techs.shelter && st.homeless) {
+    const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, free(3, 99), 25);
+    if (!spot) return;
+    s.buildings.push({ id: s.nextId++, type: 'hut', style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null });
+    return;
+  }
+  // everyone housed: put up the next public building, close to the fire
+  if (st.wood < 6) return;
+  const have = new Set(s.buildings.filter((b) => b.settle === st.id).map((b) => b.type));
+  const next = CIVIC.find((c) => !have.has(c.kind) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)));
+  if (!next) return;
+  const spot = next.water
+    ? nearestTile(s, st.x, st.y, free(2.5, 14, (x, y) => nearWater(s, x, y, 1)), 14)
+    : nearestTile(s, st.x + (rnd(s) - 0.5) * 3, st.y + (rnd(s) - 0.5) * 3, free(2.5, 9), 10);
   if (!spot) return;
-  s.buildings.push({ id: s.nextId++, type: 'hut', settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null });
+  s.buildings.push({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null });
+}
+
+// Once a day, a settlement whose people have learned to build better rebuilds one old home.
+function rebuildHomes(s) {
+  for (const st of s.settlements) {
+    if (!st.pop || st.wood < 4) continue;
+    const want = homeStyle(clanOfSt(s, st));
+    if (want === 'hide') continue;
+    const old = s.buildings.find((b) => b.built && b.settle === st.id && (b.style || 'hide') !== want && (b.style || 'hide') !== 'stone');
+    if (!old) continue;
+    old.style = want;
+    st.wood -= 4;
+    st.styled = st.styled || {};
+    if (!st.styled[want]) {
+      st.styled[want] = true;
+      log(s, `${st.name} is rebuilding its homes in ${want === 'stone' ? 'cut stone' : 'mudbrick'}.`, 'build');
+    }
+  }
 }
 
 function kin(s, a, b) {
@@ -907,6 +968,41 @@ function kin(s, a, b) {
   if (a.father && (a.father === b.father || a.father === b.id)) return true;
   if (b.mother === a.id || b.father === a.id) return true;
   return false;
+}
+
+// A new season begins each day. Sometimes it brings bad weather.
+function seasonWeather(s) {
+  const se = seasonOf(s);
+  const main = s.settlements.filter((t) => t.pop).sort((a, b) => b.pop - a.pop)[0];
+  if (!main) return;
+  if (se === 3 && !s.sawWinter) {
+    s.sawWinter = true;
+    log(s, 'Winter came. Nothing grows until spring, and the people live on what they stored.', 'season');
+  }
+  if (se === 1 && rnd(s) < 0.14) {
+    s.weather = { kind: 'drought', until: s.tick + Math.floor(DAY * 1.5) };
+    log(s, `Drought. No rain has fallen on ${main.name} for weeks and the berries are shrivelling.`, 'weather');
+  } else if (se === 3 && rnd(s) < 0.18) {
+    s.weather = { kind: 'harsh', until: s.tick + DAY };
+    log(s, 'A harsh winter. Snow lies deep and the cold is bitter.', 'weather');
+  } else if (se === 0 && rnd(s) < 0.12) {
+    s.weather = { kind: 'flood', until: s.tick + Math.floor(DAY * 0.5) };
+    // fields close to water lose their crops; ditches drain some of it away
+    let lost = 0;
+    for (let i = 0; i < s.tiles.length; i++) {
+      if (s.tiles[i] !== T.FIELD || s.res[i] <= 1) continue;
+      const x = i % W, y = (i / W) | 0;
+      let wet = false;
+      for (let dy = -2; dy <= 2 && !wet; dy++) for (let dx = -2; dx <= 2; dx++) if (inMap(x + dx, y + dy) && s.tiles[idx(x + dx, y + dy)] === T.WATER) { wet = true; break; }
+      if (!wet) continue;
+      const near = s.settlements.filter((t) => t.pop).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+      if (near && clanOfSt(s, near).techs.irrigation && rnd(s) < 0.6) continue;
+      s.res[i] = 1;
+      s.dirty.push(i);
+      lost++;
+    }
+    log(s, lost ? `Spring floods. The rivers rose and ${lost} field${lost > 1 ? 's were' : ' was'} washed out.` : 'Spring floods. The rivers rose, but no fields were lost.', 'weather');
+  }
 }
 
 function dailyEvents(s) {
@@ -979,8 +1075,10 @@ function dailyEvents(s) {
   }
   spreadKnowledge(s);
   watchFish(s);
+  rebuildHomes(s);
   // wildlife and plants
-  if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < 0.5) spawnDeer(s);
+  if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
+  seasonWeather(s);
   splitSettlements(s);
   for (let k = 0; k < 30; k++) {
     // forests creep back
@@ -1297,7 +1395,8 @@ function step(s) {
   claimed.clear();
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
 
-  const rain = s.rainUntil > s.tick ? 3 : 1;
+  const wx = weatherNow(s);
+  const rain = (s.rainUntil > s.tick ? 3 : 1) * GROW[seasonOf(s)] * (wx === 'drought' ? 0.25 : 1);
   // plants grow, helped by what the nearest tribe group knows
   if (s.tick % 10 === 0) {
     const own = ownerGrid(s);
@@ -1323,10 +1422,20 @@ function step(s) {
   for (const p of [...s.people]) {
     const asleep = p.task && p.task.asleep;
     const kx = kp(s, p);
-    p.hunger -= asleep ? 0.06 : 0.12;
+    const winter = seasonOf(s) === 3, harsh = wx === 'harsh';
+    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1);
+    // winter nights: a roof and a fire keep the cold out
+    if (asleep && winter && kx.techs.fire) {
+      const a = ageYears(s, p);
+      p.health -= 0.012 * fxOf(kx).cold * (harsh ? 2.5 : 1) * (p.home ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
+      if (p.health <= 0) {
+        die(s, p, 'the winter cold');
+        continue;
+      }
+    }
     // without fire, nights are cold; clothing helps
     if (asleep && !kx.techs.fire) {
-      p.health -= 0.03 * fxOf(kx).cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1);
+      p.health -= 0.03 * fxOf(kx).cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
       if (p.health <= 0) {
         die(s, p, 'the cold');
         continue;
@@ -1417,7 +1526,7 @@ function newPair(s) {
 const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
-  haul: 'Carrying wood', build: 'Building a hut',
+  haul: 'Carrying wood', build: 'Building',
 };
 
 function personView(s, p) {
@@ -1455,7 +1564,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)) })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,
@@ -1466,10 +1575,20 @@ function snapshot(s) {
       return { id: u.id, name: u.name, level: l, max: u.max, now: l ? u.desc(l) : 'Not yet blessed', next: maxed ? null : u.desc(l + 1), cost: maxed ? null : upgradeCost(s, u), ok: !maxed && s.faith >= upgradeCost(s, u) };
     }),
     rain: s.rainUntil > s.tick, fertile: s.fertilityUntil > s.tick,
+    season: seasonOf(s), seasonName: SEASONS[seasonOf(s)], seasonP: (s.tick % DAY) / DAY, weather: weatherNow(s),
     // compact per-person data for drawing: id, x, y, sex, age, carrying, task, asleep, name
-    people: s.people.map((p) => [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name]),
+    // compact per-person data: id, x, y, sex, age, carrying, task, asleep, name, boat (0 none, 1 canoe, 2 sail, 3 ox plough)
+    people: s.people.map((p) => {
+      let boat = 0;
+      if (p.task && p.task.type === 'fish' && p.task.stage === 'work') {
+        const c = kp(s, p);
+        boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
+      } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
+
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat];
+    }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
-    buildings: s.buildings.map((b) => ({ id: b.id, settle: b.settle, x: b.x, y: b.y, built: b.built, progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / 40) * 0.5 })),
+    buildings: s.buildings.map((b) => ({ id: b.id, settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,

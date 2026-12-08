@@ -292,3 +292,16 @@ body.widget {
 .st-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .st-actions .primary, .st-btn.primary { background: #3b2d17; }
 #landBtn.on { border-color: var(--good); color: var(--good); }
+
+/* ---------- season badge on the map ---------- */
+.season-badge {
+  position: absolute; top: 10px; left: 10px; display: flex; gap: 8px; align-items: center;
+  padding: 5px 10px; border-radius: 8px; background: rgba(20, 18, 16, 0.72); border: 1px solid var(--line);
+  font-size: 12px; pointer-events: none;
+}
+.season-badge #weather:empty { display: none; }
+.season-badge #weather { color: #f0b060; padding-left: 8px; border-left: 1px solid var(--line); }
+.season-badge.winter #season { color: #cfe4f5; }
+.season-badge.autumn #season { color: #e8a050; }
+.season-badge.spring #season { color: #a8d878; }
+.season-badge.summer #season { color: #f0d060; }
