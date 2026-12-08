@@ -1276,7 +1276,7 @@ function snapshot(s) {
   const mv = view(main);
   const adults = s.people.filter((p) => ageYears(s, p) >= 16).length;
   return {
-    tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
+    seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,

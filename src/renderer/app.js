@@ -128,14 +128,16 @@ $('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.fol
 $('centre').addEventListener('click', () => TribeMap.centre());
 $('toWidget').addEventListener('click', () => window.tribe.minimize());
 $('newPair').addEventListener('click', () => window.tribe.newPair());
-$('reset').addEventListener('click', async () => {
-  const r = await window.tribe.reset();
-  if (r) {
-    TribeMap.setWorld(r.world);
-    powersKey = '';
-    render(r.snap);
-  }
-});
+$('reset').addEventListener('click', () => Start.show({ mode: 'new', hadSave: true, fromGame: true }));
+// called by the start screen after a new world begins
+function newWorldLoaded(r) {
+  TribeMap.setWorld(r.world);
+  worldLoaded = true;
+  powersKey = '';
+  lastLogTick = -1;
+  render(r.snap);
+  TribeMap.centre();
+}
 $('openTree').addEventListener('click', (e) => {
   e.stopPropagation();
   TechTree.open();
@@ -149,8 +151,13 @@ $('awayOk').addEventListener('click', () => {
   window.tribe.awaySeen();
 });
 
+let pendingAway = null;
 function showAway(a) {
   if (!a) return;
+  if (Start.visible()) {
+    pendingAway = a; // shown once the start screen closes
+    return;
+  }
   const bits = [`You were gone ${fmtDuration(a.ms)}.`];
   if (a.skippedMs > 0) bits.push(`Only the last ${fmtDuration(a.ms - a.skippedMs)} was lived out; the rest passed in a long quiet season.`);
   bits.push(`The tribe went from ${a.popBefore} to ${a.popAfter} people: ${a.born} born, ${a.died} died${a.joined ? `, ${a.joined} joined` : ''}.`);
@@ -196,6 +203,9 @@ window.tribe.onCatchup(async (c) => {
     worldLoaded = false;
     load();
   }
+});
+window.tribe.start.info().then((info) => {
+  if (!info.skip) Start.show({ mode: 'main', hadSave: info.hadSave, version: info.version });
 });
 load();
 

@@ -90,6 +90,45 @@
     <button id="updateNow" class="small">Restart and update</button>
   </div>
 
+  <div id="start" class="start hidden">
+    <canvas id="startSky"></canvas>
+    <div class="start-body">
+      <div class="start-left">
+        <div class="start-title">Emberkin</div>
+        <div class="start-tag">Two people, an empty land, and all the time in the world.</div>
+        <nav class="start-menu">
+          <button id="stContinue" class="st-btn primary">Continue</button>
+          <button id="stNew" class="st-btn">New world</button>
+          <button id="stQuit" class="st-btn ghost">Quit</button>
+        </nav>
+        <div id="stVersion" class="start-foot muted"></div>
+      </div>
+      <div class="start-right">
+        <div id="stWorld" class="st-panel">
+          <h3>Your world</h3>
+          <div id="stSummary" class="st-summary"></div>
+          <div id="stCatch" class="st-catch hidden"><span>Living through the time you were away…</span><div class="progress"><i id="stCatchBar"></i></div></div>
+          <div class="muted small-text">Time kept passing while you were gone. Press Enter to continue.</div>
+        </div>
+        <div id="stNewPanel" class="st-panel hidden">
+          <h3>A new world</h3>
+          <canvas id="stPreview" width="260" height="180"></canvas>
+          <div class="st-seed">
+            <label for="stSeed">World seed</label>
+            <input id="stSeed" type="text" spellcheck="false" maxlength="24" placeholder="a number or any word" />
+            <button id="stReroll" class="small" title="Another random world">🎲 Another</button>
+          </div>
+          <div class="muted small-text">The same seed always makes the same land. Your tribe starts at the centre, with no fire.</div>
+          <div id="stWarn" class="st-warn hidden">This replaces your current world. It cannot be undone.</div>
+          <div class="st-actions">
+            <button id="stBack" class="ghost">Back</button>
+            <button id="stBegin" class="primary">Begin</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="tree" class="modal hidden">
     <div class="tree-card">
       <div class="tree-head">
@@ -130,6 +169,7 @@
   <script src="format.js"></script>
   <script src="tribe-map.js"></script>
   <script src="tech-tree.js"></script>
+  <script src="start.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

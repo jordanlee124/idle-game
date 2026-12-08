@@ -16,10 +16,22 @@ let tray = null;
 let quitting = false;
 let awaySummary = null; // shown once after catching up
 let catchup = null; // { done, total } while replaying missed time
+let hadSave = false; // whether this launch found an existing world
+let skipStart = false; // relaunched by an update: go straight back to the world
 const pendingTiles = new Map(); // tile changes not yet sent to the main window
 
 const savePath = () => path.join(app.getPath('userData'), 'save.json');
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
+
+// A world seed from what the player typed: a number is used as is, words are hashed.
+function seedOf(v) {
+  if (v === undefined || v === null || v === '') return Math.floor(Math.random() * 1e6);
+  const t = String(v).trim();
+  if (/^\d{1,9}$/.test(t)) return Number(t);
+  let h = 2166136261;
+  for (const ch of t.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return (h >>> 0) % 1e6;
+}
 
 // ---------- persistence ----------
 function readJson(file) {
@@ -39,7 +51,9 @@ function writeJsonAtomic(file, data) {
 function loadGame() {
   const now = Date.now();
   let raw = readJson(savePath());
-  state = sim.restore(raw, now) || sim.restore(readJson(savePath() + '.bak'), now) || sim.newTribe(now);
+  state = sim.restore(raw, now) || sim.restore(readJson(savePath() + '.bak'), now);
+  hadSave = !!state;
+  if (!state) state = sim.newTribe(now);
   const missed = now - state.lastUpdate;
   let skipped = 0;
   if (missed > CATCHUP_CAP_MS) {
@@ -87,6 +101,11 @@ let settings = { widgetPos: null, widgetAlways: false, speed: 1 };
 const SPEEDS = [0, 1, 2, 5, 10, 20];
 function loadSettings() {
   settings = { ...settings, ...(readJson(settingsPath()) || {}) };
+  if (settings.resumeAfterUpdate) {
+    skipStart = true;
+    settings.resumeAfterUpdate = false;
+    saveSettings();
+  }
 }
 function saveSettings() {
   try {
@@ -310,6 +329,8 @@ function wireIpc() {
   ipcMain.on('update:install', () => {
     if (updateState.status !== 'ready') return;
     saveGame();
+    settings.resumeAfterUpdate = true;
+    saveSettings();
     quitting = true;
     autoUpdater.quitAndInstall(true, true); // silent install, then relaunch
   });
@@ -321,20 +342,27 @@ function wireIpc() {
     return settings.speed;
   });
   ipcMain.on('main:minimize', () => mainWin && mainWin.minimize());
-  ipcMain.handle('game:reset', async () => {
-    const r = await dialog.showMessageBox(mainWin, {
-      type: 'warning',
-      buttons: ['Cancel', 'Start a new world'],
-      defaultId: 0,
-      cancelId: 0,
-      message: 'Start a new world with a new pair?',
-      detail: 'Your current tribe and world are deleted. This cannot be undone.',
-    });
-    if (r.response !== 1) return null;
-    state = sim.newTribe(Date.now());
+  // start screen
+  ipcMain.handle('start:info', () => {
+    const skip = skipStart;
+    skipStart = false;
+    return { hadSave, skip, version: app.getVersion() };
+  });
+  ipcMain.handle('start:preview', (_e, seed) => {
+    const t = sim.newTribe(Date.now(), seedOf(seed));
+    return { seed: t.seed, world: sim.worldView(t) };
+  });
+  ipcMain.handle('start:newWorld', (_e, seed) => {
+    state = sim.newTribe(Date.now(), seedOf(seed));
+    hadSave = true;
+    awaySummary = null;
     pendingTiles.clear();
     saveGame();
-    return { snap: sim.snapshot(state), world: sim.worldView(state) };
+    return { snap: { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state) };
+  });
+  ipcMain.on('start:quit', () => {
+    quitting = true;
+    app.quit();
   });
 }
 

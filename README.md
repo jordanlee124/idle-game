@@ -12,6 +12,8 @@ A living tribe that grows from two people on your desktop while you work.
 - The map has three zoom levels (scroll, or the People / Settlements / World buttons): individual people and huts; settlements with names, sizes, territories and the paths between them; and a world map with tribe groups and unexplored land.
 - Click a person (People view) to see their life, family and home; **Follow** tracks them.
 
+A start screen opens with the app: **Continue** (a summary of your world; press Enter), **New world** (type any seed or roll a random one, with a map preview; the same seed always gives the same land) and **Quit**. Time keeps running behind it. After an automatic update the app goes straight back to your world. **New world…** in the side panel opens the same screen.
+
 Saves live in `%APPDATA%\Emberkin\save.json` (every 10 seconds, with a `.bak` copy).
 
 ## Install and updates

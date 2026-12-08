@@ -8,7 +8,12 @@ contextBridge.exposeInMainWorld('tribe', {
   newPair: () => ipcRenderer.invoke('game:newPair'),
   person: (id) => ipcRenderer.invoke('game:person', id),
   awaySeen: () => ipcRenderer.send('game:awaySeen'),
-  reset: () => ipcRenderer.invoke('game:reset'),
+  start: {
+    info: () => ipcRenderer.invoke('start:info'),
+    preview: (seed) => ipcRenderer.invoke('start:preview', seed),
+    newWorld: (seed) => ipcRenderer.invoke('start:newWorld', seed),
+    quit: () => ipcRenderer.send('start:quit'),
+  },
   speed: (v) => ipcRenderer.invoke('game:speed', v),
   update: {
     get: () => ipcRenderer.invoke('update:get'),
