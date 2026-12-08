@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, dialog } = require('electron');
+const { app, powerMonitor, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const sim = require('./sim');
@@ -54,6 +54,11 @@ function loadGame() {
   state = sim.restore(raw, now) || sim.restore(readJson(savePath() + '.bak'), now);
   hadSave = !!state;
   if (!state) state = sim.newTribe(now);
+  catchUp(now);
+}
+
+// Live out time that passed without the game running: the app was closed, or the computer slept.
+function catchUp(now) {
   const missed = now - state.lastUpdate;
   let skipped = 0;
   if (missed > CATCHUP_CAP_MS) {
@@ -273,9 +278,15 @@ let owedTicks = 0;
 let lastReal = Date.now();
 function tick() {
   const now = Date.now();
-  const real = Math.min(5000, Math.max(0, now - lastReal));
+  const gap = now - lastReal;
   lastReal = now;
   if (catchup) return;
+  if (gap > 15000 && now - state.lastUpdate > 15000) {
+    // the computer slept (timers stop while it sleeps): live out the missed time like a closed app
+    catchUp(now);
+    return;
+  }
+  const real = Math.min(5000, Math.max(0, gap));
   owedTicks += (real * settings.speed) / sim.TICK_MS;
   const n = Math.min(Math.floor(owedTicks), 40 * Math.max(1, settings.speed));
   owedTicks = Math.min(owedTicks - n, 40);
@@ -415,6 +426,7 @@ if (!app.requestSingleInstanceLock()) {
       push();
     }, PUSH_EVERY_MS);
     setInterval(saveGame, SAVE_EVERY_MS);
+    powerMonitor.on('suspend', saveGame);
     setInterval(() => {
       if (!tray || catchup) return;
       tray.setToolTip(`Emberkin: ${state.people.length} people, ${Math.floor(state.faith)} faith`);

@@ -1,7 +1,7 @@
 {
   "name": "emberkin",
   "productName": "Emberkin",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "description": "A living tribe simulation that grows from two people, with a desktop corner widget.",
   "main": "src/main.js",
   "author": "Jordan",
