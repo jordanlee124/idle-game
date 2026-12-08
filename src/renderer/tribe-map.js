@@ -16,6 +16,7 @@ const TribeMap = (() => {
   let snap = null, prevPos = new Map(), curPos = new Map(), snapAt = 0;
   let deerPrev = [], deerCur = [];
   let cam = null;
+  let land = null; // land value overlay
   let follow = null; // person id the camera follows
   let selected = null;
   let onSelect = null;
@@ -33,9 +34,11 @@ const TribeMap = (() => {
   }
 
   // ---------- terrain ----------
+  // richer soil is a deeper green, poor soil yellower and paler
   function grassColor(i) {
     const n = h(i, 1);
-    return `hsl(${88 + n * 18}, ${30 + n * 8}%, ${24 + n * 5}%)`;
+    const soil = world.soil ? world.soil[i] / 9 : 0.5;
+    return `hsl(${70 + soil * 32 + n * 10}, ${24 + soil * 16 + n * 6}%, ${27 - soil * 5 + n * 4}%)`;
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
@@ -551,6 +554,12 @@ const TribeMap = (() => {
     sparks = sparks.filter((sp) => sp.life < 1);
 
     drawNight(snap.tod, s);
+    if (land) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(land.canvas, sx(0), sy(0), land.w * land.cell * s, land.h * land.cell * s);
+      ctx.restore();
+    }
     ctx.save();
     ctx.globalAlpha = 0.85;
     ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
@@ -660,8 +669,30 @@ const TribeMap = (() => {
       wireInput();
       requestAnimationFrame(frame);
     },
+    // land value overlay: poor land reddish, rich land green
+    setLand(m) {
+      if (!m) {
+        land = null;
+        return;
+      }
+      const c = document.createElement('canvas');
+      c.width = m.w;
+      c.height = m.h;
+      const g = c.getContext('2d');
+      const img = g.createImageData(m.w, m.h);
+      for (let i = 0; i < m.v.length; i++) {
+        const v = m.v[i];
+        let r, gg, b, a;
+        if (v <= 0) [r, gg, b, a] = [60, 30, 30, 90];
+        else if (v < 0.5) [r, gg, b, a] = [200, 80 + v * 2 * 120, 50, 110];
+        else [r, gg, b, a] = [200 - (v - 0.5) * 2 * 140, 200 + (v - 0.5) * 2 * 40, 60, 120 + (v - 0.5) * 2 * 50];
+        img.data.set([r, gg, b, a], i * 4);
+      }
+      g.putImageData(img, 0, 0);
+      land = { canvas: c, w: m.w, h: m.h, cell: m.cell };
+    },
     setWorld(w) {
-      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice() };
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null };
       buildTerrain();
       prevPos.clear();
       curPos.clear();

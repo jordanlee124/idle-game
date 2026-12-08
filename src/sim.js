@@ -101,25 +101,32 @@ function genWorld(s) {
   const sd = s.seed;
   const tiles = new Array(W * H).fill(T.GRASS);
   const res = new Array(W * H).fill(0);
-  const cx = W / 2, cy = H / 2;
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
-      const d = Math.hypot(x - cx, y - cy);
       const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
       let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
-      if (d < 9) wet -= 0.3;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) tiles[i] = T.WATER;
       else if (wet > 0.63) tiles[i] = T.SAND;
-      else if (forest > 0.56 && d > 4) {
+      else if (forest > 0.56) {
         tiles[i] = T.TREE;
         res[i] = 3;
-      } else if (forest > 0.47 && hash(x, y, sd + 31) < 0.07 && d > 2) {
+      } else if (forest > 0.47 && hash(x, y, sd + 31) < 0.07) {
         tiles[i] = T.BUSH;
         res[i] = 5;
       }
     }
+  s.tiles = tiles;
+  s.res = res;
+  // the first pair arrive somewhere good, not at the centre of the map
+  const start = pickStart(s);
+  s.start = start;
+  const cx = start.x, cy = start.y;
+  for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) if (tiles[idx(x, y)] === T.TREE) {
+    tiles[idx(x, y)] = T.GRASS;
+    res[idx(x, y)] = 0;
+  }
   // guarantee enough food bushes near the start
   let near = 0;
   for (let y = cy - 12; y <= cy + 12; y++) for (let x = cx - 12; x <= cx + 12; x++) if (tiles[idx(x, y)] === T.BUSH) near++;
@@ -132,8 +139,96 @@ function genWorld(s) {
       near++;
     }
   }
-  s.tiles = tiles;
-  s.res = res;
+}
+
+// ---------- land ----------
+// Soil fertility (0..1) from the seed: rich river valleys, poor dry uplands. Not saved; rebuilt from the seed.
+const soilCache = new WeakMap();
+function soilOf(s) {
+  let soil = soilCache.get(s);
+  if (soil && soil.length === W * H) return soil;
+  soil = new Float32Array(W * H);
+  const wet = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.WATER) wet[i] = 1;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      let v = fbm(x * 0.05, y * 0.05, s.seed + 51) * 1.7 - 0.45;
+      // land next to water is richer
+      let nearWater = false;
+      for (let dy = -3; dy <= 3 && !nearWater; dy++) for (let dx = -3; dx <= 3; dx++) if (inMap(x + dx, y + dy) && wet[idx(x + dx, y + dy)]) {
+        nearWater = true;
+        break;
+      }
+      if (nearWater) v += 0.25;
+      soil[idx(x, y)] = Math.max(0.05, Math.min(1, v));
+    }
+  soilCache.set(s, soil);
+  return soil;
+}
+
+// How good a place is to live, for a group that knows `techs`: fresh water, berries, timber,
+// fertile open ground (which matters far more once they farm), and fish if they can catch them.
+function landValue(s, x, y, techs = {}) {
+  if (!inMap(x, y) || x < 4 || y < 4 || x > W - 5 || y > H - 5) return -1;
+  const here = s.tiles[idx(x, y)];
+  if (here === T.WATER || here === T.SAND) return -1;
+  const soil = soilOf(s);
+  let wd = 99, waterN = 0, land = 0, bushes = 0, trees = 0, soilSum = 0;
+  for (let dy = -7; dy <= 7; dy++)
+    for (let dx = -7; dx <= 7; dx++) {
+      const d2 = dx * dx + dy * dy;
+      if (d2 > 49) continue;
+      const tx = x + dx, ty = y + dy;
+      if (!inMap(tx, ty)) continue;
+      const i = idx(tx, ty), t = s.tiles[i];
+      if (t === T.WATER) {
+        waterN++;
+        wd = Math.min(wd, Math.sqrt(d2));
+        continue;
+      }
+      land++;
+      if (t === T.BUSH) bushes++;
+      else if (t === T.TREE) trees++;
+      else if (t === T.GRASS || t === T.FIELD) soilSum += soil[i];
+    }
+  if (land < 60) return 0; // a spit of land in a lake
+  let v = wd <= 3 ? 10 : wd <= 7 ? 6 : 0;
+  if (techs.fishing) v += Math.min(waterN, 40) * (techs.canoes ? 0.15 : 0.08);
+  v += bushes * 2.2 * (techs.plantlore ? 1.2 : 1);
+  v += Math.min(trees, 30) * (techs.woodworking ? 0.35 : 0.25);
+  v += soilSum * (techs.farming ? 0.35 : 0.08);
+  return v;
+}
+
+// Look over the whole land and pick one of the best places to begin. Uses the seed, not the game's dice,
+// so the start screen preview shows exactly where the pair will arrive.
+function pickStart(s) {
+  const cand = [];
+  for (let k = 0; k < 400; k++) {
+    const x = 20 + Math.floor(hash(k, 7, s.seed + 61) * (W - 40)), y = 20 + Math.floor(hash(k, 8, s.seed + 61) * (H - 40));
+    const v = landValue(s, x, y);
+    if (v > 0) cand.push({ x, y, v });
+  }
+  if (!cand.length) return { x: W >> 1, y: H >> 1 };
+  cand.sort((a, b) => b.v - a.v);
+  const top = cand.slice(0, Math.max(1, Math.ceil(cand.length * 0.08)));
+  return top[Math.floor(hash(1, 9, s.seed + 62) * top.length)];
+}
+
+// Coarse map of land value for the overlay, as one group sees it (0..1).
+function landMap(s, clanId) {
+  const c = (clanId && s.clans[clanId - 1]) || s.clans[0];
+  const CELL = 4, gw = Math.ceil(W / CELL), gh = Math.ceil(H / CELL);
+  const v = new Array(gw * gh);
+  let max = 1;
+  for (let gy = 0; gy < gh; gy++)
+    for (let gx = 0; gx < gw; gx++) {
+      const x = gx * CELL + 2, y = gy * CELL + 2;
+      const val = Math.max(0, landValue(s, x, y, c.techs));
+      v[gy * gw + gx] = val;
+      if (val > max) max = val;
+    }
+  return { cell: CELL, w: gw, h: gh, v: v.map((n) => +(n / max).toFixed(2)), clan: c.name };
 }
 
 function newTribe(now = Date.now(), seed) {
@@ -169,7 +264,7 @@ function newTribe(now = Date.now(), seed) {
   s.rng = s.seed | 0;
   genWorld(s);
   const clan = newClan(s);
-  const home = foundSettlement(s, W / 2, H / 2, clan.id, null);
+  const home = foundSettlement(s, s.start.x, s.start.y, clan.id, null);
   home.food = 20;
   home.wood = 4;
   const a = addPerson(s, 'f', -20 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
@@ -845,21 +940,6 @@ function splitAt(s, st) {
   return Math.round(base * capital);
 }
 
-function siteScore(s, x, y) {
-  let score = 0;
-  for (let dy = -6; dy <= 6; dy++)
-    for (let dx = -6; dx <= 6; dx++) {
-      const tx = x + dx, ty = y + dy;
-      if (!inMap(tx, ty)) return -1;
-      const t = s.tiles[idx(tx, ty)];
-      if (t === T.BUSH) score += 3;
-      else if (t === T.TREE) score += 0.4;
-      else if (t === T.WATER) score += 0.3;
-      else if (t === T.GRASS) score += 0.2;
-    }
-  return score;
-}
-
 function splitSettlements(s) {
   for (const st of [...s.settlements]) {
     if (st.pop < splitAt(s, st) || s.settlements.length >= 40) continue;
@@ -875,15 +955,20 @@ function splitSettlements(s) {
     };
     addFam(lead);
     if (couples.length > 3 && rnd(s) < 0.6) addFam(pick(s, couples.filter((c) => c !== lead)));
-    // find good land 18-45 tiles away, not too close to other settlements
+    // scouts look over the land in reach and the group goes to the most valuable place they found,
+    // a little less keen on places far from home
+    const kx = clanOfSt(s, st);
     let best = null;
-    for (let k = 0; k < 40; k++) {
-      const a = rnd(s) * Math.PI * 2, r = 18 + rnd(s) * (27 + fxOf(clanOfSt(s, st)).reach);
+    for (let k = 0; k < 70; k++) {
+      const a = rnd(s) * Math.PI * 2, r = 16 + rnd(s) * (32 + fxOf(kx).reach);
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
-      if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER || s.tiles[idx(x, y)] === T.SAND) continue;
       if (s.settlements.some((o) => Math.hypot(o.x - x, o.y - y) < 16)) continue;
-      const sc = siteScore(s, x, y);
-      if (sc > 0 && (!best || sc > best.sc)) best = { x, y, sc };
+      const v = landValue(s, x, y, kx.techs);
+      if (v <= 0) continue;
+      // land near other settlements is shared, so worth less
+      const crowd = s.settlements.filter((o) => o.pop && Math.hypot(o.x - x, o.y - y) < 26).length;
+      const sc = v * (1 - 0.12 * crowd) - r * 0.08;
+      if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
     const clanRoot = s.settlements.find((o) => o.clan === st.clan);
@@ -1129,14 +1214,15 @@ function step(s) {
   // plants grow, helped by what the nearest tribe group knows
   if (s.tick % 10 === 0) {
     const own = ownerGrid(s);
+    const soil = soilOf(s);
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
-      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow) {
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow * (0.5 + soil[i])) {
         s.res[i]++;
         s.dirty.push(i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop);
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soil[i]));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       }
     }
@@ -1307,7 +1393,8 @@ function techTree() {
 }
 
 function worldView(s) {
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)) };
+  const soil = soilOf(s);
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y } };
 }
 
 function takeDirty(s) {
@@ -1351,6 +1438,6 @@ function restore(raw, now = Date.now()) {
 }
 
 module.exports = {
-  TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree,
+  TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   newTribe, step, advance, buyUpgrade, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
 };

@@ -291,3 +291,4 @@ body.widget {
 .st-warn { color: var(--bad); font-size: 13px; }
 .st-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .st-actions .primary, .st-btn.primary { background: #3b2d17; }
+#landBtn.on { border-color: var(--good); color: var(--good); }

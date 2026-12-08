@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('tribe', {
   upgrade: (id) => ipcRenderer.invoke('game:upgrade', id),
   newPair: () => ipcRenderer.invoke('game:newPair'),
   person: (id) => ipcRenderer.invoke('game:person', id),
+  landMap: (clan) => ipcRenderer.invoke('game:landMap', clan),
   awaySeen: () => ipcRenderer.send('game:awaySeen'),
   start: {
     info: () => ipcRenderer.invoke('start:info'),

@@ -87,7 +87,8 @@ const Start = (() => {
     g.strokeStyle = '#ffcf7a';
     g.lineWidth = 1.5;
     g.beginPath();
-    g.arc(world.W / 2, world.H / 2, 5, 0, Math.PI * 2);
+    const st = world.start || { x: world.W / 2, y: world.H / 2 };
+    g.arc(st.x, st.y, 5, 0, Math.PI * 2);
     g.stroke();
   }
   async function preview(s) {

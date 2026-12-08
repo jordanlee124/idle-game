@@ -188,6 +188,23 @@ async function load() {
 }
 
 TribeMap.init($('map'), select);
+// land value overlay, refreshed while shown (value changes as the land is used and as groups learn)
+let landOn = false, landTimer = null;
+async function refreshLand() {
+  if (!landOn) return;
+  const m = await window.tribe.landMap(last && last.mainClan);
+  if (landOn) TribeMap.setLand(m);
+  $('landBtn').title = `Land value as the ${m.clan} see it: green is rich (water, berries, timber, good soil), red is poor`;
+}
+$('landBtn').addEventListener('click', () => {
+  landOn = !landOn;
+  $('landBtn').classList.toggle('on', landOn);
+  clearInterval(landTimer);
+  if (landOn) {
+    refreshLand();
+    landTimer = setInterval(refreshLand, 15000);
+  } else TribeMap.setLand(null);
+});
 for (const b of $('speed').querySelectorAll('button')) b.addEventListener('click', () => window.tribe.speed(Number(b.dataset.s)));
 for (const b of $('zoom').querySelectorAll('button')) b.addEventListener('click', () => TribeMap.zoomTo(b.dataset.z));
 TribeMap.onPhase((ph) => {

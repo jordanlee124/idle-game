@@ -317,6 +317,7 @@ function wireIpc() {
     push();
     return ok;
   });
+  ipcMain.handle('game:landMap', (_e, clan) => sim.landMap(state, clan));
   ipcMain.handle('game:person', (_e, id) => {
     const p = state.people.find((q) => q.id === id);
     return p ? sim.personView(state, p) : null;
