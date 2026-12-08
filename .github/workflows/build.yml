@@ -18,9 +18,18 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      # Publishes a GitHub Release named after package.json's version (with latest.yml for the
-      # auto-updater). If that version was already released, electron-builder leaves it alone,
-      # so bump the version to ship an update.
+      # Make sure a release exists for package.json's version before electron-builder uploads to it.
+      # (Letting electron-builder create it races between parallel uploads.)
+      - name: Create release for this version if missing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "v$V" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Emberkin $V" --notes "Automatic build of $GITHUB_SHA."
+      # Uploads the installer, blockmap and latest.yml (what the auto-updater reads) to that release.
+      # Bump the version in package.json to ship an update.
       - run: npm run release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
