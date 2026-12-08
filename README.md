@@ -13,9 +13,13 @@ A living tribe that grows from two people on your desktop while you work.
 
 Saves live in `%APPDATA%\Emberkin\save.json` (every 10 seconds, with a `.bak` copy).
 
-## Install
+## Install and updates
 
-Download `Emberkin-Setup-*.exe` from the latest successful run under **Actions → Build Windows installer**, then run it. Windows SmartScreen will warn because the app is not code-signed: click **More info → Run anyway**.
+Download `Emberkin-Setup-*.exe` from the latest [GitHub Release](https://github.com/jordanlee124/idle-game/releases/latest) and run it. Windows SmartScreen will warn because the app is not code-signed: click **More info → Run anyway**.
+
+After that the app updates itself: it checks GitHub Releases on start and every 30 minutes, downloads new versions in the background and shows **Restart and update** (your world is saved first). If you ignore it, the update installs the next time you quit. The version and update status are shown at the bottom of the side panel; click it to check now.
+
+To ship an update: bump `version` in `package.json` and push. The workflow builds the installer and publishes a release for that version.
 
 ## Develop
 

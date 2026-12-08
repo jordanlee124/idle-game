@@ -185,3 +185,24 @@ window.tribe.onCatchup(async (c) => {
   }
 });
 load();
+
+// ---------- updates ----------
+function showUpdate(u) {
+  if (!u) return;
+  const v = `v${u.current}`;
+  const label = {
+    checking: `${v} · checking for updates…`,
+    current: `${v} · up to date`,
+    downloading: `${v} · downloading v${u.version}${u.pct ? ` (${u.pct}%)` : ''}…`,
+    ready: `${v} · v${u.version} ready`,
+    error: `${v} · update check failed`,
+  }[u.status] || (u.packaged === false ? `${v} · dev build` : v);
+  $('version').textContent = label;
+  $('version').title = u.status === 'error' ? u.message || '' : 'Click to check for updates';
+  $('updateBar').classList.toggle('hidden', u.status !== 'ready');
+  if (u.status === 'ready') $('updateText').textContent = `Emberkin ${u.version} is ready. Your world is saved first.`;
+}
+$('version').addEventListener('click', () => window.tribe.update.check());
+$('updateNow').addEventListener('click', () => window.tribe.update.install());
+window.tribe.update.on(showUpdate);
+window.tribe.update.get().then(showUpdate);

@@ -78,9 +78,17 @@
         <h2>Chronicle</h2>
         <div id="log"></div>
       </section>
-      <button id="reset" class="danger ghost small">New world…</button>
+      <div class="foot">
+        <button id="reset" class="danger ghost small">New world…</button>
+        <span id="version" class="muted small-text"></span>
+      </div>
     </aside>
   </main>
+
+  <div id="updateBar" class="update-bar hidden">
+    <span id="updateText"></span>
+    <button id="updateNow" class="small">Restart and update</button>
+  </div>
 
   <div id="catchup" class="modal hidden">
     <div class="card">

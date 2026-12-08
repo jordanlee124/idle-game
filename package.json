@@ -1,7 +1,7 @@
 {
   "name": "emberkin",
   "productName": "Emberkin",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "A living tribe simulation that grows from two people, with a desktop corner widget.",
   "main": "src/main.js",
   "author": "Jordan",
@@ -10,7 +10,8 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "dist": "electron-builder --win nsis --x64 --publish never"
+    "dist": "electron-builder --win nsis --x64 --publish never",
+    "release": "electron-builder --win nsis --x64 --publish always"
   },
   "devDependencies": {
     "electron": "^45.6.1",
@@ -39,6 +40,17 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Emberkin",
       "artifactName": "Emberkin-Setup-${version}.${ext}"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "jordanlee124",
+        "repo": "idle-game",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

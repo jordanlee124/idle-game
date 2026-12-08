@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, dialog } =
 const path = require('path');
 const fs = require('fs');
 const sim = require('./sim');
+const { autoUpdater } = require('electron-updater');
 
 const SAVE_EVERY_MS = 10_000;
 const PUSH_EVERY_MS = 250;
@@ -302,6 +303,16 @@ function wireIpc() {
     return p ? sim.personView(state, p) : null;
   });
   ipcMain.on('widget:open', showMain);
+  ipcMain.handle('update:get', () => ({ ...updateState, current: app.getVersion(), packaged: app.isPackaged }));
+  ipcMain.handle('update:check', () => {
+    if (app.isPackaged) autoUpdater.checkForUpdates().catch(() => {});
+  });
+  ipcMain.on('update:install', () => {
+    if (updateState.status !== 'ready') return;
+    saveGame();
+    quitting = true;
+    autoUpdater.quitAndInstall(true, true); // silent install, then relaunch
+  });
   ipcMain.handle('game:speed', (_e, v) => {
     if (SPEEDS.includes(v)) {
       settings.speed = v;
@@ -327,6 +338,30 @@ function wireIpc() {
   });
 }
 
+// ---------- auto-update from GitHub Releases ----------
+let updateState = { status: 'idle', version: null }; // idle | checking | downloading | ready | error | current
+function sendUpdate() {
+  if (mainWin) mainWin.webContents.send('update', { ...updateState, current: app.getVersion() });
+}
+function setupUpdates() {
+  if (!app.isPackaged) return; // only the installed app updates itself
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => { updateState = { status: 'checking' }; sendUpdate(); });
+  autoUpdater.on('update-not-available', () => { updateState = { status: 'current' }; sendUpdate(); });
+  autoUpdater.on('update-available', (i) => { updateState = { status: 'downloading', version: i.version, pct: 0 }; sendUpdate(); });
+  autoUpdater.on('download-progress', (p) => { updateState = { ...updateState, pct: Math.round(p.percent) }; sendUpdate(); });
+  autoUpdater.on('update-downloaded', (i) => {
+    updateState = { status: 'ready', version: i.version };
+    sendUpdate();
+    if (tray) tray.displayBalloon && tray.displayBalloon({ title: 'Emberkin update ready', content: `Version ${i.version} installs when you restart.` });
+  });
+  autoUpdater.on('error', (e) => { updateState = { status: 'error', message: String(e && e.message || e).slice(0, 200) }; sendUpdate(); });
+  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  setTimeout(check, 10_000);
+  setInterval(check, 30 * 60 * 1000);
+}
+
 // ---------- app lifecycle ----------
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -344,6 +379,7 @@ if (!app.requestSingleInstanceLock()) {
     createWidget();
     createTray();
     if (settings.widgetAlways) showWidget();
+    setupUpdates();
 
     setInterval(() => {
       tick();

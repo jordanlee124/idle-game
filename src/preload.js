@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('tribe', {
   awaySeen: () => ipcRenderer.send('game:awaySeen'),
   reset: () => ipcRenderer.invoke('game:reset'),
   speed: (v) => ipcRenderer.invoke('game:speed', v),
+  update: {
+    get: () => ipcRenderer.invoke('update:get'),
+    check: () => ipcRenderer.invoke('update:check'),
+    install: () => ipcRenderer.send('update:install'),
+    on: (fn) => ipcRenderer.on('update', (_e, u) => fn(u)),
+  },
   openMain: () => ipcRenderer.send('widget:open'),
   minimize: () => ipcRenderer.send('main:minimize'),
 });
