@@ -68,11 +68,12 @@ function iconPath() {
 }
 
 function createMainWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
   mainWin = new BrowserWindow({
-    width: 980,
-    height: 720,
-    minWidth: 720,
-    minHeight: 520,
+    width: Math.min(1060, area.width - 40),
+    height: Math.min(900, area.height - 40),
+    minWidth: 760,
+    minHeight: 680,
     title: 'Idle Factory',
     icon: iconPath(),
     backgroundColor: '#14161a',

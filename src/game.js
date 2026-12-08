@@ -184,6 +184,7 @@ function snapshot(state) {
       maxQty: maxAffordable(state, g.id),
       rateEach: g.baseRate * genMultiplier(state, g.id),
       rate: genRate(state, g),
+      level: Math.round(Math.log2(genMultiplier(state, g.id))),
       visible: generatorVisible(state, i),
     })),
     upgrades: UPGRADES.filter((u) => upgradeVisible(state, u))

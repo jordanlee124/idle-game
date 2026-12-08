@@ -79,6 +79,7 @@ function renderUpgrades(snap) {
 
 function render(snap) {
   last = snap;
+  Scene.update(snap);
   $('credits').textContent = fmt(snap.credits);
   $('rate').textContent = fmt(snap.rate);
   $('clickValue').textContent = fmt(snap.clickValue);
@@ -109,6 +110,7 @@ $('awayOk').addEventListener('click', () => {
   window.factory.awaySeen();
 });
 
+Scene.init($('scene'));
 window.factory.onState(render);
 window.factory.get().then(({ snap, away }) => {
   render(snap);

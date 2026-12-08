@@ -44,12 +44,14 @@ header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 18px 24px;
-  border-bottom: 1px solid var(--line);
+  padding: 14px 24px;
 }
 .total .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; }
 .total .big { color: var(--accent); line-height: 1.1; }
 .rate { color: var(--good); font-variant-numeric: tabular-nums; }
+
+.scene-wrap { padding: 12px 24px 0; flex: none; }
+#scene { display: block; width: 100%; height: 230px; border-radius: 10px; border: 1px solid var(--line); }
 
 main {
   display: grid;
@@ -65,7 +67,7 @@ section { min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 
 .left { align-items: stretch; }
 .clicker {
-  height: 170px;
+  height: 140px;
   display: flex;
   flex-direction: column;
   align-items: center;
