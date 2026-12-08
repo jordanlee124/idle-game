@@ -283,7 +283,7 @@ function push() {
 function wireIpc() {
   ipcMain.handle('game:get', () => {
     pendingTiles.clear();
-    return { snap: catchup ? null : { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state), away: awaySummary, catchup };
+    return { snap: catchup ? null : { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state), tree: sim.techTree(), away: awaySummary, catchup };
   });
   ipcMain.on('game:awaySeen', () => {
     awaySummary = null;

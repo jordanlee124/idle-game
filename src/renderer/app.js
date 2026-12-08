@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '🔥', found: '⚑', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', hurt: '🩸', trade: '⇄', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -31,19 +31,22 @@ function render(snap) {
   $('born').textContent = snap.born;
   $('died').textContent = snap.died;
   $('joined').textContent = snap.joined;
-  if (snap.tech) {
-    const pct = Math.min(1, (snap.knowledge - snap.tech.from) / (snap.tech.cost - snap.tech.from));
-    $('techName').textContent = snap.tech.name;
+  const r = snap.research;
+  if (r) {
+    const pct = Math.min(1, r.progress / r.cost);
+    $('techName').textContent = r.name;
     $('techPct').textContent = Math.floor(pct * 100) + '%';
     $('techBar').style.width = pct * 100 + '%';
-    $('techDesc').textContent = snap.tech.desc;
+    $('techDesc').textContent = r.desc;
   } else {
-    $('techName').textContent = 'everything they can';
+    const all = snap.known.length >= snap.techCount;
+    $('techName').textContent = all ? 'everything there is' : '…';
     $('techPct').textContent = '';
-    $('techBar').style.width = '100%';
-    $('techDesc').textContent = '';
+    $('techBar').style.width = all ? '100%' : '0%';
+    $('techDesc').textContent = all ? '' : 'Deciding what to wonder about next.';
   }
-  $('techs').textContent = 'Known: ' + snap.techs.join(', ');
+  $('techs').textContent = `${snap.known.length} of ${snap.techCount} known · ${snap.era} age`;
+  TechTree.update(snap);
   $('extinct').classList.toggle('hidden', !snap.extinct);
 
   // upgrades: build rows once, then update text and enabled state
@@ -132,6 +135,14 @@ $('reset').addEventListener('click', async () => {
     render(r.snap);
   }
 });
+$('openTree').addEventListener('click', (e) => {
+  e.stopPropagation();
+  TechTree.open();
+});
+$('techBox').addEventListener('click', () => TechTree.open());
+$('treeClose').addEventListener('click', () => TechTree.close());
+$('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
+document.addEventListener('keydown', (e) => e.key === 'Escape' && TechTree.close());
 $('awayOk').addEventListener('click', () => {
   $('away').classList.add('hidden');
   window.tribe.awaySeen();
@@ -154,7 +165,8 @@ function showAway(a) {
 
 let worldLoaded = false;
 async function load() {
-  const { snap, world, away, catchup } = await window.tribe.get();
+  const { snap, world, away, catchup, tree } = await window.tribe.get();
+  if (tree) TechTree.setTree(tree);
   if (!worldLoaded) {
     TribeMap.setWorld(world);
     worldLoaded = true;

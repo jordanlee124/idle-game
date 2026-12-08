@@ -8,8 +8,9 @@ function run(s, ticks) {
   for (let i = 0; i < ticks; i++) S.step(s);
 }
 
-test('a new tribe starts with two adult partners and a fire', () => {
+test('a new tribe starts with two adult partners and knows nothing, not even fire', () => {
   const s = S.newTribe(T0, 42);
+  assert.deepStrictEqual(s.techs, {});
   assert.strictEqual(s.people.length, 2);
   const [a, b] = s.people;
   assert.strictEqual(a.partner, b.id);
@@ -34,11 +35,12 @@ test('advance runs ticks from elapsed real time', () => {
   assert.strictEqual(S.advance(s, T0), 0); // clock going backwards is harmless
 });
 
-test('people stay fed, discover shelter and build a hut in the first in-game days', () => {
+test('in the first five hours the founders survive, discover fire and shelter, and build a hut', () => {
   const s = S.newTribe(T0, 11);
-  run(s, S.DAY * 6);
+  run(s, S.DAY * 150);
   assert.strictEqual(s.people.length >= 2, true, 'founders should survive');
-  for (const p of s.people) assert.ok(p.health > 50, `${p.name} health ${p.health}`);
+  for (const p of s.people) assert.ok(p.health > 30, `${p.name} health ${p.health}`);
+  assert.ok(s.techs.fire, 'should discover fire');
   assert.ok(s.techs.shelter, 'should discover shelter');
   assert.ok(s.buildings.some((b) => b.built), 'should build a hut');
 });
@@ -90,4 +92,58 @@ test('save round-trips and a dead tribe can start again', () => {
   assert.ok(S.newPair(r));
   assert.strictEqual(r.people.length, 2);
   assert.strictEqual(S.restore({ version: 1 }), null);
+});
+
+const TT = require('../src/techs');
+
+test('tech tree: every prerequisite exists, comes from the same or an earlier age, and there are no loops', () => {
+  assert.ok(TT.TECHS.length >= 50, 'the tree should be deep');
+  const ids = new Set();
+  for (const t of TT.TECHS) {
+    assert.ok(!ids.has(t.id), 'duplicate ' + t.id);
+    ids.add(t.id);
+    assert.ok(t.desc && t.name && t.cost > 0, t.id);
+    assert.ok(['food', 'home', 'health', 'mind', 'craft', 'spirit'].includes(t.need), t.id);
+    for (const r of t.req) {
+      assert.ok(TT.BY_ID[r], `${t.id} needs unknown ${r}`);
+      assert.ok(TT.BY_ID[r].era <= t.era, `${t.id} needs later-age ${r}`);
+    }
+  }
+  // learning whatever is available, in any order, reaches every technology
+  const known = {};
+  for (let k = 0; k < TT.TECHS.length; k++) {
+    const open = TT.available(known);
+    if (!open.length) break;
+    known[open[open.length - 1].id] = true;
+  }
+  assert.strictEqual(Object.keys(known).length, TT.TECHS.length);
+});
+
+test('tech effects combine: added and multiplied', () => {
+  const e0 = TT.effects({});
+  const e = TT.effects({ baskets: true, carts: true, knapping: true, bronzetools: true });
+  assert.strictEqual(e.carry, e0.carry + 2 + 4);
+  assert.ok(Math.abs(e.work - 0.9 * 0.8) < 1e-9);
+});
+
+test('research only picks technologies whose prerequisites are known', () => {
+  for (const seed of [1, 2, 3]) {
+    const s = S.newTribe(T0, seed);
+    for (let i = 0; i < S.DAY * 40; i++) {
+      S.step(s);
+      if (s.research) for (const r of TT.BY_ID[s.research.id].req) assert.ok(s.techs[r], `${s.research.id} before ${r}`);
+    }
+    assert.ok(Object.keys(s.techs).length >= 3, 'should learn several things in 80 minutes');
+  }
+});
+
+test('saves from before the tech tree keep what they knew, with prerequisites filled in', () => {
+  const s = S.newTribe(T0, 9);
+  const raw = JSON.parse(JSON.stringify(S.serialize(s)));
+  raw.techs = { fire: true, shelter: true, tools: true, farming: true };
+  delete raw.research;
+  const r = S.restore(raw, T0);
+  for (const id of ['fire', 'shelter', 'cordage', 'knapping', 'farming', 'seeds', 'plantlore', 'digging']) assert.ok(r.techs[id], id);
+  assert.ok(!r.techs.tools);
+  run(r, 100);
 });
