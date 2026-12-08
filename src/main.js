@@ -5,7 +5,7 @@ const sim = require('./sim');
 
 const SAVE_EVERY_MS = 10_000;
 const PUSH_EVERY_MS = 250;
-const CATCHUP_CAP_MS = 6 * 3600 * 1000; // at most 6 hours of missed time is simulated
+const CATCHUP_CAP_MS = 4 * 3600 * 1000; // at most 4 hours of missed time is simulated
 const CATCHUP_CHUNK = 1500; // ticks per slice, so the app stays responsive while catching up
 
 let state;

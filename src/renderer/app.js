@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '🔥', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '🔥', found: '⚑', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -25,7 +25,7 @@ function render(snap) {
   $('faith').textContent = Math.floor(snap.faith);
   $('food').textContent = Math.floor(snap.food);
   $('wood').textContent = Math.floor(snap.wood);
-  $('huts').textContent = snap.huts;
+  $('settlements').textContent = snap.settlements.filter((t) => t.pop).length;
   $('born').textContent = snap.born;
   $('died').textContent = snap.died;
   $('joined').textContent = snap.joined;
@@ -107,6 +107,7 @@ async function refreshPerson() {
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
   if (p.children) fam.push(`Children: ${p.children}`);
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
+  fam.push(`Lives in ${p.settlement} · ${p.clan}`);
   $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${l.replace(/</g, '&lt;')}</div>`).join('');
 }
 function select(id) {
@@ -165,6 +166,10 @@ async function load() {
 }
 
 TribeMap.init($('map'), select);
+for (const b of $('zoom').querySelectorAll('button')) b.addEventListener('click', () => TribeMap.zoomTo(b.dataset.z));
+TribeMap.onPhase((ph) => {
+  for (const b of $('zoom').querySelectorAll('button')) b.classList.toggle('on', b.dataset.z === ph);
+});
 window.tribe.onState(render);
 window.tribe.onCatchup(async (c) => {
   if (c) {

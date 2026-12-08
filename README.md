@@ -7,7 +7,9 @@ A living tribe that grows from two people on your desktop while you work.
 - You watch as a spirit. Believers give you faith, which you spend on permanent blessings, each with levels: Devotion (more faith), Fertile land, Guiding smoke (more wanderers), Bright minds, Warm hearths, Plentiful game, Cool caves, Long lives, Strong backs and Rich soil.
 - Time keeps running while the app is open, even minimised. If the app was closed, up to 6 hours of missed time is lived out when you return, and a summary shows what happened.
 - Minimise the window (or press **Shrink to corner**) for a small always-on-top widget with the population, faith and latest event. A purple dot means you can afford a blessing.
-- Map: scroll to zoom, drag to pan, click a person to see their life and family, **Follow** to track them.
+- When a settlement gets crowded, a young family leads a group off to found a new one. Camps grow into villages, towns and cities, and far-flung offshoots become new tribe groups with their own colour.
+- The map has three zoom levels (scroll, or the People / Settlements / World buttons): individual people and huts; settlements with names, sizes, territories and the paths between them; and a world map with tribe groups and unexplored land.
+- Click a person (People view) to see their life, family and home; **Follow** tracks them.
 
 Saves live in `%APPDATA%\Emberkin\save.json` (every 10 seconds, with a `.bak` copy).
 

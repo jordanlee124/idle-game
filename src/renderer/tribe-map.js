@@ -3,7 +3,11 @@
 // People and deer are interpolated between simulation snapshots so movement looks smooth.
 
 const TribeMap = (() => {
-  const TPX = 12; // terrain texture pixels per tile
+  const TPX = 8; // terrain texture pixels per tile
+  // Three zoom phases, by pixels per tile: people (close), settlements (middle), world (far)
+  const CLOSE = 13;
+  const MID = 4.6;
+  const ZOOM_TARGETS = { people: 30, settlements: 8 };
   const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
 
   let canvas, ctx, W = 0, H = 0, dpr = 1;
@@ -17,6 +21,8 @@ const TribeMap = (() => {
   let onSelect = null;
   let drag = null;
   let lastDraw = 0;
+  let fog = null, fogKey = '';
+  let zoomAnim = null;
   const rain = Array.from({ length: 140 }, (_, i) => ({ x: Math.random(), y: Math.random(), v: 0.6 + Math.random() * 0.6 }));
 
   function h(i, k = 0) {
@@ -219,8 +225,8 @@ const TribeMap = (() => {
     ctx.stroke();
   }
 
-  function drawFire(s, t, night) {
-    const fx = sx(snap.fire.x), fy = sy(snap.fire.y);
+  function drawFire(st, s, t, night) {
+    const fx = sx(st.x), fy = sy(st.y);
     for (let k = 0; k < 8; k++) {
       const a = (k / 8) * Math.PI * 2;
       circle(fx + Math.cos(a) * s * 0.55, fy + Math.sin(a) * s * 0.55, s * 0.14, '#6e6a62');
@@ -232,7 +238,7 @@ const TribeMap = (() => {
     circle(fx, fy, s * 0.38 * f, '#ff7a2a');
     circle(fx, fy - s * 0.05, s * 0.22 * f, '#ffc04a');
     ctx.restore();
-    if (Math.random() < 0.3) sparks.push({ x: snap.fire.x + (Math.random() - 0.5) * 0.3, y: snap.fire.y, life: 0 });
+    if (Math.random() < 0.3) sparks.push({ x: st.x + (Math.random() - 0.5) * 0.3, y: st.y, life: 0 });
   }
   let sparks = [];
 
@@ -247,21 +253,182 @@ const TribeMap = (() => {
     ctx.fillStyle = `rgba(10,14,40,${0.55 * dark})`;
     ctx.fillRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'lighter';
-    const fx = sx(snap.fire.x), fy = sy(snap.fire.y);
-    const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, s * 7);
-    g.addColorStop(0, `rgba(255,150,60,${0.35 * dark})`);
-    g.addColorStop(1, 'rgba(255,150,60,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(fx - s * 7, fy - s * 7, s * 14, s * 14);
+    for (const st of snap.settlements) {
+      if (!st.pop) continue;
+      const fx = sx(st.x), fy = sy(st.y);
+      if (fx < -s * 8 || fy < -s * 8 || fx > W + s * 8 || fy > H + s * 8) continue;
+      const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, s * 7);
+      g.addColorStop(0, `rgba(255,150,60,${0.35 * dark})`);
+      g.addColorStop(1, 'rgba(255,150,60,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(fx - s * 7, fy - s * 7, s * 14, s * 14);
+    }
     for (const b of snap.buildings) {
       if (!b.built) continue;
       const bx = sx(b.x + 0.5), by = sy(b.y + 0.5);
+      if (bx < -s * 3 || by < -s * 3 || bx > W + s * 3 || by > H + s * 3) continue;
       const gg = ctx.createRadialGradient(bx, by, 0, bx, by, s * 2);
       gg.addColorStop(0, `rgba(255,190,100,${0.18 * dark})`);
       gg.addColorStop(1, 'rgba(255,190,100,0)');
       ctx.fillStyle = gg;
       ctx.fillRect(bx - s * 2, by - s * 2, s * 4, s * 4);
     }
+    ctx.restore();
+  }
+
+  // ---------- fog of war: land within reach of any settlement is known ----------
+  function buildFog() {
+    const key = snap.settlements.length + ':' + world.W;
+    if (key === fogKey) return;
+    fogKey = key;
+    fog = document.createElement('canvas');
+    fog.width = world.W;
+    fog.height = world.H;
+    const f = fog.getContext('2d');
+    f.fillStyle = 'rgba(12,14,20,1)';
+    f.fillRect(0, 0, world.W, world.H);
+    f.globalCompositeOperation = 'destination-out';
+    for (const st of snap.settlements) {
+      const g = f.createRadialGradient(st.x, st.y, 18, st.x, st.y, 34);
+      g.addColorStop(0, 'rgba(0,0,0,1)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      f.fillStyle = g;
+      f.fillRect(st.x - 34, st.y - 34, 68, 68);
+    }
+  }
+
+  const clanColor = (id) => (snap.clans[id - 1] || {}).color || '#f0a63a';
+  const radiusOf = (st) => 4 + Math.sqrt(Math.max(st.pop, 1)) * 1.6;
+  const TIER_ICON = { camp: 1, village: 2, town: 3, city: 4, ruins: 0 };
+
+  function drawRoads(s, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#c9a070';
+    ctx.lineWidth = Math.max(1.2, s * 0.25);
+    ctx.setLineDash([Math.max(3, s * 0.8), Math.max(3, s * 0.6)]);
+    for (const st of snap.settlements) {
+      if (!st.parent) continue;
+      const p = snap.settlements[st.parent - 1];
+      ctx.beginPath();
+      ctx.moveTo(sx(p.x), sy(p.y));
+      ctx.lineTo(sx(st.x), sy(st.y));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTerritories(s, alpha) {
+    ctx.save();
+    for (const st of snap.settlements) {
+      if (!st.pop) continue;
+      const r = radiusOf(st) * s;
+      ctx.globalAlpha = alpha * 0.22;
+      circle(sx(st.x), sy(st.y), r, clanColor(st.clan));
+      ctx.globalAlpha = alpha * 0.7;
+      ctx.strokeStyle = clanColor(st.clan);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(sx(st.x), sy(st.y), r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSettlementIcon(st, x, y, size, color) {
+    const tier = TIER_ICON[st.tier];
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + 1, y + 1, size * 0.75, 0, Math.PI * 2);
+    ctx.fill();
+    if (tier === 0) {
+      ctx.strokeStyle = '#8a8070';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x - size / 2, y - size / 2);
+      ctx.lineTo(x + size / 2, y + size / 2);
+      ctx.moveTo(x + size / 2, y - size / 2);
+      ctx.lineTo(x - size / 2, y + size / 2);
+      ctx.stroke();
+      return;
+    }
+    ctx.fillStyle = '#2a241c';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, size * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = color;
+    // little roofs: one per tier
+    for (let k = 0; k < tier; k++) {
+      const a = (k / tier) * Math.PI * 2 - Math.PI / 2;
+      const off = tier === 1 ? 0 : size * 0.3;
+      const hx = x + Math.cos(a) * off, hy = y + Math.sin(a) * off + size * 0.1;
+      const r = size * (tier === 1 ? 0.35 : 0.22);
+      ctx.beginPath();
+      ctx.moveTo(hx - r, hy + r * 0.6);
+      ctx.lineTo(hx, hy - r);
+      ctx.lineTo(hx + r, hy + r * 0.6);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawLabels(s, alpha, world) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    for (const st of snap.settlements) {
+      if (world && st.tier === 'camp') continue;
+      const x = sx(st.x), y = sy(st.y);
+      if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
+      const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
+      drawSettlementIcon(st, x, y, size, clanColor(st.clan));
+      ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(st.name, x + 1, y - size - 3);
+      ctx.fillStyle = st.pop ? '#fff' : '#a09888';
+      ctx.fillText(st.name, x, y - size - 4);
+      if (!world) {
+        ctx.font = '11px Segoe UI, sans-serif';
+        ctx.fillStyle = 'rgba(255,255,255,0.7)';
+        ctx.fillText(st.pop ? `${st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawClanNames(s, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    for (const c of snap.clans) {
+      const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
+      if (!sts.length) continue;
+      const x = sts.reduce((n, t) => n + t.x, 0) / sts.length, y = sts.reduce((n, t) => n + t.y, 0) / sts.length;
+      ctx.font = '700 16px Segoe UI, sans-serif';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(c.name.toUpperCase(), sx(x) + 1, sy(y) + 27);
+      ctx.fillStyle = c.color;
+      ctx.fillText(c.name.toUpperCase(), sx(x), sy(y) + 26);
+    }
+    // legend
+    const live = snap.clans.filter((c) => c.pop > 0);
+    ctx.globalAlpha = alpha * 0.92;
+    ctx.fillStyle = 'rgba(21,19,15,0.85)';
+    ctx.fillRect(W - 190, 10, 180, 26 + live.length * 18);
+    ctx.textAlign = 'left';
+    ctx.font = '600 11px Segoe UI, sans-serif';
+    ctx.fillStyle = '#9d9282';
+    ctx.fillText('TRIBE GROUPS', W - 180, 27);
+    live.forEach((c, k) => {
+      ctx.fillStyle = c.color;
+      ctx.fillRect(W - 180, 37 + k * 18, 10, 10);
+      ctx.fillStyle = '#ece4d6';
+      ctx.font = '12px Segoe UI, sans-serif';
+      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 164, 46 + k * 18);
+    });
     ctx.restore();
   }
 
@@ -275,7 +442,17 @@ const TribeMap = (() => {
     const t = now / 1000;
     const a = Math.min(1, (performance.now() - snapAt) / 250);
 
-    if (!cam) cam = { x: snap.fire.x, y: snap.fire.y, s: 30 };
+    if (!cam) cam = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: 30 };
+    const minS = Math.min(W / world.W, H / world.H);
+    if (zoomAnim) {
+      const k = 0.15;
+      cam.s += (zoomAnim.s - cam.s) * k;
+      cam.x += (zoomAnim.x - cam.x) * k;
+      cam.y += (zoomAnim.y - cam.y) * k;
+      if (Math.abs(zoomAnim.s - cam.s) < 0.02 * zoomAnim.s) zoomAnim = null;
+    }
+    cam.s = Math.max(minS, cam.s);
+    buildFog();
     if (follow !== null && curPos.has(follow)) {
       const p = personPos(follow, a);
       cam.x += (p.x - cam.x) * 0.15;
@@ -290,8 +467,51 @@ const TribeMap = (() => {
     ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
     ctx.imageSmoothingEnabled = true;
 
-    for (const b of snap.buildings) drawHut(b, s, t);
-    drawFire(s, t, snap.night);
+    const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
+    const far = Math.min(1, Math.max(0, (MID * 1.3 - s) / (MID * 0.5))); // 1 when fully in world view
+    const mid = 1 - close;
+
+    if (mid > 0) {
+      drawTerritories(s, mid);
+      drawRoads(s, mid);
+    }
+    if (s >= CLOSE * 0.6) {
+      for (const b of snap.buildings) drawHut(b, s, t);
+      for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
+    } else if (far < 1) {
+      ctx.globalAlpha = 1 - far;
+      for (const b of snap.buildings) if (b.built) {
+        ctx.fillStyle = '#8b6a3e';
+        ctx.fillRect(sx(b.x) + s * 0.1, sy(b.y) + s * 0.1, Math.max(1.5, s * 0.8), Math.max(1.5, s * 0.8));
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (s < CLOSE * 0.6 && far < 1) {
+      // people as dots at the middle zoom
+      ctx.globalAlpha = 0.9 * (1 - far);
+      for (const pr of snap.people) {
+        const p = curPos.get(pr[0]);
+        ctx.fillStyle = pr[4] < 13 ? '#ffe3a8' : '#fff4dc';
+        ctx.fillRect(sx(p.x) - 1, sy(p.y) - 1, 2, 2);
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (s < CLOSE * 0.6) {
+      drawAfter = () => {
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
+        ctx.restore();
+        drawLabels(s, 1, far > 0.5);
+        if (far > 0) drawClanNames(s, far);
+      };
+    } else drawAfter = null;
+    if (s < CLOSE * 0.6) {
+      drawAfter();
+      drawHint(s);
+      return;
+    }
 
     // deer
     for (let k = 0; k < deerCur.length; k++) {
@@ -319,6 +539,11 @@ const TribeMap = (() => {
     sparks = sparks.filter((sp) => sp.life < 1);
 
     drawNight(snap.tod, s);
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
+    ctx.restore();
+    if (mid > 0) drawLabels(s, mid, false);
 
     if (snap.rain) {
       ctx.strokeStyle = 'rgba(180,210,255,0.35)';
@@ -334,11 +559,22 @@ const TribeMap = (() => {
       ctx.stroke();
     }
 
+    drawHint(s);
+  }
+  let drawAfter = null;
+
+  function drawHint(s) {
     ctx.font = '11px Segoe UI, sans-serif';
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.fillText(follow !== null ? 'Following · click empty ground to stop' : 'Scroll to zoom · drag to pan · click a person', 10, H - 10);
+    const txt = follow !== null ? 'Following · click empty ground to stop'
+      : s >= CLOSE ? 'People · scroll to zoom out · drag to pan · click a person'
+      : s >= MID ? 'Settlements · scroll in to see people, out for the world'
+      : 'World · scroll in to see settlements';
+    ctx.fillText(txt, 10, H - 10);
+    if (phaseCb) phaseCb(s >= CLOSE ? 'people' : s >= MID ? 'settlements' : 'world');
   }
+  let phaseCb = null;
 
   // ---------- input ----------
   function toWorld(e) {
@@ -364,7 +600,8 @@ const TribeMap = (() => {
       e.preventDefault();
       const w = toWorld(e);
       const r = canvas.getBoundingClientRect();
-      cam.s = Math.min(60, Math.max(4, cam.s * Math.exp(-e.deltaY * 0.0015)));
+      zoomAnim = null;
+      cam.s = Math.min(60, Math.max(Math.min(W / world.W, H / world.H), cam.s * Math.exp(-e.deltaY * 0.0015)));
       cam.x = w.x - (e.clientX - r.left - W / 2) / cam.s;
       cam.y = w.y - (e.clientY - r.top - H / 2) / cam.s;
     }, { passive: false });
@@ -382,7 +619,7 @@ const TribeMap = (() => {
       }
     });
     window.addEventListener('mouseup', (e) => {
-      if (drag && !drag.moved && e.target === canvas && snap) {
+      if (drag && !drag.moved && e.target === canvas && snap && cam.s >= CLOSE) {
         const id = personAt(toWorld(e));
         selected = id;
         if (id === null) follow = null;
@@ -392,7 +629,12 @@ const TribeMap = (() => {
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!snap || drag) return;
-      canvas.style.cursor = personAt(toWorld(e)) !== null ? 'pointer' : 'default';
+      canvas.style.cursor = cam.s >= CLOSE && personAt(toWorld(e)) !== null ? 'pointer' : 'default';
+      if (cam.s < CLOSE) {
+        const w = toWorld(e);
+        const st = snap.settlements.find((t) => Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));
+        canvas.title = st ? `${st.name}: ${st.pop ? `${st.tier} of ${st.pop}, ${st.food} food, ${(snap.clans[st.clan - 1] || {}).name}` : 'abandoned'}` : '';
+      } else canvas.title = '';
     });
   }
 
@@ -442,9 +684,17 @@ const TribeMap = (() => {
     centre() {
       if (snap && cam) {
         follow = null;
-        cam.x = snap.fire.x;
-        cam.y = snap.fire.y;
+        zoomAnim = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
       }
+    },
+    zoomTo(level) {
+      if (!snap || !cam) return;
+      follow = null;
+      if (level === 'world') zoomAnim = { x: world.W / 2, y: world.H / 2, s: Math.min(W / world.W, H / world.H) };
+      else zoomAnim = { x: cam.x, y: cam.y, s: ZOOM_TARGETS[level] };
+    },
+    onPhase(fn) {
+      phaseCb = fn;
     },
   };
 })();

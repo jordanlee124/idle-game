@@ -48,7 +48,7 @@ test('the tribe grows over a simulated work day (8 real hours) across several wo
   for (const seed of [1, 2, 3, 4, 5]) {
     const s = S.newTribe(T0, seed);
     run(s, (8 * 3600 * 1000) / S.TICK_MS);
-    results.push({ seed, pop: s.people.length, born: s.born, died: s.died, techs: Object.keys(s.techs).length, gen: s.generation, food: Math.round(s.food) });
+    results.push({ seed, pop: s.people.length, born: s.born, died: s.died, techs: Object.keys(s.techs).length, gen: s.generation, settlements: s.settlements.length });
   }
   console.log(results);
   const grew = results.filter((r) => r.pop > 6).length;

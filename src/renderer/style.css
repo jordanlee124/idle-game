@@ -54,7 +54,11 @@ header {
 .total .big { color: var(--accent); }
 .rate { color: var(--muted); font-size: 12px; }
 .faith-num { color: var(--faith); }
-.head-actions { margin-left: auto; display: flex; gap: 8px; }
+.head-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.zoom { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.zoom button { border: none; border-radius: 0; background: transparent; padding: 7px 12px; }
+.zoom button + button { border-left: 1px solid var(--line); }
+.zoom button.on { background: var(--panel2); color: var(--accent); }
 
 main {
   flex: 1;
@@ -116,6 +120,7 @@ section { min-height: 0; display: flex; flex-direction: column; }
 .k-love { color: #e8a6c0; }
 .k-birth { color: #b6dca4; }
 .k-power { color: var(--faith); }
+.k-found { color: #9fd0f0; }
 #reset { align-self: flex-start; }
 
 .modal {
