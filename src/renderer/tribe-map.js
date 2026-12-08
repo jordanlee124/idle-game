@@ -243,7 +243,7 @@ const TribeMap = (() => {
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
     const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
-    if (boat === 1 || boat === 2 || (wet && !asleep)) {
+    if (boat === 1 || boat === 2) {
       // out on the water: move a fisher onto the nearest water tile, and give anyone afloat a hull
       if (!wet) {
         const w = nearWater(x, y);

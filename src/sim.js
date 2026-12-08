@@ -1580,7 +1580,8 @@ function snapshot(s) {
     // compact per-person data: id, x, y, sex, age, carrying, task, asleep, name, boat (0 none, 1 canoe, 2 sail, 3 ox plough)
     people: s.people.map((p) => {
       let boat = 0;
-      if (p.task && p.task.type === 'fish' && p.task.stage === 'work') {
+      const onWater = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] === T.WATER;
+      if ((p.task && p.task.type === 'fish' && p.task.stage === 'work') || onWater) {
         const c = kp(s, p);
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
