@@ -25,6 +25,29 @@ const CLICK_UPGRADES = [
   { id: 'click2', name: 'Power Tools', cost: 5000, desc: 'Clicks are 2x stronger' },
   { id: 'click3', name: 'Exoskeleton', cost: 500000, desc: 'Clicks also earn 1% of your rate' },
 ];
+// How many copies of each machine are drawn on the map. Grows with owned count, then flattens out.
+const VISUAL_CAPS = [40, 36, 32, 28, 22, 20, 18, 16, 12, 10, 8, 6];
+function visualCount(tier, owned) {
+  if (owned <= 0) return 0;
+  if (owned <= 8) return Math.min(owned, VISUAL_CAPS[tier]);
+  return Math.min(VISUAL_CAPS[tier], 8 + Math.floor(Math.log2(owned / 8) * 6));
+}
+
+// Canonical build order for saves made before the map existed: interleave tiers round-robin.
+function synthBuildLog(owned) {
+  const want = GENERATORS.map((g, i) => visualCount(i, owned[g.id]));
+  const log = [];
+  for (let round = 0; want.some((w) => w > 0); round++) {
+    want.forEach((w, i) => {
+      if (w > 0) {
+        log.push(i);
+        want[i]--;
+      }
+    });
+  }
+  return log;
+}
+
 const OFFLINE_CAP_MS = 7 * 24 * 3600 * 1000; // a week; generous because it's a leave-it-running game
 
 function newState(now = Date.now()) {
@@ -37,6 +60,7 @@ function newState(now = Date.now()) {
     clicks: 0,
     owned,
     upgrades: {}, // id -> true
+    buildLog: [], // tier index of each machine drawn on the map, in the order it was built
     lastUpdate: now,
     startedAt: now,
   };
@@ -133,8 +157,12 @@ function buyGenerator(state, genId, qty = 1, now = Date.now()) {
   if (!(qty >= 1)) return false;
   const cost = genCost(state, genId, qty);
   if (cost > state.credits + 1e-9) return false;
+  const tier = GENERATORS.findIndex((g) => g.id === genId);
+  const before = visualCount(tier, state.owned[genId]);
   state.credits -= cost;
   state.owned[genId] += qty;
+  const after = visualCount(tier, state.owned[genId]);
+  for (let k = before; k < after; k++) state.buildLog.push(tier);
   return true;
 }
 
@@ -191,6 +219,7 @@ function snapshot(state) {
       .sort((a, b) => a.cost - b.cost)
       .map((u) => ({ id: u.id, name: u.name, desc: u.desc, cost: u.cost })),
     startedAt: state.startedAt,
+    buildLog: state.buildLog,
   };
 }
 
@@ -203,6 +232,11 @@ function restore(raw, now = Date.now()) {
   }
   if (raw.owned) for (const g of GENERATORS) if (Number.isFinite(raw.owned[g.id])) s.owned[g.id] = raw.owned[g.id];
   if (raw.upgrades) for (const id of Object.keys(raw.upgrades)) if (UPGRADE_BY_ID[id]) s.upgrades[id] = true;
+  const validLog =
+    Array.isArray(raw.buildLog) &&
+    raw.buildLog.every((t) => Number.isInteger(t) && t >= 0 && t < GENERATORS.length) &&
+    GENERATORS.every((g, i) => raw.buildLog.filter((t) => t === i).length === visualCount(i, s.owned[g.id]));
+  s.buildLog = validLog ? raw.buildLog.slice() : synthBuildLog(s.owned);
   return s;
 }
 
@@ -210,6 +244,7 @@ module.exports = {
   GENERATORS,
   UPGRADES,
   OFFLINE_CAP_MS,
+  visualCount,
   newState,
   restore,
   advance,

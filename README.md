@@ -3,7 +3,7 @@
 A small idle game for Windows that keeps running while you work.
 
 - Build machines that make credits for you. Upgrades double their output.
-- A top-down factory map fills the window. Each machine type gets its own production row around a central hub, new machines pop in as you buy them, belts carry goods to the hub, and the factory walls expand (and the camera zooms out) as you grow. Click the hub to assemble by hand. Upgrades add lights to the machines.
+- A top-down map shows your factory growing organically. Each machine type starts an outpost (early ones on ore patches) and spreads from there in the order you buy, and every new machine pathfinds a belt around lakes and buildings to the nearest belt or the hub. Scroll to zoom, drag to pan, double-click to re-centre, click the hub to assemble by hand. Each new game gets a different world.
 - Progress is calculated from real elapsed time, so you never lose anything while the window is hidden or the app is closed (up to a week offline).
 - Minimise the window (or press **Shrink to corner**) and a small always-on-top counter appears in the bottom-right corner. Drag it anywhere; click **Open** to bring the game back. The orange dot lights up when you can afford something.
 - Tray icon: click to open, right-click for "Always show corner widget", "Reset widget position" and Quit.

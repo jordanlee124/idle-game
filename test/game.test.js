@@ -72,6 +72,7 @@ test('save round-trips through JSON and tolerates junk', () => {
   const s = g.newState(T0);
   s.credits = 123;
   s.owned.arm = 4;
+  s.buildLog = [2, 2, 2, 2];
   s.upgrades.arm_10 = true;
   const r = g.restore(JSON.parse(JSON.stringify(s)), T0);
   assert.deepStrictEqual(r, s);
@@ -107,4 +108,27 @@ test('pacing: a greedy player progresses steadily over a work week without finis
   console.log('after 40h:', snap.generators.map((x) => `${x.id}:${x.owned}`).join(' '), 'rate', snap.rate.toFixed(0));
   assert.ok(snap.generators[5].owned > 0, 'should reach the 6th machine in a work week');
   assert.strictEqual(snap.generators[11].owned, 0, 'should not finish everything in a week');
+});
+
+test('build log records map placements in purchase order and survives reload', () => {
+  const s = g.newState(T0);
+  s.credits = 1e9;
+  g.buyGenerator(s, 'conveyor', 3, T0);
+  g.buyGenerator(s, 'press', 1, T0);
+  g.buyGenerator(s, 'conveyor', 1, T0);
+  assert.deepStrictEqual(s.buildLog, [0, 0, 0, 1, 0]);
+  const r = g.restore(JSON.parse(JSON.stringify(s)), T0);
+  assert.deepStrictEqual(r.buildLog, s.buildLog);
+  g.buyGenerator(s, 'conveyor', 500, T0);
+  assert.strictEqual(s.buildLog.filter((t) => t === 0).length, g.visualCount(0, s.owned.conveyor));
+});
+
+test('old saves without a build log get one synthesised', () => {
+  const s = g.newState(T0);
+  s.owned.conveyor = 5;
+  s.owned.press = 2;
+  const raw = JSON.parse(JSON.stringify(s));
+  delete raw.buildLog;
+  const r = g.restore(raw, T0);
+  assert.deepStrictEqual(r.buildLog, [0, 1, 0, 1, 0, 0, 0]);
 });
