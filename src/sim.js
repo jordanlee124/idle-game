@@ -15,6 +15,7 @@ const MAX_LOG = 200;
 const MAX_POP = 450; // keeps the simulation fast enough to run all day
 
 const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
+const FISH_MAX = 10; // fish stock of one water tile (kept in res)
 
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
 
@@ -107,7 +108,10 @@ function genWorld(s) {
       const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
       let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
-      if (wet > 0.67) tiles[i] = T.WATER;
+      if (wet > 0.67) {
+        tiles[i] = T.WATER;
+        res[i] = 4 + Math.floor(hash(x, y, sd + 71) * 7); // fish
+      }
       else if (wet > 0.63) tiles[i] = T.SAND;
       else if (forest > 0.56) {
         tiles[i] = T.TREE;
@@ -137,6 +141,80 @@ function genWorld(s) {
       tiles[i] = T.BUSH;
       res[i] = 5;
       near++;
+    }
+  }
+}
+
+// ---------- fish ----------
+// Take up to `want` fish from the water within reach of a shore tile. Boats reach further out.
+function catchFish(s, c, x, y, want) {
+  const r = c.techs.sailing ? 7 : c.techs.canoes ? 4 : 2;
+  let got = 0;
+  for (let ring = 1; ring <= r && got < want; ring++)
+    for (let dy = -ring; dy <= ring && got < want; dy++)
+      for (let dx = -ring; dx <= ring && got < want; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== ring || !inMap(x + dx, y + dy)) continue;
+        const i = idx(x + dx, y + dy);
+        if (s.tiles[i] !== T.WATER || s.res[i] < 1) continue;
+        const take = Math.min(want - got, Math.floor(s.res[i]));
+        s.res[i] -= take;
+        got += take;
+        s.dirty.push(i);
+      }
+  return got;
+}
+
+// Fish breed back slowly where some remain, and drift in from neighbouring water. Emptied water recovers
+// only from its edges, so a lake fished to nothing takes a long time to come back.
+function growFish(s, i) {
+  const f = s.res[i];
+  if (f >= FISH_MAX) return;
+  if (f >= 1) {
+    if (hash(i, s.tick, 5) < 0.02 * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4) {
+      s.res[i] = f + 1;
+      s.dirty.push(i);
+    }
+    return;
+  }
+  const x = i % W, y = (i / W) | 0;
+  if (hash(i, s.tick, 6) > 0.01) return;
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    if (!inMap(x + a, y + b)) continue;
+    const j = idx(x + a, y + b);
+    if (s.tiles[j] === T.WATER && s.res[j] >= 4) {
+      s.res[i] = 1;
+      s.dirty.push(i);
+      return;
+    }
+  }
+}
+
+function fishedOut(s, st) {
+  st.noFish = (st.noFish || 0) + 1;
+}
+
+// Once a day: note in the chronicle when a settlement's waters are emptied, and when the fish come back.
+function watchFish(s) {
+  for (const st of s.settlements) {
+    if (!st.pop || !clanOfSt(s, st).techs.fishing) continue;
+    let f = 0, cap = 0;
+    for (let dy = -10; dy <= 10; dy++)
+      for (let dx = -10; dx <= 10; dx++) {
+        const x = Math.floor(st.x) + dx, y = Math.floor(st.y) + dy;
+        if (!inMap(x, y) || dx * dx + dy * dy > 100) continue;
+        const i = idx(x, y);
+        if (s.tiles[i] !== T.WATER) continue;
+        f += s.res[i];
+        cap += FISH_MAX;
+      }
+    if (cap < 60) continue; // hardly any water here
+    const share = f / cap;
+    if (!st.fishLow && share < 0.2) {
+      st.fishLow = true;
+      log(s, `The waters around ${st.name} are fished out. Its fishers walk further and come home with less.`, 'hurt');
+    } else if (st.fishLow && share > 0.55) {
+      st.fishLow = false;
+      log(s, `Fish have returned to the waters around ${st.name}.`, 'info');
     }
   }
 }
@@ -182,7 +260,7 @@ function landValue(s, x, y, techs = {}) {
       if (!inMap(tx, ty)) continue;
       const i = idx(tx, ty), t = s.tiles[i];
       if (t === T.WATER) {
-        waterN++;
+        waterN += s.res[i] / FISH_MAX;
         wd = Math.min(wd, Math.sqrt(d2));
         continue;
       }
@@ -259,6 +337,7 @@ function newTribe(now = Date.now(), seed) {
     rainUntil: -1,
     fertilityUntil: -1,
     log: [],
+    fishV: 1,
     dirty: [], // tile indices changed since the renderer last synced
   };
   s.rng = s.seed | 0;
@@ -470,8 +549,9 @@ function foodTarget(s, p) {
     if (best && best.d < range) options.push({ type: 'hunt', deer: best.deer, d: best.d * 0.7 });
   }
   if (kx.techs.fishing) {
-    const shore = nearestTile(s, p.x, p.y, (i, x, y) => s.tiles[i] !== T.WATER && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.WATER), 30);
-    if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
+    // a shore where the water in front still has fish
+    const shore = nearestTile(s, p.x, p.y, (i, x, y) => s.tiles[i] !== T.WATER && !claimed.has(i) && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.WATER && s.res[idx(x + a, y + b)] >= 2), 30);
+    if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, i: shore.i, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
   }
   if (!options.length) return null;
   options.sort((a, b) => a.d - b.d);
@@ -706,7 +786,13 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (++task.work < 26 * workMul(s, kx)) return false;
-        p.carry = { kind: 'food', n: Math.round((rnd(s) < 0.75 ? 4 : 1) * fxOf(kx).fish) };
+        const n = catchFish(s, kx, Math.floor(task.tx), Math.floor(task.ty), Math.round((rnd(s) < 0.75 ? 4 : 1) * fxOf(kx).fish));
+        if (!n) {
+          fishedOut(s, st);
+          return true;
+        }
+        p.carry = { kind: 'food', n };
+        st.noFish = 0;
         task.stage = 'return';
       }
       if (!walk(s, p, st.x, st.y)) return false;
@@ -892,6 +978,7 @@ function dailyEvents(s) {
     c.deathsToday = 0;
   }
   spreadKnowledge(s);
+  watchFish(s);
   // wildlife and plants
   if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < 0.5) spawnDeer(s);
   splitSettlements(s);
@@ -1220,6 +1307,8 @@ function step(s) {
       if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow * (0.5 + soil[i])) {
         s.res[i]++;
         s.dirty.push(i);
+      } else if (t === T.WATER) {
+        growFish(s, i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
         s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soil[i]));
@@ -1422,6 +1511,11 @@ function restore(raw, now = Date.now()) {
   s.settlements = raw.settlements || [];
   s.clans = raw.clans || [];
   for (const b of s.buildings) if (!b.need) b.need = 8;
+  if (!s.fishV) {
+    // save from before fish could run out: fill the waters
+    for (let i = 0; i < s.tiles.length; i++) if (s.tiles[i] === T.WATER) s.res[i] = 4 + Math.floor(hash(i % W, (i / W) | 0, s.seed + 71) * 7);
+    s.fishV = 1;
+  }
   if (s.clans.length && !s.clans[0].techs) {
     // save from before each tribe group had its own knowledge: everyone knew the same things
     const techs = raw.research === undefined ? migrateKnown(raw.techs) : raw.techs || {};

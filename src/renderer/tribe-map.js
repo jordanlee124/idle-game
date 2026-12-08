@@ -46,11 +46,19 @@ const TribeMap = (() => {
     const t = world.tiles[i], r = world.res[i];
     const c = tctx;
     if (t === T.WATER) {
-      c.fillStyle = h(i, 2) > 0.5 ? '#2a5a7e' : '#2c5f84';
+      // fished-out water is greyer; well-stocked water shows fish
+      const f = Math.min(10, r) / 10;
+      c.fillStyle = `hsl(${205 - (1 - f) * 15}, ${30 + f * 22}%, ${30 + (h(i, 2) > 0.5 ? 1 : 0)}%)`;
       c.fillRect(px, py, TPX, TPX);
       if (h(i, 3) > 0.85) {
         c.fillStyle = 'rgba(200,230,255,0.18)';
         c.fillRect(px + 3, py + 5, 6, 1);
+      }
+      if (f >= 0.6 && h(i, 9) < f - 0.45) {
+        c.fillStyle = 'rgba(190,220,235,0.55)';
+        const fx = px + 2 + h(i, 10) * 5, fy = py + 2 + h(i, 11) * 5;
+        c.fillRect(fx, fy, 3, 1);
+        c.fillRect(fx + 3, fy - 0.5, 1, 2);
       }
       return;
     }

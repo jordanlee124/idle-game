@@ -186,3 +186,23 @@ test('over a long run, several tribe groups form and spread knowledge between th
     return;
   }
 });
+
+test('fish are finite: water near a fishing settlement is depleted compared with the wild', () => {
+  const s = S.newTribe(T0, 1);
+  run(s, S.DAY * 120); // 4 hours; this world learns fishing early
+  assert.ok(s.clans[0].techs.fishing, 'should know fishing');
+  const st = s.settlements[0];
+  let near = 0, nearCap = 0, all = 0, allCap = 0;
+  for (let i = 0; i < s.tiles.length; i++) {
+    if (s.tiles[i] !== S.T.WATER) continue;
+    const x = i % S.W, y = Math.floor(i / S.W);
+    all += s.res[i];
+    allCap += 10;
+    if (Math.hypot(x - st.x, y - st.y) < 12) {
+      near += s.res[i];
+      nearCap += 10;
+    }
+  }
+  assert.ok(nearCap > 0, 'settlement should be near water');
+  assert.ok(near / nearCap < (all / allCap) * 0.8, `near ${near / nearCap} vs wild ${all / allCap}`);
+});
