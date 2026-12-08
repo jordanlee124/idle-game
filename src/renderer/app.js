@@ -44,24 +44,29 @@ function render(snap) {
   $('techs').textContent = 'Known: ' + snap.techs.join(', ');
   $('extinct').classList.toggle('hidden', !snap.extinct);
 
-  // powers: build once, then just toggle enabled
-  const key = snap.powers.map((p) => p.id).join();
+  // upgrades: build rows once, then update text and enabled state
+  const key = snap.upgrades.map((u) => u.id).join();
   if (key !== powersKey) {
     powersKey = key;
     $('powers').innerHTML = '';
-    for (const p of snap.powers) {
+    for (const u of snap.upgrades) {
       const b = document.createElement('button');
       b.className = 'power';
-      b.dataset.id = p.id;
-      b.innerHTML = '<div class="pw-name"></div><div class="pw-desc"></div><div class="pw-cost"></div>';
-      b.querySelector('.pw-name').textContent = p.name;
-      b.querySelector('.pw-desc').textContent = p.desc;
-      b.querySelector('.pw-cost').textContent = p.cost + ' faith';
-      b.addEventListener('click', () => window.tribe.power(p.id));
+      b.dataset.id = u.id;
+      b.innerHTML = '<div class="pw-top"><span class="pw-name"></span><span class="pw-lvl"></span></div><div class="pw-desc"></div><div class="pw-cost"></div>';
+      b.querySelector('.pw-name').textContent = u.name;
+      b.addEventListener('click', () => window.tribe.upgrade(u.id));
       $('powers').appendChild(b);
     }
   }
-  for (const p of snap.powers) $('powers').querySelector(`[data-id="${p.id}"]`).disabled = !p.ok;
+  for (const u of snap.upgrades) {
+    const b = $('powers').querySelector(`[data-id="${u.id}"]`);
+    b.disabled = !u.ok;
+    b.querySelector('.pw-lvl').textContent = u.level >= u.max ? 'MAX' : `${u.level}/${u.max}`;
+    b.querySelector('.pw-desc').textContent = u.next ? `Next: ${u.next}` : u.now;
+    b.querySelector('.pw-cost').textContent = u.cost === null ? '' : `${u.cost} faith`;
+    b.title = `Now: ${u.now}`;
+  }
 
   // chronicle: newest first, only re-render when something new happened
   const newest = snap.log.length ? snap.log[snap.log.length - 1].tick * 1000 + snap.log.length : -1;

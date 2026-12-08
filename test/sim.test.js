@@ -55,16 +55,28 @@ test('the tribe grows over a simulated work day (8 real hours) across several wo
   assert.ok(grew >= 4, 'most tribes should grow past 6 people');
 });
 
-test('powers spend faith and do something', () => {
+test('upgrades cost faith, level up, get pricier and cap out', () => {
   const s = S.newTribe(T0, 5);
-  s.faith = 100;
-  const food = s.food;
-  assert.ok(S.usePower(s, 'manna'));
-  assert.strictEqual(s.food, food + 28);
-  assert.ok(s.faith < 100);
-  assert.ok(!S.usePower(s, 'inspire') || s.faith >= 0);
+  s.faith = 1e6;
+  const cost = () => S.snapshot(s).upgrades.find((u) => u.id === 'devotion').cost;
+  const c1 = cost();
+  assert.ok(S.buyUpgrade(s, 'devotion'));
+  assert.strictEqual(s.upgrades.devotion, 1);
+  assert.ok(cost() > c1);
+  for (let i = 0; i < 50; i++) S.buyUpgrade(s, 'devotion');
+  assert.strictEqual(s.upgrades.devotion, 15);
+  assert.strictEqual(S.buyUpgrade(s, 'devotion'), false);
   s.faith = 0;
-  assert.strictEqual(S.usePower(s, 'heal'), false);
+  assert.strictEqual(S.buyUpgrade(s, 'fertile'), false);
+});
+
+test('devotion raises faith income', () => {
+  const a = S.newTribe(T0, 6), b = S.newTribe(T0, 6);
+  b.upgrades = { devotion: 4 };
+  const fa = a.faith, fb = b.faith;
+  run(a, 400);
+  run(b, 400);
+  assert.ok(b.faith - fb > (a.faith - fa) * 1.7);
 });
 
 test('save round-trips and a dead tribe can start again', () => {

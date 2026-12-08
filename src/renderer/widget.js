@@ -4,7 +4,7 @@ function render(snap) {
   if (!snap) return;
   $('pop').textContent = snap.pop;
   $('faith').textContent = Math.floor(snap.faith);
-  $('dot').classList.toggle('on', snap.powers.some((p) => p.ok));
+  $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok));
   const e = snap.log[snap.log.length - 1];
   $('event').textContent = e ? e.text : '';
   $('event').title = e ? e.text : '';

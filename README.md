@@ -4,9 +4,9 @@ A living tribe that grows from two people on your desktop while you work.
 
 - Every person is simulated: they get hungry, gather berries, chop wood, hunt, fish, farm, build huts, fall in love, have children, grow old and die. Wanderers sometimes join, which keeps the family tree from closing in on itself.
 - The tribe slowly discovers Shelter, Spears, Fishing, Farming, Pottery, Herbal medicine, Stone tools and Storytelling, each of which changes how they live.
-- You are a spirit. Believers give you faith, which you can spend on gifts: food, full berry bushes, rain, inspiration, a blessing of children, healing, or herds of deer.
+- You watch as a spirit. Believers give you faith, which you spend on permanent blessings, each with levels: Devotion (more faith), Fertile land, Guiding smoke (more wanderers), Bright minds, Warm hearths, Plentiful game, Cool caves, Long lives, Strong backs and Rich soil.
 - Time keeps running while the app is open, even minimised. If the app was closed, up to 6 hours of missed time is lived out when you return, and a summary shows what happened.
-- Minimise the window (or press **Shrink to corner**) for a small always-on-top widget with the population, faith and latest event.
+- Minimise the window (or press **Shrink to corner**) for a small always-on-top widget with the population, faith and latest event. A purple dot means you can afford a blessing.
 - Map: scroll to zoom, drag to pan, click a person to see their life and family, **Follow** to track them.
 
 Saves live in `%APPDATA%\Emberkin\save.json` (every 10 seconds, with a `.bak` copy).

@@ -56,7 +56,7 @@ function loadGame() {
     if (mainWin) mainWin.webContents.send('catchup', catchup);
     if (n > 0 && catchup.done < total) return setImmediate(slice);
     const events = state.log.filter((e) => e.tick > before.tick);
-    awaySummary = {
+    if (missed >= 120000) awaySummary = {
       ms: missed,
       skippedMs: skipped,
       born: state.born - before.born,
@@ -273,8 +273,8 @@ function wireIpc() {
   ipcMain.on('game:awaySeen', () => {
     awaySummary = null;
   });
-  ipcMain.handle('game:power', (_e, id) => {
-    const ok = sim.usePower(state, id);
+  ipcMain.handle('game:upgrade', (_e, id) => {
+    const ok = sim.buyUpgrade(state, id);
     push();
     return ok;
   });

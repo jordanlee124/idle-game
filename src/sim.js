@@ -2,8 +2,8 @@
 //
 // Time runs in fixed ticks (TICK_MS of real time each). Every person is simulated individually:
 // they get hungry, forage, hunt, fish, farm, chop wood, build huts, pair up, have children, age and die.
-// The tribe slowly discovers technologies. The player is a spirit who earns faith from believers
-// and spends it on gifts.
+// The tribe slowly discovers technologies. The player watches as a spirit who earns faith from believers
+// and spends it on permanent upgrades.
 
 const TICK_MS = 250;
 const DAY = 480; // ticks per day (2 real minutes)
@@ -31,15 +31,20 @@ const TECHS = [
   { id: 'stories', name: 'Storytelling', cost: 4000, desc: 'Knowledge grows twice as fast.' },
 ];
 
-const POWERS = [
-  { id: 'manna', name: 'Gift of food', cost: 30, desc: 'Food appears at the fire.' },
-  { id: 'bounty', name: 'Bountiful bushes', cost: 25, desc: 'Every berry bush is full again.' },
-  { id: 'rain', name: 'Gentle rain', cost: 40, desc: 'Plants and crops grow 3x faster for a day.' },
-  { id: 'inspire', name: 'Inspiration', cost: 50, desc: '+25 knowledge.' },
-  { id: 'fertility', name: 'Blessing of children', cost: 45, desc: 'Births far more likely for a day.' },
-  { id: 'heal', name: 'Healing light', cost: 35, desc: 'Everyone is restored to full health.' },
-  { id: 'herds', name: 'Call the herds', cost: 30, desc: 'Deer wander into the land.' },
+// Permanent upgrades the spirit buys with faith. Each level costs more than the last.
+const UPGRADES = [
+  { id: 'devotion', name: 'Devotion', base: 15, max: 15, desc: (l) => `+${20 * l}% faith from believers` },
+  { id: 'fertile', name: 'Fertile land', base: 20, max: 10, desc: (l) => `Berry bushes regrow ${30 * l}% faster` },
+  { id: 'wanderers', name: 'Guiding smoke', base: 25, max: 8, desc: (l) => `Wanderers find the tribe ${Math.round((Math.pow(1.4, l) - 1) * 100)}% more often` },
+  { id: 'wisdom', name: 'Bright minds', base: 30, max: 10, desc: (l) => `Knowledge grows ${Math.round((Math.pow(1.2, l) - 1) * 100)}% faster` },
+  { id: 'hearths', name: 'Warm hearths', base: 35, max: 10, desc: (l) => `Children are ${Math.round((Math.pow(1.15, l) - 1) * 100)}% more likely` },
+  { id: 'game', name: 'Plentiful game', base: 30, max: 8, desc: (l) => `${3 * l} more deer roam; hunts succeed ${5 * l}% more` },
+  { id: 'caves', name: 'Cool caves', base: 30, max: 8, desc: (l) => `Food spoils ${Math.round((1 - Math.pow(0.8, l)) * 100)}% slower` },
+  { id: 'health', name: 'Long lives', base: 40, max: 10, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% fewer deaths` },
+  { id: 'backs', name: 'Strong backs', base: 45, max: 10, desc: (l) => `Work ${Math.round((1 / Math.pow(0.92, l) - 1) * 100)}% faster, walk ${5 * l}% faster` },
+  { id: 'soil', name: 'Rich soil', base: 60, max: 10, desc: (l) => `Crops grow ${25 * l}% faster (needs Farming)` },
 ];
+const UPGRADE_GROWTH = 2.1;
 
 // ---------- random ----------
 function hash(x, y, sd) {
@@ -140,6 +145,7 @@ function newTribe(now = Date.now(), seed) {
     knowledge: 0,
     techs: { fire: true },
     faith: 20,
+    upgrades: {},
     faithEarned: 0,
     born: 0,
     died: 0,
@@ -250,6 +256,7 @@ function speedOf(s, p) {
   const a = ageYears(s, p);
   let v = a < 12 ? 0.22 : a > 60 ? 0.2 : 0.32;
   if (p.health < 40) v *= 0.7;
+  v *= 1 + 0.05 * lvl(s, 'backs');
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= 0.35;
   return v;
@@ -270,7 +277,8 @@ function walk(s, p, tx, ty) {
   return false;
 }
 
-const workMul = (s) => (s.techs.tools ? 0.6 : 1);
+const lvl = (s, id) => (s.upgrades && s.upgrades[id]) || 0;
+const workMul = (s) => (s.techs.tools ? 0.6 : 1) * Math.pow(0.92, lvl(s, 'backs'));
 
 // ---------- decisions ----------
 function homeSpot(s, p) {
@@ -371,7 +379,7 @@ function decide(s, p) {
 }
 
 function addKnowledge(s, n) {
-  s.knowledge += n * (s.techs.stories ? 2 : 1);
+  s.knowledge += n * (s.techs.stories ? 2 : 1) * Math.pow(1.2, lvl(s, 'wisdom'));
 }
 
 function deliver(s, p) {
@@ -469,7 +477,7 @@ function act(s, p, task) {
       if (task.stage === 'work') {
         if (++task.work < 20 * workMul(s)) return false;
         d.hunted = false;
-        if (rnd(s) < 0.6) {
+        if (rnd(s) < Math.min(0.95, 0.6 + 0.05 * lvl(s, 'game'))) {
           s.deer.splice(s.deer.indexOf(d), 1);
           p.carry = { kind: 'food', n: 10 };
           task.stage = 'return';
@@ -626,6 +634,7 @@ function dailyEvents(s) {
   const lonely = s.people.filter((p) => !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
   const foodPerNow = s.food / Math.max(1, pop);
   let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (foodPerNow > 8 ? 0.004 : 0);
+  joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
   if (pop >= MAX_POP) joinChance = 0;
   if (pop > 0 && rnd(s) < joinChance) {
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
@@ -644,7 +653,7 @@ function dailyEvents(s) {
     if (p.sex !== 'f' || !p.partner || p.pregnantUntil > 0) continue;
     const a = ageYears(s, p);
     if (a < 16 || a > 42) continue;
-    let chance = 0.07 * fertile;
+    let chance = 0.07 * fertile * Math.pow(1.15, lvl(s, 'hearths'));
     if (foodPer < 3) chance *= 0.25;
     else if (foodPer > 10) chance *= 1.2;
     if (s.techs.shelter && !p.home) chance *= 0.4;
@@ -658,10 +667,11 @@ function dailyEvents(s) {
     let q = 0.0004 * Math.exp((a - 30) / 8);
     if (a < 5) q += 0.0015;
     if (s.techs.medicine) q *= 0.6;
+    q *= Math.pow(0.85, lvl(s, 'health'));
     if (rnd(s) < q) die(s, p, a > 50 ? 'old age' : 'illness');
   }
   // wildlife and plants
-  if (s.deer.length < 6 + Math.floor(s.tick / YEAR) % 4 && rnd(s) < 0.5) spawnDeer(s);
+  if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < 0.5) spawnDeer(s);
   for (let k = 0; k < 6; k++) {
     // forests creep back
     const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
@@ -733,18 +743,18 @@ function step(s) {
   if (s.tick % 10 === 0) {
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
-      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain) {
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile'))) {
         s.res[i]++;
         s.dirty.push(i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain);
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       }
     }
   }
   // spoilage
-  s.food *= 1 - (s.techs.pottery ? 0.04 : 0.12) / DAY;
+  s.food *= 1 - ((s.techs.pottery ? 0.04 : 0.12) * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
 
   // people
   for (const p of [...s.people]) {
@@ -784,7 +794,7 @@ function step(s) {
   }
 
   // faith from believers
-  const f = 0.012 * Math.sqrt(s.people.length);
+  const f = 0.008 * Math.sqrt(s.people.length) * (1 + 0.2 * lvl(s, 'devotion'));
   s.faith += f;
   s.faithEarned += f;
 }
@@ -802,41 +812,16 @@ function advance(s, now = Date.now(), maxTicks = Infinity) {
   return n;
 }
 
-// Gifts cost more as the tribe grows, since they help more people.
-const powerCost = (s, pw) => Math.round(pw.cost * (1 + s.people.length / 25));
+const upgradeCost = (s, u) => Math.round(u.base * Math.pow(UPGRADE_GROWTH, lvl(s, u.id)));
 
-function usePower(s, id) {
-  const pw = POWERS.find((p) => p.id === id);
-  if (!pw || s.faith < powerCost(s, pw) || !s.people.length) return false;
-  s.faith -= powerCost(s, pw);
-  switch (id) {
-    case 'manna':
-      s.food += 20 + s.people.length * 4;
-      break;
-    case 'bounty':
-      for (let i = 0; i < s.tiles.length; i++)
-        if (s.tiles[i] === T.BUSH && s.res[i] < 5) {
-          s.res[i] = 5;
-          s.dirty.push(i);
-        }
-      break;
-    case 'rain':
-      s.rainUntil = s.tick + DAY;
-      break;
-    case 'inspire':
-      addKnowledge(s, 25);
-      break;
-    case 'fertility':
-      s.fertilityUntil = s.tick + DAY;
-      break;
-    case 'heal':
-      for (const p of s.people) p.health = 100;
-      break;
-    case 'herds':
-      for (let k = 0; k < 6; k++) spawnDeer(s);
-      break;
-  }
-  log(s, `The spirit granted: ${pw.name}.`, 'power');
+function buyUpgrade(s, id) {
+  const u = UPGRADES.find((x) => x.id === id);
+  if (!u || lvl(s, id) >= u.max) return false;
+  const cost = upgradeCost(s, u);
+  if (s.faith < cost) return false;
+  s.faith -= cost;
+  s.upgrades = { ...s.upgrades, [id]: lvl(s, id) + 1 };
+  log(s, `The spirit's favour grows: ${u.name} ${lvl(s, id)}.`, 'power');
   return true;
 }
 
@@ -882,7 +867,10 @@ function snapshot(s) {
     huts: s.buildings.filter((b) => b.built).length,
     tech: tech ? { name: tech.name, desc: tech.desc, cost: tech.cost, from: prev ? prev.cost : 0 } : null,
     techs: TECHS.filter((t) => s.techs[t.id]).map((t) => t.name),
-    powers: POWERS.map((p) => ({ ...p, cost: powerCost(s, p), ok: s.faith >= powerCost(s, p) && s.people.length > 0 })),
+    upgrades: UPGRADES.map((u) => {
+      const l = lvl(s, u.id), maxed = l >= u.max;
+      return { id: u.id, name: u.name, level: l, max: u.max, now: l ? u.desc(l) : 'Not yet blessed', next: maxed ? null : u.desc(l + 1), cost: maxed ? null : upgradeCost(s, u), ok: !maxed && s.faith >= upgradeCost(s, u) };
+    }),
     rain: s.rainUntil > s.tick, fertile: s.fertilityUntil > s.tick,
     // compact per-person data for drawing: id, x, y, sex, age, carrying, task, asleep, name
     people: s.people.map((p) => [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name]),
@@ -919,11 +907,12 @@ function restore(raw, now = Date.now()) {
   s.deer = raw.deer || [];
   s.buildings = raw.buildings || [];
   s.log = raw.log || [];
+  s.upgrades = raw.upgrades || {};
   if (!Number.isFinite(s.lastUpdate) || s.lastUpdate > now) s.lastUpdate = now;
   return s;
 }
 
 module.exports = {
-  TICK_MS, DAY, YEAR, W, H, T, TECHS, POWERS,
-  newTribe, step, advance, usePower, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
+  TICK_MS, DAY, YEAR, W, H, T, TECHS, UPGRADES,
+  newTribe, step, advance, buyUpgrade, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
 };
