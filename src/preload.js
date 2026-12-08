@@ -1,12 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('factory', {
+contextBridge.exposeInMainWorld('tribe', {
   get: () => ipcRenderer.invoke('game:get'),
   onState: (fn) => ipcRenderer.on('state', (_e, snap) => fn(snap)),
-  click: () => ipcRenderer.send('game:click'),
-  buy: (id, qty) => ipcRenderer.send('game:buy', id, qty),
-  upgrade: (id) => ipcRenderer.send('game:upgrade', id),
-  buyAllUpgrades: () => ipcRenderer.send('game:buyAllUpgrades'),
+  onCatchup: (fn) => ipcRenderer.on('catchup', (_e, c) => fn(c)),
+  power: (id) => ipcRenderer.invoke('game:power', id),
+  newPair: () => ipcRenderer.invoke('game:newPair'),
+  person: (id) => ipcRenderer.invoke('game:person', id),
   awaySeen: () => ipcRenderer.send('game:awaySeen'),
   reset: () => ipcRenderer.invoke('game:reset'),
   openMain: () => ipcRenderer.send('widget:open'),

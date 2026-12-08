@@ -1,17 +1,21 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const game = require('./game');
+const sim = require('./sim');
 
 const SAVE_EVERY_MS = 10_000;
-const PUSH_EVERY_MS = 200;
+const PUSH_EVERY_MS = 250;
+const CATCHUP_CAP_MS = 6 * 3600 * 1000; // at most 6 hours of missed time is simulated
+const CATCHUP_CHUNK = 1500; // ticks per slice, so the app stays responsive while catching up
 
 let state;
 let mainWin = null;
 let widgetWin = null;
 let tray = null;
 let quitting = false;
-let awaySummary = null; // { ms, earned } shown once after loading
+let awaySummary = null; // shown once after catching up
+let catchup = null; // { done, total } while replaying missed time
+const pendingTiles = new Map(); // tile changes not yet sent to the main window
 
 const savePath = () => path.join(app.getPath('userData'), 'save.json');
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
@@ -34,19 +38,45 @@ function writeJsonAtomic(file, data) {
 function loadGame() {
   const now = Date.now();
   let raw = readJson(savePath());
-  if (!raw) raw = readJson(savePath() + '.bak');
-  state = game.restore(raw, now);
-  const away = now - state.lastUpdate;
-  const earned = game.advance(state, now);
-  if (raw && away > 60_000 && earned > 0) awaySummary = { ms: away, earned };
+  state = sim.restore(raw, now) || sim.restore(readJson(savePath() + '.bak'), now) || sim.newTribe(now);
+  const missed = now - state.lastUpdate;
+  let skipped = 0;
+  if (missed > CATCHUP_CAP_MS) {
+    skipped = missed - CATCHUP_CAP_MS;
+    state.lastUpdate = now - CATCHUP_CAP_MS;
+  }
+  const total = Math.floor((now - state.lastUpdate) / sim.TICK_MS);
+  if (total < 40) return;
+  const before = { born: state.born, died: state.died, joined: state.joined || 0, logLen: state.log.length, tick: state.tick, pop: state.people.length };
+  catchup = { done: 0, total };
+  const target = now;
+  const slice = () => {
+    const n = sim.advance(state, target, CATCHUP_CHUNK);
+    catchup.done += n;
+    if (mainWin) mainWin.webContents.send('catchup', catchup);
+    if (n > 0 && catchup.done < total) return setImmediate(slice);
+    const events = state.log.filter((e) => e.tick > before.tick);
+    awaySummary = {
+      ms: missed,
+      skippedMs: skipped,
+      born: state.born - before.born,
+      died: state.died - before.died,
+      joined: (state.joined || 0) - before.joined,
+      popBefore: before.pop,
+      popAfter: state.people.length,
+      events: events.filter((e) => e.kind !== 'birth' || events.length < 25).slice(-25),
+    };
+    catchup = null;
+    if (mainWin) mainWin.webContents.send('catchup', null);
+  };
+  setImmediate(slice);
 }
 
 function saveGame() {
-  if (!state) return;
-  game.advance(state);
+  if (!state || catchup) return;
   try {
     if (fs.existsSync(savePath())) fs.copyFileSync(savePath(), savePath() + '.bak');
-    writeJsonAtomic(savePath(), state);
+    writeJsonAtomic(savePath(), sim.serialize(state));
   } catch (e) {
     console.error('save failed', e);
   }
@@ -74,9 +104,9 @@ function createMainWindow() {
     height: Math.min(900, area.height - 40),
     minWidth: 900,
     minHeight: 600,
-    title: 'Idle Factory',
+    title: 'Emberkin',
     icon: iconPath(),
-    backgroundColor: '#14161a',
+    backgroundColor: '#15130f',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -120,8 +150,8 @@ function posOnScreen(pos, w, h) {
 }
 
 function createWidget() {
-  const w = 260;
-  const h = 84;
+  const w = 330;
+  const h = 72;
   const pos = posOnScreen(settings.widgetPos, w, h) ? settings.widgetPos : defaultWidgetPos(w, h);
   widgetWin = new BrowserWindow({
     width: w,
@@ -180,7 +210,7 @@ function showMain() {
 // ---------- tray ----------
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
-    { label: 'Open Idle Factory', click: showMain },
+    { label: 'Open Emberkin', click: showMain },
     {
       label: 'Always show corner widget',
       type: 'checkbox',
@@ -210,61 +240,69 @@ function buildTrayMenu() {
 function createTray() {
   const img = nativeImage.createFromPath(iconPath()).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip('Idle Factory');
+  tray.setToolTip('Emberkin');
   tray.setContextMenu(buildTrayMenu());
   tray.on('click', showMain);
 }
 
 // ---------- game loop & IPC ----------
+function tick() {
+  if (!catchup) sim.advance(state, Date.now(), 400);
+  const d = sim.takeDirty(state);
+  if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);
+}
+
 function push() {
-  game.advance(state);
-  const snap = game.snapshot(state);
-  if (mainWin && mainWin.isVisible() && !mainWin.isMinimized()) mainWin.webContents.send('state', snap);
-  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', snap);
+  if (catchup) return null;
+  const snap = sim.snapshot(state);
+  const mainVisible = mainWin && mainWin.isVisible() && !mainWin.isMinimized();
+  if (mainVisible) {
+    snap.tileChanges = pendingTiles.size ? [...pendingTiles.values()] : null;
+    pendingTiles.clear();
+    mainWin.webContents.send('state', snap);
+  }
+  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null });
   return snap;
 }
 
 function wireIpc() {
-  ipcMain.handle('game:get', () => ({ snap: push(), away: awaySummary }));
+  ipcMain.handle('game:get', () => {
+    pendingTiles.clear();
+    return { snap: catchup ? null : sim.snapshot(state), world: sim.worldView(state), away: awaySummary, catchup };
+  });
   ipcMain.on('game:awaySeen', () => {
     awaySummary = null;
   });
-  ipcMain.on('game:click', () => {
-    game.click(state);
+  ipcMain.handle('game:power', (_e, id) => {
+    const ok = sim.usePower(state, id);
     push();
+    return ok;
   });
-  ipcMain.on('game:buy', (_e, id, qty) => {
-    if (game.buyGenerator(state, id, qty)) push();
-  });
-  ipcMain.on('game:upgrade', (_e, id) => {
-    if (game.buyUpgrade(state, id)) push();
-  });
-  ipcMain.on('game:buyAllUpgrades', () => {
-    let bought = true;
-    while (bought) {
-      bought = false;
-      for (const u of game.snapshot(state).upgrades) {
-        if (game.buyUpgrade(state, u.id)) bought = true;
-      }
-    }
+  ipcMain.handle('game:newPair', () => {
+    const ok = sim.newPair(state);
     push();
+    return ok;
+  });
+  ipcMain.handle('game:person', (_e, id) => {
+    const p = state.people.find((q) => q.id === id);
+    return p ? sim.personView(state, p) : null;
   });
   ipcMain.on('widget:open', showMain);
   ipcMain.on('main:minimize', () => mainWin && mainWin.minimize());
   ipcMain.handle('game:reset', async () => {
     const r = await dialog.showMessageBox(mainWin, {
       type: 'warning',
-      buttons: ['Cancel', 'Wipe save'],
+      buttons: ['Cancel', 'Start a new world'],
       defaultId: 0,
       cancelId: 0,
-      message: 'Start over from zero?',
-      detail: 'This deletes all progress. It cannot be undone.',
+      message: 'Start a new world with a new pair?',
+      detail: 'Your current tribe and world are deleted. This cannot be undone.',
     });
-    if (r.response !== 1) return false;
-    state = game.newState();
+    if (r.response !== 1) return null;
+    state = sim.newTribe(Date.now());
+    pendingTiles.clear();
     saveGame();
-    push();
-    return true;
+    return { snap: sim.snapshot(state), world: sim.worldView(state) };
   });
 }
 
@@ -273,7 +311,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', showMain);
-  app.setAppUserModelId('com.jordan.idlefactory');
+  app.setAppUserModelId('com.jordan.emberkin');
 
   app.whenReady().then(() => {
     loadSettings();
@@ -284,12 +322,14 @@ if (!app.requestSingleInstanceLock()) {
     createTray();
     if (settings.widgetAlways) showWidget();
 
-    setInterval(push, PUSH_EVERY_MS);
+    setInterval(() => {
+      tick();
+      push();
+    }, PUSH_EVERY_MS);
     setInterval(saveGame, SAVE_EVERY_MS);
     setInterval(() => {
-      if (!tray) return;
-      const s = game.snapshot(state);
-      tray.setToolTip(`Idle Factory: ${fmt(s.credits)} credits (+${fmt(s.rate)}/s)`);
+      if (!tray || catchup) return;
+      tray.setToolTip(`Emberkin: ${state.people.length} people, ${Math.floor(state.faith)} faith`);
     }, 2000);
   });
 
@@ -298,11 +338,4 @@ if (!app.requestSingleInstanceLock()) {
     saveGame();
   });
   app.on('window-all-closed', () => app.quit());
-}
-
-function fmt(n) {
-  const units = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc'];
-  if (n < 1000) return n < 10 ? n.toFixed(1) : Math.floor(n).toString();
-  const i = Math.min(Math.floor(Math.log10(n) / 3), units.length - 1);
-  return (n / Math.pow(1000, i)).toFixed(2) + units[i];
 }

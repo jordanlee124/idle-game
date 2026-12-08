@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
-  <title>Idle Factory widget</title>
+  <title>Emberkin widget</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="widget">
   <div class="w-drag" title="Drag to move">
     <div class="w-top">
-      <span class="w-gear" id="gear">⚙</span>
-      <span id="credits" class="w-credits">0</span>
-      <span id="dot" class="w-dot" title="Something new to buy"></span>
+      <span class="w-gear" id="fire">🔥</span>
+      <span id="pop" class="w-credits">2</span><span class="w-unit">people</span>
+      <span class="w-faith">✦ <span id="faith">0</span></span>
+      <span id="dot" class="w-dot" title="You can afford a gift"></span>
     </div>
-    <div class="w-rate">+<span id="rate">0</span>/s</div>
+    <div class="w-event" id="event"></div>
   </div>
   <button id="open" class="w-open" title="Open the game">Open</button>
-  <script src="format.js"></script>
   <script src="widget.js"></script>
 </body>
 </html>

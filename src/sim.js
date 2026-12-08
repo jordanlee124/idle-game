@@ -1,0 +1,929 @@
+// Tribe simulation. Pure logic, no Electron, so it runs headless for tests and catch-up.
+//
+// Time runs in fixed ticks (TICK_MS of real time each). Every person is simulated individually:
+// they get hungry, forage, hunt, fish, farm, chop wood, build huts, pair up, have children, age and die.
+// The tribe slowly discovers technologies. The player is a spirit who earns faith from believers
+// and spends it on gifts.
+
+const TICK_MS = 250;
+const DAY = 480; // ticks per day (2 real minutes)
+const YEAR = DAY * 4; // 8 real minutes
+const NIGHT_START = 0.76; // fraction of the day when people go to sleep
+const W = 120;
+const H = 80;
+const HUT_CAP = 5;
+const HUT_WOOD = 8;
+const CARRY = 4;
+const MAX_LOG = 200;
+const MAX_POP = 220; // keeps the simulation fast enough to run all day
+
+const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
+
+const TECHS = [
+  { id: 'fire', name: 'Fire', cost: 0, desc: 'Warmth and a place to gather.' },
+  { id: 'shelter', name: 'Shelter', cost: 20, desc: 'Families build huts. Children are more likely with a home.' },
+  { id: 'spears', name: 'Spears', cost: 90, desc: 'Adults hunt deer for meat.' },
+  { id: 'fishing', name: 'Fishing', cost: 200, desc: 'Adults fish from the shore.' },
+  { id: 'farming', name: 'Farming', cost: 400, desc: 'Fields of grain near the village.' },
+  { id: 'pottery', name: 'Pottery', cost: 800, desc: 'Food spoils far more slowly.' },
+  { id: 'medicine', name: 'Herbal medicine', cost: 1400, desc: 'Fewer early deaths, faster healing.' },
+  { id: 'tools', name: 'Stone tools', cost: 2400, desc: 'All work is faster.' },
+  { id: 'stories', name: 'Storytelling', cost: 4000, desc: 'Knowledge grows twice as fast.' },
+];
+
+const POWERS = [
+  { id: 'manna', name: 'Gift of food', cost: 30, desc: 'Food appears at the fire.' },
+  { id: 'bounty', name: 'Bountiful bushes', cost: 25, desc: 'Every berry bush is full again.' },
+  { id: 'rain', name: 'Gentle rain', cost: 40, desc: 'Plants and crops grow 3x faster for a day.' },
+  { id: 'inspire', name: 'Inspiration', cost: 50, desc: '+25 knowledge.' },
+  { id: 'fertility', name: 'Blessing of children', cost: 45, desc: 'Births far more likely for a day.' },
+  { id: 'heal', name: 'Healing light', cost: 35, desc: 'Everyone is restored to full health.' },
+  { id: 'herds', name: 'Call the herds', cost: 30, desc: 'Deer wander into the land.' },
+];
+
+// ---------- random ----------
+function hash(x, y, sd) {
+  let h = (x * 374761393 + y * 668265263 + sd * 2147483647) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function smooth(x, y, sd) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi, sd), b = hash(xi + 1, yi, sd), c = hash(xi, yi + 1, sd), d = hash(xi + 1, yi + 1, sd);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x, y, sd) {
+  return smooth(x, y, sd) * 0.55 + smooth(x * 2.1, y * 2.1, sd + 1) * 0.3 + smooth(x * 4.3, y * 4.3, sd + 2) * 0.15;
+}
+// Small seeded PRNG kept in state so a simulation is reproducible.
+function rnd(s) {
+  s.rng = (s.rng + 0x6d2b79f5) | 0;
+  let t = s.rng;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const pick = (s, arr) => arr[Math.floor(rnd(s) * arr.length)];
+
+// ---------- names ----------
+const SYL_A = ['A', 'Ba', 'Da', 'E', 'Ka', 'La', 'Ma', 'Na', 'O', 'Ra', 'Sa', 'Ta', 'U', 'Ya', 'Zo', 'Ki', 'Mi', 'Te', 'Lu', 'Ro'];
+const SYL_B = ['ra', 'ni', 'ko', 'la', 'mi', 'su', 'ta', 'ri', 'no', 'ka', 'lo', 'shi', 've', 'ru', 'da'];
+const END_F = ['a', 'i', 'e', 'ya', 'ra', 'el', 'is'];
+const END_M = ['n', 'k', 'r', 'o', 'us', 'an', 'ek', 'or'];
+function makeName(s, sex) {
+  const n = pick(s, SYL_A) + (rnd(s) < 0.6 ? pick(s, SYL_B) : '') + pick(s, sex === 'f' ? END_F : END_M);
+  return n.charAt(0).toUpperCase() + n.slice(1);
+}
+
+// ---------- world ----------
+const idx = (x, y) => y * W + x;
+const inMap = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
+
+function genWorld(s) {
+  const sd = s.seed;
+  const tiles = new Array(W * H).fill(T.GRASS);
+  const res = new Array(W * H).fill(0);
+  const cx = W / 2, cy = H / 2;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = idx(x, y);
+      const d = Math.hypot(x - cx, y - cy);
+      const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
+      let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+      if (d < 9) wet -= 0.3;
+      const forest = fbm(x * 0.09, y * 0.09, sd + 23);
+      if (wet > 0.67) tiles[i] = T.WATER;
+      else if (wet > 0.63) tiles[i] = T.SAND;
+      else if (forest > 0.56 && d > 4) {
+        tiles[i] = T.TREE;
+        res[i] = 3;
+      } else if (forest > 0.47 && hash(x, y, sd + 31) < 0.07 && d > 2) {
+        tiles[i] = T.BUSH;
+        res[i] = 5;
+      }
+    }
+  // guarantee enough food bushes near the start
+  let near = 0;
+  for (let y = cy - 12; y <= cy + 12; y++) for (let x = cx - 12; x <= cx + 12; x++) if (tiles[idx(x, y)] === T.BUSH) near++;
+  for (let k = 0; near < 14 && k < 2000; k++) {
+    const x = Math.round(cx + (hash(k, 1, sd + 40) - 0.5) * 22), y = Math.round(cy + (hash(k, 2, sd + 40) - 0.5) * 22);
+    const i = idx(x, y);
+    if (tiles[i] === T.GRASS && Math.hypot(x - cx, y - cy) > 3) {
+      tiles[i] = T.BUSH;
+      res[i] = 5;
+      near++;
+    }
+  }
+  s.tiles = tiles;
+  s.res = res;
+}
+
+function newTribe(now = Date.now(), seed) {
+  const s = {
+    version: 2,
+    seed: seed ?? Math.floor(Math.random() * 1e6),
+    rng: 0,
+    tick: 0,
+    startedAt: now,
+    lastUpdate: now,
+    tiles: null,
+    res: null,
+    fire: { x: W / 2, y: H / 2 },
+    people: [],
+    deer: [],
+    buildings: [],
+    nextId: 1,
+    food: 20,
+    wood: 4,
+    knowledge: 0,
+    techs: { fire: true },
+    faith: 20,
+    faithEarned: 0,
+    born: 0,
+    died: 0,
+    peak: 0,
+    generation: 1,
+    rainUntil: -1,
+    fertilityUntil: -1,
+    log: [],
+    dirty: [], // tile indices changed since the renderer last synced
+  };
+  s.rng = s.seed | 0;
+  genWorld(s);
+  const a = addPerson(s, 'f', -20 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
+  const b = addPerson(s, 'm', -21 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
+  a.partner = b.id;
+  b.partner = a.id;
+  a.gen = b.gen = 1;
+  for (let i = 0; i < 6; i++) spawnDeer(s);
+  log(s, `${a.name} and ${b.name} arrive in an untouched land and light the first fire.`, 'start');
+  return s;
+}
+
+function addPerson(s, sex, bornTick, mother, father) {
+  const p = {
+    id: s.nextId++,
+    name: makeName(s, sex),
+    sex,
+    born: bornTick,
+    x: s.fire.x + (rnd(s) - 0.5) * 3,
+    y: s.fire.y + (rnd(s) - 0.5) * 3,
+    hunger: 80,
+    health: 100,
+    partner: null,
+    mother: mother ? mother.id : null,
+    father: father ? father.id : null,
+    gen: mother ? (mother.gen || 1) + 1 : 1,
+    home: mother ? mother.home : null,
+    pregnantUntil: -1,
+    children: 0,
+    task: null,
+    carry: null,
+    cause: null,
+  };
+  if (mother) {
+    p.x = mother.x;
+    p.y = mother.y;
+  }
+  s.people.push(p);
+  s.peak = Math.max(s.peak, s.people.length);
+  return p;
+}
+
+function log(s, text, kind = 'info') {
+  s.log.push({ tick: s.tick, text, kind });
+  if (s.log.length > MAX_LOG) s.log.splice(0, s.log.length - MAX_LOG);
+}
+
+const ageYears = (s, p) => (s.tick - p.born) / YEAR;
+const dayOf = (s) => Math.floor(s.tick / DAY) + 1;
+const timeOfDay = (s) => (s.tick % DAY) / DAY;
+const isNight = (s) => timeOfDay(s) >= NIGHT_START;
+const byId = (s, id) => s.people.find((p) => p.id === id);
+
+function setTile(s, i, t, r) {
+  s.tiles[i] = t;
+  s.res[i] = r;
+  s.dirty.push(i);
+}
+
+function spawnDeer(s) {
+  for (let k = 0; k < 50; k++) {
+    const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
+    const t = s.tiles[idx(x, y)];
+    if ((t === T.GRASS || t === T.TREE) && Math.hypot(x - s.fire.x, y - s.fire.y) > 15) {
+      s.deer.push({ x: x + 0.5, y: y + 0.5, tx: x + 0.5, ty: y + 0.5 });
+      return;
+    }
+  }
+}
+
+// ---------- searching ----------
+function nearestTile(s, x, y, pred, maxR = 40) {
+  const cx = Math.floor(x), cy = Math.floor(y);
+  for (let r = 0; r <= maxR; r++) {
+    let best = null, bd = Infinity;
+    for (let dy = -r; dy <= r; dy++) {
+      const ring = Math.abs(dy) === r;
+      for (let dx = -r; dx <= r; dx += ring ? 1 : 2 * r || 1) {
+        const tx = cx + dx, ty = cy + dy;
+        if (!inMap(tx, ty)) continue;
+        const i = idx(tx, ty);
+        if (!pred(i, tx, ty)) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) {
+          bd = d;
+          best = { x: tx, y: ty, i };
+        }
+      }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+const claimed = new Set(); // tile indices someone is already heading to (rebuilt each tick)
+
+function speedOf(s, p) {
+  const a = ageYears(s, p);
+  let v = a < 12 ? 0.22 : a > 60 ? 0.2 : 0.32;
+  if (p.health < 40) v *= 0.7;
+  const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
+  if (t === T.WATER) v *= 0.35;
+  return v;
+}
+
+// Move towards (tx, ty). Returns true on arrival.
+function walk(s, p, tx, ty) {
+  const dx = tx - p.x, dy = ty - p.y;
+  const d = Math.hypot(dx, dy);
+  const v = speedOf(s, p);
+  if (d <= v) {
+    p.x = tx;
+    p.y = ty;
+    return true;
+  }
+  p.x += (dx / d) * v;
+  p.y += (dy / d) * v;
+  return false;
+}
+
+const workMul = (s) => (s.techs.tools ? 0.6 : 1);
+
+// ---------- decisions ----------
+function homeSpot(s, p) {
+  const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
+  if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 0.6, y: h.y + 0.5 + (rnd(s) - 0.5) * 0.6 };
+  const a = rnd(s) * Math.PI * 2, r = 1.2 + rnd(s) * 1.5;
+  return { x: s.fire.x + Math.cos(a) * r, y: s.fire.y + Math.sin(a) * r };
+}
+
+function foodTarget(s, p) {
+  // berries
+  const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 30);
+  const options = [];
+  if (bush) options.push({ type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i, d: Math.hypot(bush.x - p.x, bush.y - p.y) });
+  if (s.techs.farming) {
+    const field = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i), 20);
+    if (field) options.push({ type: 'farm', tx: field.x + 0.5, ty: field.y + 0.5, i: field.i, d: Math.hypot(field.x - p.x, field.y - p.y) * 0.5 });
+  }
+  if (s.techs.spears && s.deer.length) {
+    let best = null;
+    for (const d of s.deer) {
+      if (d.hunted) continue;
+      const dd = Math.hypot(d.x - p.x, d.y - p.y);
+      if (!best || dd < best.d) best = { deer: d, d: dd };
+    }
+    if (best && best.d < 35) options.push({ type: 'hunt', deer: best.deer, d: best.d * 0.7 });
+  }
+  if (s.techs.fishing) {
+    const shore = nearestTile(s, p.x, p.y, (i, x, y) => s.tiles[i] !== T.WATER && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.WATER), 30);
+    if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
+  }
+  if (!options.length) return null;
+  options.sort((a, b) => a.d - b.d);
+  return options[0];
+}
+
+function decide(s, p) {
+  const age = ageYears(s, p);
+  if (isNight(s)) {
+    const h = homeSpot(s, p);
+    return { type: 'sleep', tx: h.x, ty: h.y };
+  }
+  if (p.hunger < 45) {
+    if (s.food >= 1) return { type: 'eat', tx: s.fire.x + (rnd(s) - 0.5) * 2, ty: s.fire.y + (rnd(s) - 0.5) * 2 };
+    const f = foodTarget(s, p);
+    if (f && f.type === 'forage') return { ...f, selfFeed: true };
+  }
+  if (age < 6) {
+    const m = byId(s, p.mother);
+    if (m) return { type: 'follow', who: m.id, t: 40 };
+    return { type: 'wander', tx: s.fire.x + (rnd(s) - 0.5) * 6, ty: s.fire.y + (rnd(s) - 0.5) * 6, t: 20 };
+  }
+  if (age < 13) {
+    if (rnd(s) < 0.5) {
+      const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 12);
+      if (bush) return { type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i };
+    }
+    return { type: 'play', tx: s.fire.x + (rnd(s) - 0.5) * 8, ty: s.fire.y + (rnd(s) - 0.5) * 8, t: 30 };
+  }
+  const pop = s.people.length;
+  const foodDays = s.food / Math.max(1, pop * 5);
+  const site = s.buildings.find((b) => !b.built);
+  const options = [];
+  // building
+  if (site) {
+    if (site.wood < HUT_WOOD && s.wood >= 1) options.push({ w: 3, task: { type: 'haul', site: site.id, tx: s.fire.x, ty: s.fire.y, stage: 0 } });
+    if (site.wood >= HUT_WOOD) options.push({ w: 4, task: { type: 'build', site: site.id, tx: site.x + 0.5, ty: site.y + 1.2 } });
+  }
+  // food
+  const foodNeed = foodDays < 1 ? 6 : foodDays < 3 ? 3 : foodDays < 6 ? 1.2 : 0.3;
+  const f = foodTarget(s, p);
+  if (f) options.push({ w: foodNeed, task: f });
+  // wood
+  const housed = s.people.filter((q) => q.home).length;
+  const woodNeed = (s.techs.shelter && housed < pop ? 1.5 : 0.3) + (s.wood < 5 ? 0.6 : 0) - (s.wood > 40 ? 0.3 : 0);
+  if (woodNeed > 0) {
+    const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE && !claimed.has(i), 35);
+    if (tree) options.push({ w: woodNeed, task: { type: 'chop', tx: tree.x + 0.5, ty: tree.y + 0.5, i: tree.i } });
+  }
+  // fields
+  if (s.techs.farming) {
+    const fields = s.tiles.reduce((n, t) => n + (t === T.FIELD), 0);
+    if (fields < Math.ceil(pop / 2) + 2) {
+      const spot = nearestTile(s, s.fire.x, s.fire.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - s.fire.x, y - s.fire.y) > 4 && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20);
+      if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
+    }
+  }
+  // elders and the well-fed rest by the fire
+  options.push({ w: age > 55 ? 1.5 : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: s.fire.x + (rnd(s) - 0.5) * 4, ty: s.fire.y + (rnd(s) - 0.5) * 4, t: 40 } });
+  // weighted choice
+  const total = options.reduce((n, o) => n + o.w, 0);
+  let r = rnd(s) * total;
+  for (const o of options) {
+    r -= o.w;
+    if (r <= 0) return o.task;
+  }
+  return options[options.length - 1].task;
+}
+
+function addKnowledge(s, n) {
+  s.knowledge += n * (s.techs.stories ? 2 : 1);
+}
+
+function deliver(s, p) {
+  if (!p.carry) return;
+  if (p.carry.kind === 'food') s.food += p.carry.n;
+  else if (p.carry.kind === 'wood') s.wood += p.carry.n;
+  p.carry = null;
+  addKnowledge(s, 0.5);
+}
+
+// Execute one tick of a person's task. Returns true when the task is finished.
+function act(s, p, task) {
+  switch (task.type) {
+    case 'sleep':
+      if (walk(s, p, task.tx, task.ty)) {
+        task.asleep = true;
+        if (!isNight(s)) return true;
+      }
+      return false;
+    case 'eat':
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      while (p.hunger < 90 && s.food >= 1) {
+        s.food -= 1;
+        p.hunger += 12;
+      }
+      return true;
+    case 'follow': {
+      const m = byId(s, task.who);
+      if (!m) return true;
+      walk(s, p, m.x + 0.6, m.y + 0.4);
+      return --task.t <= 0;
+    }
+    case 'wander':
+    case 'play':
+    case 'socialize':
+      if (walk(s, p, task.tx, task.ty)) {
+        if (task.type === 'socialize' && ageYears(s, p) > 50) addKnowledge(s, 0.02);
+        return --task.t <= 0;
+      }
+      return false;
+    case 'forage': {
+      if (!task.work) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        task.work = 1;
+      }
+      if (s.tiles[task.i] !== T.BUSH || s.res[task.i] <= 0) {
+        if (task.selfFeed) return true;
+        task.stage = 'return';
+      }
+      if (task.stage !== 'return') {
+        if (++task.work < 8 * workMul(s)) return false;
+        task.work = 1;
+        s.res[task.i] -= 1;
+        s.dirty.push(task.i);
+        if (task.selfFeed) {
+          p.hunger += 15;
+          return p.hunger > 75 || s.res[task.i] <= 0;
+        }
+        p.carry = { kind: 'food', n: (p.carry ? p.carry.n : 0) + 1 };
+        if (p.carry.n < CARRY && s.res[task.i] > 0) return false;
+        task.stage = 'return';
+      }
+      if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'chop': {
+      if (!task.stage) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        task.stage = 'work';
+        task.work = 0;
+      }
+      if (task.stage === 'work') {
+        if (s.tiles[task.i] !== T.TREE) return true;
+        if (++task.work < 18 * workMul(s)) return false;
+        s.res[task.i] -= 1;
+        if (s.res[task.i] <= 0) setTile(s, task.i, T.GRASS, 0);
+        else s.dirty.push(task.i);
+        p.carry = { kind: 'wood', n: 3 };
+        task.stage = 'return';
+      }
+      if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'hunt': {
+      const d = task.deer;
+      if (!task.stage) {
+        if (!s.deer.includes(d)) return true;
+        d.hunted = true;
+        if (!walk(s, p, d.x, d.y)) return false;
+        task.stage = 'work';
+        task.work = 0;
+      }
+      if (task.stage === 'work') {
+        if (++task.work < 20 * workMul(s)) return false;
+        d.hunted = false;
+        if (rnd(s) < 0.6) {
+          s.deer.splice(s.deer.indexOf(d), 1);
+          p.carry = { kind: 'food', n: 10 };
+          task.stage = 'return';
+        } else {
+          d.tx = d.x + (rnd(s) - 0.5) * 16; // it got away
+          d.ty = d.y + (rnd(s) - 0.5) * 16;
+          return true;
+        }
+      }
+      if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'fish': {
+      if (!task.stage) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        task.stage = 'work';
+        task.work = 0;
+      }
+      if (task.stage === 'work') {
+        if (++task.work < 26 * workMul(s)) return false;
+        p.carry = { kind: 'food', n: rnd(s) < 0.75 ? 4 : 1 };
+        task.stage = 'return';
+      }
+      if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'till': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if (s.tiles[task.i] !== T.GRASS) return true;
+      task.work = (task.work || 0) + 1;
+      if (task.work < 20 * workMul(s)) return false;
+      setTile(s, task.i, T.FIELD, 1);
+      addKnowledge(s, 0.5);
+      return true;
+    }
+    case 'farm': {
+      if (!task.stage) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        task.stage = 'work';
+        task.work = 0;
+      }
+      if (task.stage === 'work') {
+        if (s.tiles[task.i] !== T.FIELD) return true;
+        if (++task.work < 12 * workMul(s)) return false;
+        if (s.res[task.i] >= 100) {
+          p.carry = { kind: 'food', n: 9 };
+          setTile(s, task.i, T.FIELD, 0);
+          task.stage = 'return';
+        } else {
+          setTile(s, task.i, T.FIELD, 1); // sown
+          return true;
+        }
+      }
+      if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'haul': {
+      const site = s.buildings.find((b) => b.id === task.site);
+      if (!site || site.built) return true;
+      if (task.stage === 0) {
+        if (!walk(s, p, s.fire.x, s.fire.y)) return false;
+        const n = Math.min(CARRY, s.wood, HUT_WOOD - site.wood);
+        if (n <= 0) return true;
+        s.wood -= n;
+        p.carry = { kind: 'wood', n };
+        task.stage = 1;
+      }
+      if (!walk(s, p, site.x + 0.5, site.y + 1.2)) return false;
+      site.wood += p.carry.n;
+      p.carry = null;
+      return true;
+    }
+    case 'build': {
+      const site = s.buildings.find((b) => b.id === task.site);
+      if (!site || site.built) return true;
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      site.work += 1 / workMul(s);
+      if (site.work < 40) return false;
+      site.built = true;
+      addKnowledge(s, 2);
+      moveIntoHut(s, site);
+      return true;
+    }
+  }
+  return true;
+}
+
+// ---------- households ----------
+function familyOf(s, p) {
+  // a couple and their young children
+  const fam = [p];
+  const partner = p.partner && byId(s, p.partner);
+  if (partner) fam.push(partner);
+  for (const q of s.people) {
+    if (fam.includes(q)) continue;
+    if ((q.mother === p.id || q.father === p.id || (partner && (q.mother === partner.id || q.father === partner.id))) && ageYears(s, q) < 16) fam.push(q);
+  }
+  return fam;
+}
+
+function moveIntoHut(s, hut) {
+  // the homeless family with the most children moves in
+  const homeless = s.people.filter((q) => !q.home && ageYears(s, q) >= 16);
+  homeless.sort((a, b) => familyOf(s, b).length - familyOf(s, a).length);
+  const head = homeless[0];
+  if (!head) return;
+  const fam = familyOf(s, head).slice(0, HUT_CAP);
+  for (const q of fam) q.home = hut.id;
+  hut.owner = head.id;
+  log(s, `${head.name}'s family moved into a new hut.`, 'build');
+}
+
+function planHut(s) {
+  if (!s.techs.shelter || s.buildings.some((b) => !b.built)) return;
+  const homelessAdults = s.people.filter((q) => !q.home && ageYears(s, q) >= 16);
+  if (!homelessAdults.length) return;
+  const spot = nearestTile(s, s.fire.x + (rnd(s) - 0.5) * 6, s.fire.y + (rnd(s) - 0.5) * 6, (i, x, y) => {
+    if (s.tiles[i] !== T.GRASS) return false;
+    if (Math.hypot(x - s.fire.x, y - s.fire.y) < 3) return false;
+    return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
+  }, 25);
+  if (!spot) return;
+  s.buildings.push({ id: s.nextId++, type: 'hut', x: spot.x, y: spot.y, wood: 0, work: 0, built: false, owner: null });
+}
+
+function kin(s, a, b) {
+  if (a.mother && (a.mother === b.mother || a.mother === b.id)) return true;
+  if (a.father && (a.father === b.father || a.father === b.id)) return true;
+  if (b.mother === a.id || b.father === a.id) return true;
+  return false;
+}
+
+function dailyEvents(s) {
+  const pop = s.people.length;
+  const fertile = s.fertilityUntil > s.tick ? 3 : 1;
+  // pairing
+  const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 50);
+  for (const p of single) {
+    if (p.partner || rnd(s) > 0.08) continue;
+    const match = single.find((q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12);
+    if (match) {
+      p.partner = match.id;
+      match.partner = p.id;
+      // a new couple needs its own hut unless one of them already owns one
+      const owned = s.buildings.find((b) => b.built && (b.owner === p.id || b.owner === match.id));
+      p.home = match.home = owned ? owned.id : null;
+      log(s, `${p.name} and ${match.name} became partners.`, 'love');
+    }
+  }
+  // wanderers: lonely adults with no possible partner attract newcomers; well-fed tribes attract more
+  const lonely = s.people.filter((p) => !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
+  const foodPerNow = s.food / Math.max(1, pop);
+  let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (foodPerNow > 8 ? 0.004 : 0);
+  if (pop >= MAX_POP) joinChance = 0;
+  if (pop > 0 && rnd(s) < joinChance) {
+    const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
+    const age = 17 + Math.floor(rnd(s) * 12);
+    const n = addPerson(s, want, s.tick - age * YEAR - Math.floor(rnd(s) * YEAR), null, null);
+    const edge = rnd(s) * Math.PI * 2;
+    n.x = Math.max(1, Math.min(W - 2, s.fire.x + Math.cos(edge) * 30));
+    n.y = Math.max(1, Math.min(H - 2, s.fire.y + Math.sin(edge) * 25));
+    n.gen = 1;
+    s.joined = (s.joined || 0) + 1;
+    log(s, `${n.name}, a wanderer, saw the smoke of the fire and joined the tribe.`, 'join');
+  }
+  // conception
+  const foodPer = s.food / Math.max(1, pop);
+  for (const p of s.people) {
+    if (p.sex !== 'f' || !p.partner || p.pregnantUntil > 0) continue;
+    const a = ageYears(s, p);
+    if (a < 16 || a > 42) continue;
+    let chance = 0.07 * fertile;
+    if (foodPer < 3) chance *= 0.25;
+    else if (foodPer > 10) chance *= 1.2;
+    if (s.techs.shelter && !p.home) chance *= 0.4;
+    if (p.children >= 5) chance *= 0.35;
+    if (pop >= MAX_POP) chance = 0;
+    if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.4);
+  }
+  // natural death
+  for (const p of [...s.people]) {
+    const a = ageYears(s, p);
+    let q = 0.0004 * Math.exp((a - 30) / 8);
+    if (a < 5) q += 0.0015;
+    if (s.techs.medicine) q *= 0.6;
+    if (rnd(s) < q) die(s, p, a > 50 ? 'old age' : 'illness');
+  }
+  // wildlife and plants
+  if (s.deer.length < 6 + Math.floor(s.tick / YEAR) % 4 && rnd(s) < 0.5) spawnDeer(s);
+  for (let k = 0; k < 6; k++) {
+    // forests creep back
+    const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
+    const i = idx(x, y);
+    if (s.tiles[i] !== T.GRASS || Math.hypot(x - s.fire.x, y - s.fire.y) < 8) continue;
+    const nearTree = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.TREE);
+    if (nearTree && !s.buildings.some((b) => b.x === x && b.y === y)) setTile(s, i, T.TREE, 3);
+  }
+}
+
+function die(s, p, cause) {
+  const a = Math.floor(ageYears(s, p));
+  s.people.splice(s.people.indexOf(p), 1);
+  s.died++;
+  if (p.partner) {
+    const q = byId(s, p.partner);
+    if (q) q.partner = null;
+  }
+  log(s, `${p.name} died of ${cause} at ${a}.`, 'death');
+  if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
+}
+
+function birth(s, mother) {
+  mother.pregnantUntil = -1;
+  const father = byId(s, mother.partner);
+  const twins = rnd(s) < 0.04 ? 2 : 1;
+  for (let k = 0; k < twins; k++) {
+    const sex = rnd(s) < 0.5 ? 'f' : 'm';
+    const c = addPerson(s, sex, s.tick, mother, father);
+    c.hunger = 70;
+    mother.children++;
+    if (father) father.children++;
+    s.born++;
+    s.generation = Math.max(s.generation, c.gen);
+    log(s, `${c.name} was born to ${mother.name}${father ? ` and ${father.name}` : ''}.`, 'birth');
+  }
+}
+
+function checkTech(s) {
+  for (const t of TECHS) {
+    if (s.techs[t.id]) continue;
+    if (s.knowledge >= t.cost) {
+      s.techs[t.id] = true;
+      log(s, `The tribe discovered ${t.name}. ${t.desc}`, 'tech');
+    }
+    break; // one at a time, in order
+  }
+}
+
+function cancel(p) {
+  if (p.task && p.task.type === 'hunt' && p.task.deer) p.task.deer.hunted = false;
+  p.task = null;
+}
+
+// ---------- tick ----------
+function step(s) {
+  s.tick++;
+  const tod = s.tick % DAY;
+  if (tod === 0) dailyEvents(s);
+  if (tod === Math.floor(DAY * NIGHT_START)) addKnowledge(s, s.people.filter((p) => ageYears(s, p) > 45).length * 0.5);
+  if (s.tick % 20 === 0) planHut(s);
+  if (s.tick % 40 === 0) checkTech(s);
+
+  claimed.clear();
+  for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
+
+  const rain = s.rainUntil > s.tick ? 3 : 1;
+  // plants grow
+  if (s.tick % 10 === 0) {
+    for (let i = 0; i < s.tiles.length; i++) {
+      const t = s.tiles[i];
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain) {
+        s.res[i]++;
+        s.dirty.push(i);
+      } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
+        const before = s.res[i];
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain);
+        if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
+      }
+    }
+  }
+  // spoilage
+  s.food *= 1 - (s.techs.pottery ? 0.04 : 0.12) / DAY;
+
+  // people
+  for (const p of [...s.people]) {
+    p.hunger -= p.task && p.task.asleep ? 0.06 : 0.12;
+    if (p.hunger <= 0) {
+      p.hunger = 0;
+      p.health -= 0.35;
+    } else if (p.hunger > 30 && p.health < 100) p.health = Math.min(100, p.health + (s.techs.medicine ? 0.1 : 0.05));
+    if (p.health <= 0) {
+      die(s, p, 'hunger');
+      continue;
+    }
+    if (p.pregnantUntil > 0 && s.tick >= p.pregnantUntil) birth(s, p);
+    if (p.task && p.task.type === 'sleep' && !isNight(s)) p.task = null;
+    if (p.task && p.task.type !== 'sleep' && isNight(s) && !p.carry) cancel(p);
+    if (!p.task) p.task = decide(s, p);
+    if (act(s, p, p.task)) p.task = null;
+  }
+
+  // deer wander
+  for (const d of s.deer) {
+    if (d.hunted) continue;
+    const dx = d.tx - d.x, dy = d.ty - d.y, dist = Math.hypot(dx, dy);
+    if (dist < 0.2) {
+      if (rnd(s) < 0.02) {
+        d.tx = Math.max(1, Math.min(W - 2, d.x + (rnd(s) - 0.5) * 10));
+        d.ty = Math.max(1, Math.min(H - 2, d.y + (rnd(s) - 0.5) * 10));
+        if (s.tiles[idx(Math.floor(d.tx), Math.floor(d.ty))] === T.WATER) {
+          d.tx = d.x;
+          d.ty = d.y;
+        }
+      }
+    } else {
+      d.x += (dx / dist) * 0.15;
+      d.y += (dy / dist) * 0.15;
+    }
+  }
+
+  // faith from believers
+  const f = 0.012 * Math.sqrt(s.people.length);
+  s.faith += f;
+  s.faithEarned += f;
+}
+
+// Run the simulation up to `now`. maxTicks limits work done in one call.
+function advance(s, now = Date.now(), maxTicks = Infinity) {
+  let owed = Math.floor((now - s.lastUpdate) / TICK_MS);
+  if (owed <= 0) {
+    if (now < s.lastUpdate) s.lastUpdate = now;
+    return 0;
+  }
+  const n = Math.min(owed, maxTicks);
+  for (let k = 0; k < n; k++) step(s);
+  s.lastUpdate += n * TICK_MS;
+  return n;
+}
+
+// Gifts cost more as the tribe grows, since they help more people.
+const powerCost = (s, pw) => Math.round(pw.cost * (1 + s.people.length / 25));
+
+function usePower(s, id) {
+  const pw = POWERS.find((p) => p.id === id);
+  if (!pw || s.faith < powerCost(s, pw) || !s.people.length) return false;
+  s.faith -= powerCost(s, pw);
+  switch (id) {
+    case 'manna':
+      s.food += 20 + s.people.length * 4;
+      break;
+    case 'bounty':
+      for (let i = 0; i < s.tiles.length; i++)
+        if (s.tiles[i] === T.BUSH && s.res[i] < 5) {
+          s.res[i] = 5;
+          s.dirty.push(i);
+        }
+      break;
+    case 'rain':
+      s.rainUntil = s.tick + DAY;
+      break;
+    case 'inspire':
+      addKnowledge(s, 25);
+      break;
+    case 'fertility':
+      s.fertilityUntil = s.tick + DAY;
+      break;
+    case 'heal':
+      for (const p of s.people) p.health = 100;
+      break;
+    case 'herds':
+      for (let k = 0; k < 6; k++) spawnDeer(s);
+      break;
+  }
+  log(s, `The spirit granted: ${pw.name}.`, 'power');
+  return true;
+}
+
+// Start over with a new pair when the tribe has died out. Free.
+function newPair(s) {
+  if (s.people.length) return false;
+  const a = addPerson(s, 'f', s.tick - 19 * YEAR, null, null);
+  const b = addPerson(s, 'm', s.tick - 20 * YEAR, null, null);
+  a.partner = b.id;
+  b.partner = a.id;
+  a.home = b.home = null;
+  s.food = Math.max(s.food, 20);
+  log(s, `${a.name} and ${b.name} wander in and find the old fire still warm.`, 'start');
+  return true;
+}
+
+// ---------- views ----------
+const TASK_LABEL = {
+  sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
+  forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
+  haul: 'Carrying wood', build: 'Building a hut',
+};
+
+function personView(s, p) {
+  const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
+  return {
+    id: p.id, name: p.name, sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
+    task: p.task ? (p.task.asleep ? 'Sleeping' : TASK_LABEL[p.task.type]) : 'Idle',
+    mother: m ? m.name : null, father: f ? f.name : null, partner: partner ? partner.name : null,
+    children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
+  };
+}
+
+function snapshot(s) {
+  const tech = TECHS.find((t) => !s.techs[t.id]);
+  const prev = [...TECHS].reverse().find((t) => s.techs[t.id]);
+  const adults = s.people.filter((p) => ageYears(s, p) >= 16).length;
+  return {
+    tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
+    W, H, fire: s.fire,
+    pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
+    food: s.food, wood: s.wood, knowledge: s.knowledge, faith: s.faith,
+    huts: s.buildings.filter((b) => b.built).length,
+    tech: tech ? { name: tech.name, desc: tech.desc, cost: tech.cost, from: prev ? prev.cost : 0 } : null,
+    techs: TECHS.filter((t) => s.techs[t.id]).map((t) => t.name),
+    powers: POWERS.map((p) => ({ ...p, cost: powerCost(s, p), ok: s.faith >= powerCost(s, p) && s.people.length > 0 })),
+    rain: s.rainUntil > s.tick, fertile: s.fertilityUntil > s.tick,
+    // compact per-person data for drawing: id, x, y, sex, age, carrying, task, asleep, name
+    people: s.people.map((p) => [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name]),
+    deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    buildings: s.buildings.map((b) => ({ id: b.id, x: b.x, y: b.y, built: b.built, progress: b.built ? 1 : (b.wood / HUT_WOOD) * 0.5 + Math.min(1, b.work / 40) * 0.5 })),
+    log: s.log.slice(-40),
+    extinct: s.people.length === 0,
+    startedAt: s.startedAt,
+  };
+}
+
+function worldView(s) {
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)) };
+}
+
+function takeDirty(s) {
+  if (!s.dirty.length) return null;
+  const seen = new Set(s.dirty);
+  s.dirty = [];
+  return [...seen].map((i) => [i, s.tiles[i], Math.round(s.res[i])]);
+}
+
+function serialize(s) {
+  const out = { ...s, dirty: [] };
+  out.people = s.people.map((p) => ({ ...p, task: null }));
+  out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty }));
+  return out;
+}
+
+function restore(raw, now = Date.now()) {
+  if (!raw || raw.version !== 2 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
+  const s = { ...raw, dirty: [] };
+  s.people = (raw.people || []).map((p) => ({ ...p, task: null }));
+  s.deer = raw.deer || [];
+  s.buildings = raw.buildings || [];
+  s.log = raw.log || [];
+  if (!Number.isFinite(s.lastUpdate) || s.lastUpdate > now) s.lastUpdate = now;
+  return s;
+}
+
+module.exports = {
+  TICK_MS, DAY, YEAR, W, H, T, TECHS, POWERS,
+  newTribe, step, advance, usePower, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
+};

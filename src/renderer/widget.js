@@ -1,12 +1,16 @@
 const $ = (id) => document.getElementById(id);
 
 function render(snap) {
-  $('credits').textContent = fmt(snap.credits);
-  $('rate').textContent = fmt(snap.rate);
-  $('dot').classList.toggle('on', snap.affordable);
-  $('gear').classList.toggle('spin', snap.rate > 0);
+  if (!snap) return;
+  $('pop').textContent = snap.pop;
+  $('faith').textContent = Math.floor(snap.faith);
+  $('dot').classList.toggle('on', snap.powers.some((p) => p.ok));
+  const e = snap.log[snap.log.length - 1];
+  $('event').textContent = e ? e.text : '';
+  $('event').title = e ? e.text : '';
+  $('fire').classList.toggle('night', snap.night);
 }
 
-$('open').addEventListener('click', () => window.factory.openMain());
-window.factory.onState(render);
-window.factory.get().then(({ snap }) => render(snap));
+$('open').addEventListener('click', () => window.tribe.openMain());
+window.tribe.onState(render);
+window.tribe.get().then(({ snap }) => render(snap));

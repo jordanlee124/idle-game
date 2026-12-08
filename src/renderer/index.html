@@ -3,63 +3,91 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
-  <title>Idle Factory</title>
+  <title>Emberkin</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <header>
     <div class="total">
-      <div class="label">Credits</div>
-      <div id="credits" class="big">0</div>
-      <div class="rate"><span id="rate">0</span> per second</div>
+      <div class="label"><span id="clock">☀</span> Day <span id="day">1</span> · Year <span id="year">1</span></div>
+      <div class="big"><span id="pop">2</span> <small>people</small></div>
+      <div class="rate"><span id="adults">2</span> adults · <span id="children">0</span> children · generation <span id="gen">1</span></div>
     </div>
-    <div class="stats">
-      <div>Total earned <b id="totalEarned">0</b></div>
-      <div>Running for <b id="age">0s</b></div>
+    <div class="faith">
+      <div class="label">Faith</div>
+      <div class="big faith-num" id="faith">0</div>
     </div>
     <div class="head-actions">
-      <button id="clicker" class="clicker" title="Or click the hub in the middle of the factory">⚙ Assemble <small>+<span id="clickValue">1</span></small></button>
+      <button id="centre" class="ghost" title="Back to the fire">◎ Fire</button>
       <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner">Shrink to corner ↘</button>
     </div>
   </header>
 
   <main>
-    <div class="map-wrap"><canvas id="map"></canvas></div>
+    <div class="map-wrap">
+      <canvas id="map"></canvas>
+      <div id="person" class="person hidden">
+        <div class="p-head"><b id="pName"></b><button id="pClose" class="ghost small">✕</button></div>
+        <div id="pLine" class="muted"></div>
+        <div class="bar"><span>Food</span><div><i id="pHunger"></i></div></div>
+        <div class="bar"><span>Health</span><div><i id="pHealth"></i></div></div>
+        <div id="pFamily" class="p-family"></div>
+        <button id="pFollow" class="small">Follow</button>
+      </div>
+      <div id="extinct" class="extinct hidden">
+        <p>The tribe is gone.</p>
+        <button id="newPair">Bring a new pair</button>
+      </div>
+    </div>
 
     <aside>
-      <section class="machines">
-        <div class="section-head">
-          <h2>Machines</h2>
-          <div class="qty" id="qty">
-            <button data-q="1" class="on">x1</button>
-            <button data-q="10">x10</button>
-            <button data-q="max">Max</button>
-          </div>
+      <section class="stats-panel">
+        <div class="grid">
+          <div><span>Food</span><b id="food">0</b></div>
+          <div><span>Wood</span><b id="wood">0</b></div>
+          <div><span>Huts</span><b id="huts">0</b></div>
+          <div><span>Born</span><b id="born">0</b></div>
+          <div><span>Died</span><b id="died">0</b></div>
+          <div><span>Joined</span><b id="joined">0</b></div>
         </div>
-        <div id="generators"></div>
-      </section>
-      <section class="upgrades">
-        <div class="section-head">
-          <h2>Upgrades</h2>
-          <button id="buyAll" class="ghost small">Buy all</button>
+        <div class="tech">
+          <div class="tech-head"><span>Discovering <b id="techName"></b></span><span id="techPct" class="muted"></span></div>
+          <div class="progress"><i id="techBar"></i></div>
+          <div id="techDesc" class="muted small-text"></div>
+          <div id="techs" class="muted small-text"></div>
         </div>
-        <div id="upgrades"><p class="muted">Buy machines to unlock upgrades.</p></div>
       </section>
-      <button id="reset" class="danger ghost small">Wipe save…</button>
+      <section class="powers-panel">
+        <h2>Spirit gifts</h2>
+        <div id="powers"></div>
+      </section>
+      <section class="log-panel">
+        <h2>Chronicle</h2>
+        <div id="log"></div>
+      </section>
+      <button id="reset" class="danger ghost small">New world…</button>
     </aside>
   </main>
 
-  <div id="away" class="modal hidden">
+  <div id="catchup" class="modal hidden">
     <div class="card">
-      <h2>Welcome back</h2>
-      <p>While you were away for <b id="awayTime"></b>, your factory made</p>
-      <p class="big" id="awayEarned"></p>
-      <button id="awayOk">Nice</button>
+      <h2>Catching up</h2>
+      <p>Living through the time you were away…</p>
+      <div class="progress"><i id="catchBar"></i></div>
+    </div>
+  </div>
+
+  <div id="away" class="modal hidden">
+    <div class="card wide">
+      <h2>While you were away</h2>
+      <p id="awayHead"></p>
+      <div id="awayEvents" class="away-events"></div>
+      <button id="awayOk">Continue</button>
     </div>
   </div>
 
   <script src="format.js"></script>
-  <script src="factory-map.js"></script>
+  <script src="tribe-map.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

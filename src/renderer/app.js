@@ -1,123 +1,174 @@
 const $ = (id) => document.getElementById(id);
-let qty = 1;
 let last = null;
-const rows = {};
-let upgradeKey = '';
+let selectedId = null;
+let powersKey = '';
+let lastLogTick = -1;
 
-function buildGenerators(snap) {
-  const box = $('generators');
-  box.innerHTML = '';
-  snap.generators.forEach((g, i) => {
-    const row = document.createElement('button');
-    row.className = 'gen';
-    row.innerHTML = `
-      <div class="gen-main">
-        <div class="gen-name"><span class="swatch"></span><span class="gen-label"></span></div>
-        <div class="gen-sub"></div>
-      </div>
-      <div class="gen-owned"></div>
-      <div class="gen-cost"></div>`;
-    row.querySelector('.swatch').style.background = FactoryMap.colors[i];
-    row.addEventListener('click', () => window.factory.buy(g.id, qty));
-    box.appendChild(row);
-    rows[g.id] = {
-      row,
-      name: row.querySelector('.gen-label'),
-      sub: row.querySelector('.gen-sub'),
-      owned: row.querySelector('.gen-owned'),
-      cost: row.querySelector('.gen-cost'),
-    };
-  });
-}
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '🔥', info: '·' };
 
-function renderGenerators(snap) {
-  if (!Object.keys(rows).length) buildGenerators(snap);
-  for (const g of snap.generators) {
-    const r = rows[g.id];
-    r.row.classList.toggle('hidden', !g.visible);
-    let n = qty === 'max' ? Math.max(g.maxQty, 1) : qty;
-    let cost = qty === 10 ? g.cost10 : qty === 'max' ? null : g.cost;
-    const label = qty === 'max' ? (g.maxQty ? `x${g.maxQty}` : 'x1') : `x${n}`;
-    const affordable = qty === 'max' ? g.maxQty > 0 : cost <= snap.credits;
-    r.row.disabled = !affordable;
-    r.name.textContent = g.name;
-    r.sub.textContent = `+${fmt(g.rateEach)}/s each · ${fmt(g.rate)}/s total`;
-    r.owned.textContent = g.owned;
-    r.cost.textContent = qty === 'max' ? (g.maxQty ? `${label}` : fmt(g.cost)) : `${label} · ${fmt(cost)}`;
-  }
-}
-
-function renderUpgrades(snap) {
-  const box = $('upgrades');
-  const key = snap.upgrades.map((u) => u.id).join(',');
-  if (key !== upgradeKey) {
-    upgradeKey = key;
-    box.innerHTML = '';
-    if (!snap.upgrades.length) {
-      box.innerHTML = '<p class="muted">Buy more machines to unlock upgrades.</p>';
-    }
-    for (const u of snap.upgrades) {
-      const b = document.createElement('button');
-      b.className = 'up';
-      b.dataset.id = u.id;
-      b.dataset.cost = u.cost;
-      b.innerHTML = `<div class="up-name"></div><div class="up-desc"></div><div class="up-cost"></div>`;
-      b.querySelector('.up-name').textContent = u.name;
-      b.querySelector('.up-desc').textContent = u.desc;
-      b.querySelector('.up-cost').textContent = fmt(u.cost);
-      b.addEventListener('click', () => window.factory.upgrade(u.id));
-      box.appendChild(b);
-    }
-  }
-  let any = false;
-  for (const b of box.querySelectorAll('.up')) {
-    const ok = Number(b.dataset.cost) <= snap.credits;
-    b.disabled = !ok;
-    any = any || ok;
-  }
-  $('buyAll').disabled = !any;
+function dayTime(tick) {
+  const day = Math.floor(tick / 480) + 1;
+  return `Day ${day}`;
 }
 
 function render(snap) {
+  if (!snap) return;
   last = snap;
-  FactoryMap.update(snap);
-  $('credits').textContent = fmt(snap.credits);
-  $('rate').textContent = fmt(snap.rate);
-  $('clickValue').textContent = fmt(snap.clickValue);
-  $('totalEarned').textContent = fmt(snap.totalEarned);
-  $('age').textContent = fmtDuration(Date.now() - snap.startedAt);
-  renderGenerators(snap);
-  renderUpgrades(snap);
+  TribeMap.update(snap);
+  $('day').textContent = snap.day;
+  $('year').textContent = snap.year;
+  $('clock').textContent = snap.night ? '☾' : '☀';
+  $('pop').textContent = snap.pop;
+  $('adults').textContent = snap.adults;
+  $('children').textContent = snap.children;
+  $('gen').textContent = snap.generation;
+  $('faith').textContent = Math.floor(snap.faith);
+  $('food').textContent = Math.floor(snap.food);
+  $('wood').textContent = Math.floor(snap.wood);
+  $('huts').textContent = snap.huts;
+  $('born').textContent = snap.born;
+  $('died').textContent = snap.died;
+  $('joined').textContent = snap.joined;
+  if (snap.tech) {
+    const pct = Math.min(1, (snap.knowledge - snap.tech.from) / (snap.tech.cost - snap.tech.from));
+    $('techName').textContent = snap.tech.name;
+    $('techPct').textContent = Math.floor(pct * 100) + '%';
+    $('techBar').style.width = pct * 100 + '%';
+    $('techDesc').textContent = snap.tech.desc;
+  } else {
+    $('techName').textContent = 'everything they can';
+    $('techPct').textContent = '';
+    $('techBar').style.width = '100%';
+    $('techDesc').textContent = '';
+  }
+  $('techs').textContent = 'Known: ' + snap.techs.join(', ');
+  $('extinct').classList.toggle('hidden', !snap.extinct);
+
+  // powers: build once, then just toggle enabled
+  const key = snap.powers.map((p) => p.id).join();
+  if (key !== powersKey) {
+    powersKey = key;
+    $('powers').innerHTML = '';
+    for (const p of snap.powers) {
+      const b = document.createElement('button');
+      b.className = 'power';
+      b.dataset.id = p.id;
+      b.innerHTML = '<div class="pw-name"></div><div class="pw-desc"></div><div class="pw-cost"></div>';
+      b.querySelector('.pw-name').textContent = p.name;
+      b.querySelector('.pw-desc').textContent = p.desc;
+      b.querySelector('.pw-cost').textContent = p.cost + ' faith';
+      b.addEventListener('click', () => window.tribe.power(p.id));
+      $('powers').appendChild(b);
+    }
+  }
+  for (const p of snap.powers) $('powers').querySelector(`[data-id="${p.id}"]`).disabled = !p.ok;
+
+  // chronicle: newest first, only re-render when something new happened
+  const newest = snap.log.length ? snap.log[snap.log.length - 1].tick * 1000 + snap.log.length : -1;
+  if (newest !== lastLogTick) {
+    lastLogTick = newest;
+    const box = $('log');
+    box.innerHTML = '';
+    for (const e of [...snap.log].reverse()) {
+      const row = document.createElement('div');
+      row.className = 'log-row k-' + e.kind;
+      const when = document.createElement('span');
+      when.className = 'when';
+      when.textContent = dayTime(e.tick);
+      const txt = document.createElement('span');
+      txt.textContent = `${KIND_ICON[e.kind] || '·'} ${e.text}`;
+      row.append(when, txt);
+      box.appendChild(row);
+    }
+  }
 }
 
-$('clicker').addEventListener('click', () => window.factory.click());
-$('toWidget').addEventListener('click', () => window.factory.minimize());
-$('buyAll').addEventListener('click', () => window.factory.buyAllUpgrades());
+// ---------- person card ----------
+async function refreshPerson() {
+  if (selectedId === null) return;
+  const p = await window.tribe.person(selectedId);
+  if (!p) return select(null);
+  $('person').classList.remove('hidden');
+  $('pName').textContent = p.name;
+  const sex = p.sex === 'f' ? 'Woman' : 'Man';
+  const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
+  $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
+  $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
+  $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
+  $('pHealth').classList.toggle('low', p.health < 40);
+  const fam = [];
+  if (p.partner) fam.push(`Partner: ${p.partner}`);
+  if (p.mother || p.father) fam.push(`Parents: ${[p.mother, p.father].filter(Boolean).join(' & ')}`);
+  else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
+  if (p.children) fam.push(`Children: ${p.children}`);
+  fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
+  $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${l.replace(/</g, '&lt;')}</div>`).join('');
+}
+function select(id) {
+  selectedId = id;
+  if (id === null) $('person').classList.add('hidden');
+  else refreshPerson();
+}
+setInterval(refreshPerson, 500);
+
+$('pClose').addEventListener('click', () => select(null));
+$('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.follow(selectedId));
+$('centre').addEventListener('click', () => TribeMap.centre());
+$('toWidget').addEventListener('click', () => window.tribe.minimize());
+$('newPair').addEventListener('click', () => window.tribe.newPair());
 $('reset').addEventListener('click', async () => {
-  if (await window.factory.reset()) {
-    for (const k of Object.keys(rows)) delete rows[k];
-    upgradeKey = '';
+  const r = await window.tribe.reset();
+  if (r) {
+    TribeMap.setWorld(r.world);
+    powersKey = '';
+    render(r.snap);
   }
 });
-for (const b of $('qty').querySelectorAll('button')) {
-  b.addEventListener('click', () => {
-    qty = b.dataset.q === 'max' ? 'max' : Number(b.dataset.q);
-    for (const o of $('qty').querySelectorAll('button')) o.classList.toggle('on', o === b);
-    if (last) render(last);
-  });
-}
 $('awayOk').addEventListener('click', () => {
   $('away').classList.add('hidden');
-  window.factory.awaySeen();
+  window.tribe.awaySeen();
 });
 
-FactoryMap.init($('map'), () => window.factory.click());
-window.factory.onState(render);
-window.factory.get().then(({ snap, away }) => {
+function showAway(a) {
+  if (!a) return;
+  const bits = [`You were gone ${fmtDuration(a.ms)}.`];
+  if (a.skippedMs > 0) bits.push(`Only the last ${fmtDuration(a.ms - a.skippedMs)} was lived out; the rest passed in a long quiet season.`);
+  bits.push(`The tribe went from ${a.popBefore} to ${a.popAfter} people: ${a.born} born, ${a.died} died${a.joined ? `, ${a.joined} joined` : ''}.`);
+  $('awayHead').textContent = bits.join(' ');
+  $('awayEvents').innerHTML = '';
+  for (const e of a.events) {
+    const d = document.createElement('div');
+    d.textContent = `${KIND_ICON[e.kind] || '·'} ${e.text}`;
+    $('awayEvents').appendChild(d);
+  }
+  $('away').classList.remove('hidden');
+}
+
+let worldLoaded = false;
+async function load() {
+  const { snap, world, away, catchup } = await window.tribe.get();
+  if (!worldLoaded) {
+    TribeMap.setWorld(world);
+    worldLoaded = true;
+  }
+  if (catchup) {
+    $('catchup').classList.remove('hidden');
+    return;
+  }
   render(snap);
-  if (away) {
-    $('awayTime').textContent = fmtDuration(away.ms);
-    $('awayEarned').textContent = fmt(away.earned) + ' credits';
-    $('away').classList.remove('hidden');
+  showAway(away);
+}
+
+TribeMap.init($('map'), select);
+window.tribe.onState(render);
+window.tribe.onCatchup(async (c) => {
+  if (c) {
+    $('catchup').classList.remove('hidden');
+    $('catchBar').style.width = (c.done / c.total) * 100 + '%';
+  } else {
+    $('catchup').classList.add('hidden');
+    worldLoaded = false;
+    load();
   }
 });
+load();

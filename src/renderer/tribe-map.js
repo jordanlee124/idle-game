@@ -1,0 +1,450 @@
+// Top-down view of the tribe's world. Pure canvas, no image assets.
+// Terrain is painted once into an offscreen canvas and patched tile by tile as the world changes.
+// People and deer are interpolated between simulation snapshots so movement looks smooth.
+
+const TribeMap = (() => {
+  const TPX = 12; // terrain texture pixels per tile
+  const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
+
+  let canvas, ctx, W = 0, H = 0, dpr = 1;
+  let world = null;
+  let terrain = null, tctx = null;
+  let snap = null, prevPos = new Map(), curPos = new Map(), snapAt = 0;
+  let deerPrev = [], deerCur = [];
+  let cam = null;
+  let follow = null; // person id the camera follows
+  let selected = null;
+  let onSelect = null;
+  let drag = null;
+  let lastDraw = 0;
+  const rain = Array.from({ length: 140 }, (_, i) => ({ x: Math.random(), y: Math.random(), v: 0.6 + Math.random() * 0.6 }));
+
+  function h(i, k = 0) {
+    let x = Math.imul(i ^ 0x9e3779b9, 0x85ebca6b) ^ k * 0xc2b2ae35;
+    x ^= x >>> 13;
+    x = Math.imul(x, 0x27d4eb2f);
+    return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
+  }
+
+  // ---------- terrain ----------
+  function grassColor(i) {
+    const n = h(i, 1);
+    return `hsl(${88 + n * 18}, ${30 + n * 8}%, ${24 + n * 5}%)`;
+  }
+  function paintTile(i) {
+    const x = i % world.W, y = Math.floor(i / world.W);
+    const px = x * TPX, py = y * TPX;
+    const t = world.tiles[i], r = world.res[i];
+    const c = tctx;
+    if (t === T.WATER) {
+      c.fillStyle = h(i, 2) > 0.5 ? '#2a5a7e' : '#2c5f84';
+      c.fillRect(px, py, TPX, TPX);
+      if (h(i, 3) > 0.85) {
+        c.fillStyle = 'rgba(200,230,255,0.18)';
+        c.fillRect(px + 3, py + 5, 6, 1);
+      }
+      return;
+    }
+    if (t === T.SAND) {
+      c.fillStyle = h(i, 2) > 0.5 ? '#b8a67a' : '#bfae80';
+      c.fillRect(px, py, TPX, TPX);
+      return;
+    }
+    c.fillStyle = grassColor(i);
+    c.fillRect(px, py, TPX, TPX);
+    if (h(i, 4) > 0.8) {
+      c.fillStyle = 'rgba(255,255,255,0.05)';
+      c.fillRect(px + h(i, 5) * 9, py + h(i, 6) * 9, 2, 2);
+    }
+    if (t === T.TREE) {
+      const s = 0.3 + 0.07 * r;
+      c.fillStyle = 'rgba(0,0,0,0.25)';
+      c.beginPath();
+      c.arc(px + TPX / 2 + 1.5, py + TPX / 2 + 1.5, TPX * s, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = h(i, 7) > 0.5 ? '#2d5a2e' : '#356634';
+      c.beginPath();
+      c.arc(px + TPX / 2, py + TPX / 2, TPX * s, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = 'rgba(255,255,255,0.08)';
+      c.beginPath();
+      c.arc(px + TPX / 2 - 2, py + TPX / 2 - 2, TPX * s * 0.45, 0, Math.PI * 2);
+      c.fill();
+    } else if (t === T.BUSH) {
+      c.fillStyle = '#3f6b33';
+      c.beginPath();
+      c.arc(px + TPX / 2, py + TPX / 2, TPX * 0.33, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#d8434e';
+      for (let k = 0; k < r; k++) {
+        const a = (k / 5) * Math.PI * 2 + h(i, 8) * 6;
+        c.fillRect(px + TPX / 2 + Math.cos(a) * 2.6 - 1, py + TPX / 2 + Math.sin(a) * 2.6 - 1, 2, 2);
+      }
+    } else if (t === T.FIELD) {
+      c.fillStyle = '#6b5236';
+      c.fillRect(px, py, TPX, TPX);
+      c.fillStyle = '#5a4430';
+      for (let k = 1; k < 4; k++) c.fillRect(px, py + k * 3, TPX, 1);
+      if (r > 0) {
+        const ripe = r >= 100;
+        c.fillStyle = ripe ? '#e2c25a' : `hsl(${100 - r * 0.3}, 50%, ${30 + r * 0.15}%)`;
+        const hgt = Math.max(1, Math.round((r / 100) * 3));
+        for (let k = 0; k < 4; k++) for (let j = 0; j < 3; j++) c.fillRect(px + 1 + k * 3, py + 2 + j * 3 - hgt + 1, 1.5, hgt);
+      }
+    }
+  }
+  function buildTerrain() {
+    terrain = document.createElement('canvas');
+    terrain.width = world.W * TPX;
+    terrain.height = world.H * TPX;
+    tctx = terrain.getContext('2d');
+    for (let i = 0; i < world.tiles.length; i++) paintTile(i);
+  }
+
+  // ---------- helpers ----------
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    dpr = window.devicePixelRatio || 1;
+    W = r.width;
+    H = r.height;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  const sx = (x) => W / 2 + (x - cam.x) * cam.s;
+  const sy = (y) => H / 2 + (y - cam.y) * cam.s;
+  function circle(x, y, r, c) {
+    ctx.fillStyle = c;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(0.3, r), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function personPos(id, a) {
+    const c = curPos.get(id);
+    const p = prevPos.get(id) || c;
+    return { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a };
+  }
+
+  const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
+  const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
+
+  function drawPerson(pr, x, y, s, t) {
+    const [id, , , sex, age, carry, task, asleep, name] = pr;
+    const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
+    const r = size * s;
+    const skin = SKIN[Math.floor(h(id, 11) * SKIN.length)];
+    const cloth = CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const px = sx(x), py = sy(y);
+    if (asleep) {
+      ctx.fillStyle = cloth;
+      ctx.beginPath();
+      ctx.ellipse(px, py, r * 1.2, r * 0.6, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      circle(px - r * 0.9, py - r * 0.3, r * 0.45, skin);
+      if (s > 18 && Math.sin(t * 1.5 + id) > 0.6) {
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.font = `${Math.round(r)}px Segoe UI`;
+        ctx.fillText('z', px + r, py - r - Math.sin(t + id) * 2);
+      }
+      return;
+    }
+    const bob = (task && task !== 'socialize' ? Math.sin(t * 10 + id) : 0) * r * 0.08;
+    circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
+    circle(px, py + bob, r, cloth);
+    circle(px, py - r * 0.15 + bob, r * 0.55, skin);
+    // hair
+    ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
+    ctx.beginPath();
+    ctx.arc(px, py - r * 0.3 + bob, r * 0.5, Math.PI, 0);
+    ctx.fill();
+    if (sex === 'f' && age >= 12) {
+      ctx.fillRect(px - r * 0.55, py - r * 0.3 + bob, r * 0.18, r * 0.6);
+      ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
+    }
+    if (carry) {
+      const c = carry === 'wood' ? '#8a5a2b' : '#d8434e';
+      ctx.fillStyle = c;
+      ctx.fillRect(px + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
+    }
+    if (selected === id) {
+      ctx.strokeStyle = '#ffd27a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, r * 1.6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if ((s >= 26 && snap.people.length <= 12) || s >= 40 || selected === id) {
+      ctx.font = `${selected === id ? '600 ' : ''}11px Segoe UI, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillText(name, px + 1, py - r * 1.5 + 1);
+      ctx.fillStyle = selected === id ? '#ffd27a' : 'rgba(255,255,255,0.85)';
+      ctx.fillText(name, px, py - r * 1.5);
+    }
+  }
+
+  function drawHut(b, s, t) {
+    const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), r = s * 0.85;
+    if (!b.built) {
+      ctx.strokeStyle = '#a07a4a';
+      ctx.lineWidth = Math.max(1, s * 0.08);
+      ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(160,122,74,0.5)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, r * 0.9, -Math.PI / 2, -Math.PI / 2 + b.progress * Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    circle(cx + s * 0.12, cy + s * 0.15, r, 'rgba(0,0,0,0.3)');
+    circle(cx, cy, r, '#8b6a3e');
+    ctx.strokeStyle = '#6e5230';
+    ctx.lineWidth = Math.max(1, s * 0.05);
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      ctx.stroke();
+    }
+    circle(cx, cy, r * 0.22, '#5a4228');
+    ctx.strokeStyle = '#a3814e';
+    ctx.lineWidth = Math.max(1, s * 0.04);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function drawFire(s, t, night) {
+    const fx = sx(snap.fire.x), fy = sy(snap.fire.y);
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      circle(fx + Math.cos(a) * s * 0.55, fy + Math.sin(a) * s * 0.55, s * 0.14, '#6e6a62');
+    }
+    const f = 0.8 + 0.2 * Math.sin(t * 11) * Math.sin(t * 7.3);
+    ctx.save();
+    ctx.shadowColor = '#ff9a3a';
+    ctx.shadowBlur = s * (night ? 2 : 0.8);
+    circle(fx, fy, s * 0.38 * f, '#ff7a2a');
+    circle(fx, fy - s * 0.05, s * 0.22 * f, '#ffc04a');
+    ctx.restore();
+    if (Math.random() < 0.3) sparks.push({ x: snap.fire.x + (Math.random() - 0.5) * 0.3, y: snap.fire.y, life: 0 });
+  }
+  let sparks = [];
+
+  function drawNight(tod, s) {
+    // darkness from dusk to dawn, with light around the fire and huts
+    let dark = 0;
+    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
+    if (tod < 0.06) dark = 1 - tod / 0.06;
+    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
+    if (dark <= 0) return;
+    ctx.save();
+    ctx.fillStyle = `rgba(10,14,40,${0.55 * dark})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+    const fx = sx(snap.fire.x), fy = sy(snap.fire.y);
+    const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, s * 7);
+    g.addColorStop(0, `rgba(255,150,60,${0.35 * dark})`);
+    g.addColorStop(1, 'rgba(255,150,60,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(fx - s * 7, fy - s * 7, s * 14, s * 14);
+    for (const b of snap.buildings) {
+      if (!b.built) continue;
+      const bx = sx(b.x + 0.5), by = sy(b.y + 0.5);
+      const gg = ctx.createRadialGradient(bx, by, 0, bx, by, s * 2);
+      gg.addColorStop(0, `rgba(255,190,100,${0.18 * dark})`);
+      gg.addColorStop(1, 'rgba(255,190,100,0)');
+      ctx.fillStyle = gg;
+      ctx.fillRect(bx - s * 2, by - s * 2, s * 4, s * 4);
+    }
+    ctx.restore();
+  }
+
+  // ---------- frame ----------
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!snap || !terrain || document.hidden || W === 0) return;
+    if (now - lastDraw < 33) return;
+    const dt = Math.min(0.1, (now - lastDraw) / 1000);
+    lastDraw = now;
+    const t = now / 1000;
+    const a = Math.min(1, (performance.now() - snapAt) / 250);
+
+    if (!cam) cam = { x: snap.fire.x, y: snap.fire.y, s: 30 };
+    if (follow !== null && curPos.has(follow)) {
+      const p = personPos(follow, a);
+      cam.x += (p.x - cam.x) * 0.15;
+      cam.y += (p.y - cam.y) * 0.15;
+    } else if (follow !== null) follow = null;
+    const s = cam.s;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#1f4c6b';
+    ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingEnabled = s < TPX;
+    ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
+    ctx.imageSmoothingEnabled = true;
+
+    for (const b of snap.buildings) drawHut(b, s, t);
+    drawFire(s, t, snap.night);
+
+    // deer
+    for (let k = 0; k < deerCur.length; k++) {
+      const c = deerCur[k], p = deerPrev[k] || c;
+      const x = p[0] + (c[0] - p[0]) * a, y = p[1] + (c[1] - p[1]) * a;
+      const px = sx(x), py = sy(y);
+      ctx.fillStyle = '#8a6440';
+      ctx.beginPath();
+      ctx.ellipse(px, py, s * 0.35, s * 0.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
+    }
+
+    // people, sorted by y so nearer ones overlap
+    const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
+    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t);
+
+    // sparks
+    for (const sp of sparks) {
+      sp.life += dt;
+      sp.y -= dt * 0.8;
+      sp.x += Math.sin(sp.life * 9) * dt * 0.3;
+      circle(sx(sp.x), sy(sp.y), Math.max(0.8, s * 0.04), `rgba(255,200,90,${1 - sp.life})`);
+    }
+    sparks = sparks.filter((sp) => sp.life < 1);
+
+    drawNight(snap.tod, s);
+
+    if (snap.rain) {
+      ctx.strokeStyle = 'rgba(180,210,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const d of rain) {
+        d.y += d.v * dt;
+        if (d.y > 1) d.y -= 1;
+        const x = d.x * W, y = d.y * H;
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 2, y + 9);
+      }
+      ctx.stroke();
+    }
+
+    ctx.font = '11px Segoe UI, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillText(follow !== null ? 'Following · click empty ground to stop' : 'Scroll to zoom · drag to pan · click a person', 10, H - 10);
+  }
+
+  // ---------- input ----------
+  function toWorld(e) {
+    const r = canvas.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    return { x: (px - W / 2) / cam.s + cam.x, y: (py - H / 2) / cam.s + cam.y };
+  }
+  function personAt(w) {
+    let best = null, bd = 0.7;
+    for (const pr of snap.people) {
+      const p = curPos.get(pr[0]);
+      const d = Math.hypot(p.x - w.x, p.y - w.y);
+      if (d < bd) {
+        bd = d;
+        best = pr[0];
+      }
+    }
+    return best;
+  }
+  function wireInput() {
+    canvas.addEventListener('wheel', (e) => {
+      if (!cam) return;
+      e.preventDefault();
+      const w = toWorld(e);
+      const r = canvas.getBoundingClientRect();
+      cam.s = Math.min(60, Math.max(4, cam.s * Math.exp(-e.deltaY * 0.0015)));
+      cam.x = w.x - (e.clientX - r.left - W / 2) / cam.s;
+      cam.y = w.y - (e.clientY - r.top - H / 2) / cam.s;
+    }, { passive: false });
+    canvas.addEventListener('mousedown', (e) => {
+      if (cam) drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (drag.moved) {
+        follow = null;
+        cam.x = drag.cx - dx / cam.s;
+        cam.y = drag.cy - dy / cam.s;
+      }
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (drag && !drag.moved && e.target === canvas && snap) {
+        const id = personAt(toWorld(e));
+        selected = id;
+        if (id === null) follow = null;
+        onSelect && onSelect(id);
+      }
+      drag = null;
+    });
+    canvas.addEventListener('mousemove', (e) => {
+      if (!snap || drag) return;
+      canvas.style.cursor = personAt(toWorld(e)) !== null ? 'pointer' : 'default';
+    });
+  }
+
+  return {
+    init(el, selectFn) {
+      canvas = el;
+      ctx = canvas.getContext('2d');
+      onSelect = selectFn;
+      resize();
+      new ResizeObserver(resize).observe(canvas);
+      wireInput();
+      requestAnimationFrame(frame);
+    },
+    setWorld(w) {
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice() };
+      buildTerrain();
+      prevPos.clear();
+      curPos.clear();
+    },
+    update(s) {
+      if (!world) return;
+      if (s.tileChanges) {
+        for (const [i, t, r] of s.tileChanges) {
+          world.tiles[i] = t;
+          world.res[i] = r;
+          paintTile(i);
+        }
+      }
+      prevPos = curPos;
+      curPos = new Map();
+      for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
+      deerPrev = deerCur;
+      deerCur = s.deer;
+      if (deerPrev.length !== deerCur.length) deerPrev = deerCur;
+      snapAt = performance.now();
+      snap = s;
+      if (selected !== null && !curPos.has(selected)) {
+        selected = null;
+        follow = null;
+        onSelect && onSelect(null);
+      }
+    },
+    follow(id) {
+      follow = id;
+      selected = id;
+    },
+    centre() {
+      if (snap && cam) {
+        follow = null;
+        cam.x = snap.fire.x;
+        cam.y = snap.fire.y;
+      }
+    },
+  };
+})();

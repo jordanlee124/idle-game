@@ -1,8 +1,8 @@
 {
-  "name": "idle-factory",
-  "productName": "Idle Factory",
-  "version": "0.4.0",
-  "description": "A small idle factory game that runs on your desktop with a corner widget.",
+  "name": "emberkin",
+  "productName": "Emberkin",
+  "version": "0.5.0",
+  "description": "A living tribe simulation that grows from two people, with a desktop corner widget.",
   "main": "src/main.js",
   "author": "Jordan",
   "license": "UNLICENSED",
@@ -17,8 +17,8 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "com.jordan.idlefactory",
-    "productName": "Idle Factory",
+    "appId": "com.jordan.emberkin",
+    "productName": "Emberkin",
     "files": [
       "src/**/*",
       "build/icon.png",
@@ -37,8 +37,8 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Idle Factory",
-      "artifactName": "IdleFactory-Setup-${version}.${ext}"
+      "shortcutName": "Emberkin",
+      "artifactName": "Emberkin-Setup-${version}.${ext}"
     }
   }
 }
