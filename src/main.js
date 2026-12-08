@@ -336,7 +336,7 @@ function wireIpc() {
   ipcMain.on('widget:open', showMain);
   ipcMain.handle('update:get', () => ({ ...updateState, current: app.getVersion(), packaged: app.isPackaged }));
   ipcMain.handle('update:check', () => {
-    if (app.isPackaged) autoUpdater.checkForUpdates().catch(() => {});
+    if (app.isPackaged) manualCheck();
   });
   ipcMain.on('update:install', () => {
     if (updateState.status !== 'ready') return;
@@ -379,6 +379,7 @@ function wireIpc() {
 }
 
 // ---------- auto-update from GitHub Releases ----------
+let manualCheck = () => {};
 let updateState = { status: 'idle', version: null }; // idle | checking | downloading | ready | error | current
 function sendUpdate() {
   if (mainWin) mainWin.webContents.send('update', { ...updateState, current: app.getVersion() });
@@ -396,10 +397,37 @@ function setupUpdates() {
     sendUpdate();
     if (tray) tray.displayBalloon && tray.displayBalloon({ title: 'Emberkin update ready', content: `Version ${i.version} installs when you restart.` });
   });
-  autoUpdater.on('error', (e) => { updateState = { status: 'error', message: String(e && e.message || e).slice(0, 200) }; sendUpdate(); });
-  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  // A failed check or download (no network, the computer slept mid-download, a release still uploading)
+  // is retried soon instead of waiting for the next regular check.
+  let retries = 0, retryTimer = null;
+  autoUpdater.on('error', (e) => {
+    updateState = { status: 'error', message: String((e && e.message) || e).slice(0, 200) };
+    sendUpdate();
+    clearTimeout(retryTimer);
+    const wait = [1, 3, 10, 30][Math.min(retries++, 3)] * 60 * 1000;
+    retryTimer = setTimeout(check, wait);
+  });
+  autoUpdater.on('update-not-available', () => { retries = 0; });
+  autoUpdater.on('update-downloaded', () => { retries = 0; });
+  let busy = false;
+  const check = async () => {
+    if (busy || updateState.status === 'ready' || updateState.status === 'downloading') return;
+    busy = true;
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch {
+      // reported through the 'error' event
+    } finally {
+      busy = false;
+    }
+  };
+  manualCheck = () => {
+    retries = 0;
+    if (updateState.status === 'error' || updateState.status === 'current' || updateState.status === 'idle') check();
+  };
   setTimeout(check, 10_000);
-  setInterval(check, 30 * 60 * 1000);
+  setInterval(check, 15 * 60 * 1000);
+  powerMonitor.on('resume', () => setTimeout(check, 20_000)); // network needs a moment after waking
 }
 
 // ---------- app lifecycle ----------

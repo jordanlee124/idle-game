@@ -1,7 +1,7 @@
 {
   "name": "emberkin",
   "productName": "Emberkin",
-  "version": "0.17.1",
+  "version": "0.17.2",
   "description": "A living tribe simulation that grows from two people, with a desktop corner widget.",
   "main": "src/main.js",
   "author": "Jordan",
@@ -46,7 +46,7 @@
         "provider": "github",
         "owner": "jordanlee124",
         "repo": "idle-game",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ]
   },
