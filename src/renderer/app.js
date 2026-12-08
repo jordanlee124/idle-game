@@ -142,7 +142,7 @@ $('openTree').addEventListener('click', (e) => {
 $('techBox').addEventListener('click', () => TechTree.open());
 $('treeClose').addEventListener('click', () => TechTree.close());
 $('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
-document.addEventListener('keydown', (e) => e.key === 'Escape' && TechTree.close());
+document.addEventListener('keydown', (e) => e.key === 'Escape' && TechTree.escape());
 $('awayOk').addEventListener('click', () => {
   $('away').classList.add('hidden');
   window.tribe.awaySeen();

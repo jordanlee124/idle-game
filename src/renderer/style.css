@@ -198,7 +198,7 @@ body.widget {
 .tree-links path.known { stroke: var(--accent-dim); stroke-width: 2; }
 .tree-links path.hl { stroke: var(--faith); stroke-width: 2.5; }
 .tnode {
-  position: absolute; width: 156px; height: 46px; border-radius: 8px; padding: 5px 8px; overflow: hidden;
+  position: absolute; width: 156px; height: 42px; border-radius: 8px; padding: 5px 8px; overflow: hidden;
   background: var(--panel); border: 1px solid var(--line); font-size: 12px; cursor: default;
 }
 .tn-top { display: flex; justify-content: space-between; gap: 4px; }
@@ -211,7 +211,6 @@ body.widget {
 .tnode.known { background: #3b2d17; border-color: var(--accent-dim); }
 .tnode.known .tn-cost { color: var(--accent); }
 .tnode.now { background: var(--panel2); border-color: var(--faith); box-shadow: 0 0 12px rgba(201,168,255,0.35); }
-.tnode.hover { border-color: var(--text); opacity: 1; }
 .tree-info { border-top: 1px solid var(--line); padding: 10px 14px; min-height: 64px; font-size: 13px; line-height: 1.45; color: var(--text); }
 .tree-info .muted { color: var(--muted); }
 .tree-links path.known { stroke-opacity: 0.55; }
@@ -221,3 +220,36 @@ body.widget {
 .tree-scroll::-webkit-scrollbar-corner { background: var(--bg); }
 .tn-bar.ideas { background: var(--accent-dim); }
 .k-idea { color: #f3d89a; }
+
+/* tech tree navigation */
+.tree-tools { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.era-tabs { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
+.era-tab { padding: 4px 10px; font-size: 12px; }
+.era-tab.on { border-color: var(--accent); color: var(--accent); }
+.era-tab.done span { color: var(--accent); }
+.tree-tools button.small { padding: 4px 10px; font-size: 12px; }
+#treeFit.on { border-color: var(--faith); }
+#treeSearch {
+  font: inherit; font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 5px 10px; width: 190px; outline: none;
+}
+#treeSearch:focus { border-color: var(--accent-dim); }
+.tree-scroll { cursor: grab; }
+.tree-scroll.dragging { cursor: grabbing; user-select: none; }
+.tree-sizer { position: relative; }
+.tree-inner { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
+.tnode { cursor: pointer; transition: opacity 0.15s; }
+.tnode.faded { opacity: 0.18; }
+.tnode.onpath { opacity: 1; box-shadow: 0 0 0 1px var(--faith); }
+.tnode.leadsto { opacity: 0.85; border-style: dashed; border-color: var(--faith); }
+.tnode.focus { opacity: 1; border-color: var(--text); box-shadow: 0 0 14px rgba(255,255,255,0.18); }
+.tnode.pinned { border-width: 2px; }
+.tnode.found { opacity: 1; border-color: var(--accent); box-shadow: 0 0 10px rgba(240,166,58,0.4); }
+.tree-links path.hidden { display: none; }
+.tree-links path.now { stroke: var(--faith); stroke-opacity: 0.7; }
+.tree-links path.open { stroke: #6b5a3e; stroke-opacity: 0.7; }
+.tree-links path.known { stroke-opacity: 0.35; }
+.tree-links path.hl { stroke: var(--faith); stroke-width: 2.2; stroke-opacity: 1; }
+.tree-links path.hl.next { stroke-dasharray: 5 4; stroke-opacity: 0.7; }
+.tree-info a { color: var(--accent); text-decoration: none; cursor: pointer; }
+.tree-info a:hover { text-decoration: underline; }
