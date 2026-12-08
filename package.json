@@ -1,0 +1,44 @@
+{
+  "name": "idle-factory",
+  "productName": "Idle Factory",
+  "version": "0.1.0",
+  "description": "A small idle factory game that runs on your desktop with a corner widget.",
+  "main": "src/main.js",
+  "author": "Jordan",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.jordan.idlefactory",
+    "productName": "Idle Factory",
+    "files": [
+      "src/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Idle Factory",
+      "artifactName": "IdleFactory-Setup-${version}.${ext}"
+    }
+  }
+}

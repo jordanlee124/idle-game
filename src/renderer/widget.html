@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+  <title>Idle Factory widget</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="widget">
+  <div class="w-drag" title="Drag to move">
+    <div class="w-top">
+      <span class="w-gear" id="gear">⚙</span>
+      <span id="credits" class="w-credits">0</span>
+      <span id="dot" class="w-dot" title="Something new to buy"></span>
+    </div>
+    <div class="w-rate">+<span id="rate">0</span>/s</div>
+  </div>
+  <button id="open" class="w-open" title="Open the game">Open</button>
+  <script src="format.js"></script>
+  <script src="widget.js"></script>
+</body>
+</html>
