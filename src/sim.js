@@ -479,6 +479,7 @@ function nearestTile(s, x, y, pred, maxR = 40) {
         const tx = cx + dx, ty = cy + dy;
         if (!inMap(tx, ty)) continue;
         const i = idx(tx, ty);
+        if (reach !== null && regions(s)[i] !== reach) continue;
         if (!pred(i, tx, ty)) continue;
         const d = dx * dx + dy * dy;
         if (d < bd) {
@@ -501,18 +502,193 @@ function speedOf(s, p) {
   if (p.health < 40) v *= 0.7;
   v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(kx).walk;
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
-  if (t === T.WATER) v *= 0.35;
+  if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
   return v;
 }
 
 // Move towards (tx, ty). Returns true on arrival.
+// ---------- getting around water ----------
+// Land is split into regions that can be walked between without crossing water. Water never
+// appears or disappears, so the regions are worked out once per world.
+const regionCache = new WeakMap();
+function regions(s) {
+  let r = regionCache.get(s.tiles);
+  if (r) return r;
+  r = new Int32Array(W * H).fill(-1);
+  let next = 0;
+  const q = new Int32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    if (r[i] !== -1 || s.tiles[i] === T.WATER) continue;
+    let head = 0, tail = 0;
+    q[tail++] = i;
+    r[i] = next;
+    while (head < tail) {
+      const j = q[head++], x = j % W, y = (j / W) | 0;
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (!inMap(x + a, y + b)) continue;
+        const k = idx(x + a, y + b);
+        if (r[k] === -1 && s.tiles[k] !== T.WATER) {
+          r[k] = next;
+          q[tail++] = k;
+        }
+      }
+    }
+    next++;
+  }
+  regionCache.set(s.tiles, r);
+  return r;
+}
+// the land region at a point; someone standing in water belongs to the nearest land
+function regionAt(s, x, y) {
+  const r = regions(s), cx = Math.floor(x), cy = Math.floor(y);
+  for (let d = 0; d <= 4; d++)
+    for (let dy = -d; dy <= d; dy++)
+      for (let dx = -d; dx <= d; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== d || !inMap(cx + dx, cy + dy)) continue;
+        const v = r[idx(cx + dx, cy + dy)];
+        if (v >= 0) return v;
+      }
+  return -1;
+}
+const canBoat = (c) => !!(c && c.techs.canoes);
+let reach = null; // while choosing work: the land region a person can reach on foot (null = anywhere)
+
+// does the straight line between two points cross water (not counting where it starts and ends)?
+function lineWet(s, x0, y0, x1, y1) {
+  const d = Math.hypot(x1 - x0, y1 - y0), n = Math.ceil(d / 0.4);
+  const a = idx(Math.floor(x0), Math.floor(y0)), b = idx(Math.floor(x1), Math.floor(y1));
+  for (let k = 1; k < n; k++) {
+    const x = Math.floor(x0 + ((x1 - x0) * k) / n), y = Math.floor(y0 + ((y1 - y0) * k) / n);
+    const i = idx(x, y);
+    if (i !== a && i !== b && s.tiles[i] === T.WATER) return true;
+  }
+  return false;
+}
+
+// A* over tiles. Without boats water is closed; with canoes it is open but costs 3x, so people
+// still walk round a lake unless rowing across saves a long way.
+let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0;
+function findPath(s, x0, y0, x1, y1, boat) {
+  if (!pfG) {
+    pfG = new Float32Array(W * H);
+    pfFrom = new Int32Array(W * H);
+    pfStamp = new Int32Array(W * H);
+  }
+  pfRun++;
+  const start = idx(Math.floor(x0), Math.floor(y0)), goal = idx(Math.floor(x1), Math.floor(y1));
+  const gx = goal % W, gy = (goal / W) | 0;
+  const heap = []; // [f, i]
+  const push = (f, i) => {
+    heap.push([f, i]);
+    let c = heap.length - 1;
+    while (c > 0) {
+      const p = (c - 1) >> 1;
+      if (heap[p][0] <= heap[c][0]) break;
+      [heap[p], heap[c]] = [heap[c], heap[p]];
+      c = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let c = 0;
+      for (;;) {
+        const l = 2 * c + 1, r = l + 1;
+        let m = c;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === c) break;
+        [heap[m], heap[c]] = [heap[c], heap[m]];
+        c = m;
+      }
+    }
+    return top;
+  };
+  const h = (i) => {
+    const dx = Math.abs((i % W) - gx), dy = Math.abs(((i / W) | 0) - gy);
+    return Math.max(dx, dy) + 0.414 * Math.min(dx, dy);
+  };
+  pfStamp[start] = pfRun;
+  pfG[start] = 0;
+  pfFrom[start] = -1;
+  push(h(start), start);
+  let found = false, expanded = 0;
+  while (heap.length && expanded < 25000) {
+    const [f, i] = pop();
+    if (i === goal) {
+      found = true;
+      break;
+    }
+    if (f - h(i) > pfG[i] + 1e-6) continue; // stale entry
+    expanded++;
+    const x = i % W, y = (i / W) | 0;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (!inMap(nx, ny)) continue;
+        const j = idx(nx, ny);
+        const wet = s.tiles[j] === T.WATER && j !== goal;
+        if (wet && !boat) continue;
+        // no cutting corners past water on foot
+        if (dx && dy && !boat && (s.tiles[idx(x + dx, y)] === T.WATER || s.tiles[idx(x, y + dy)] === T.WATER)) continue;
+        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (wet ? 3 : 1);
+        if (pfStamp[j] === pfRun && pfG[j] <= g) continue;
+        pfStamp[j] = pfRun;
+        pfG[j] = g;
+        pfFrom[j] = i;
+        push(g + h(j), j);
+      }
+  }
+  if (!found) return null;
+  const tiles = [];
+  for (let i = goal; i !== -1 && i !== start; i = pfFrom[i]) tiles.push(i);
+  tiles.reverse();
+  // straighten: skip ahead to the furthest point still in a dry straight line
+  const pts = tiles.map((i) => ({ x: (i % W) + 0.5, y: ((i / W) | 0) + 0.5 }));
+  const out = [];
+  let cx = x0, cy = y0, k = 0;
+  while (k < pts.length) {
+    let far = k;
+    for (let m = Math.min(pts.length - 1, k + 40); m > k; m--) {
+      if (!lineWet(s, cx, cy, pts[m].x, pts[m].y) && s.tiles[idx(Math.floor(pts[m].x), Math.floor(pts[m].y))] !== T.WATER) {
+        far = m;
+        break;
+      }
+    }
+    out.push(pts[far]);
+    cx = pts[far].x;
+    cy = pts[far].y;
+    k = far + 1;
+  }
+  out.pop(); // the last point is the goal tile; the walk finishes at the exact target instead
+  return out;
+}
+
 function walk(s, p, tx, ty) {
-  const dx = tx - p.x, dy = ty - p.y;
+  // a route is planned only when the straight way crosses water; moving targets replan every 2 tiles
+  const key = Math.floor(tx / 2) * 1000 + Math.floor(ty / 2);
+  if (p.pathKey !== key || !p.path) {
+    p.pathKey = key;
+    p.path = lineWet(s, p.x, p.y, tx, ty) ? findPath(s, p.x, p.y, tx, ty, canBoat(kp(s, p))) || [] : [];
+  }
+  let gx = tx, gy = ty;
+  if (p.path.length) {
+    gx = p.path[0].x;
+    gy = p.path[0].y;
+  }
+  const dx = gx - p.x, dy = gy - p.y;
   const d = Math.hypot(dx, dy);
   const v = speedOf(s, p);
   if (d <= v) {
-    p.x = tx;
-    p.y = ty;
+    p.x = gx;
+    p.y = gy;
+    if (p.path.length) {
+      p.path.shift();
+      return false;
+    }
+    p.path = null;
     return true;
   }
   p.x += (dx / d) * v;
@@ -547,7 +723,7 @@ function foodTarget(s, p) {
     const range = (kx.techs.archery ? 34 : 20) + fxOf(kx).huntRange;
     let best = null;
     for (const d of s.deer) {
-      if (d.hunted) continue;
+      if (d.hunted || (reach !== null && regionAt(s, d.x, d.y) !== reach)) continue;
       const dd = Math.hypot(d.x - p.x, d.y - p.y);
       if (!best || dd < best.d) best = { deer: d, d: dd };
     }
@@ -685,7 +861,8 @@ function act(s, p, task) {
     case 'follow': {
       const m = byId(s, task.who);
       if (!m) return true;
-      walk(s, p, m.x + 0.6, m.y + 0.4);
+      const ox = m.x + 0.6, oy = m.y + 0.4, dry = inMap(Math.floor(ox), Math.floor(oy)) && s.tiles[idx(Math.floor(ox), Math.floor(oy))] !== T.WATER;
+      walk(s, p, dry ? ox : m.x, dry ? oy : m.y);
       return --task.t <= 0;
     }
     case 'wander':
@@ -1033,9 +1210,19 @@ function dailyEvents(s) {
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
     const age = 17 + Math.floor(rnd(s) * 12);
     const n = addPerson(s, want, s.tick - age * YEAR - Math.floor(rnd(s) * YEAR), null, null, st.id);
-    const edge = rnd(s) * Math.PI * 2;
-    n.x = Math.max(1, Math.min(W - 2, st.x + Math.cos(edge) * 30));
-    n.y = Math.max(1, Math.min(H - 2, st.y + Math.sin(edge) * 25));
+    // they walk in from somewhere on the same land
+    const home = regionAt(s, st.x, st.y);
+    n.x = st.x;
+    n.y = st.y;
+    for (let k = 0; k < 16; k++) {
+      const edge = rnd(s) * Math.PI * 2, f = 1 - k / 20;
+      const x = Math.max(1, Math.min(W - 2, st.x + Math.cos(edge) * 30 * f)), y = Math.max(1, Math.min(H - 2, st.y + Math.sin(edge) * 25 * f));
+      if (regions(s)[idx(Math.floor(x), Math.floor(y))] === home) {
+        n.x = x;
+        n.y = y;
+        break;
+      }
+    }
     n.gen = 1;
     s.joined = (s.joined || 0) + 1;
     log(s, `${n.name}, a wanderer, saw the smoke of ${st.name} and joined.`, 'join');
@@ -1148,6 +1335,7 @@ function splitSettlements(s) {
       const a = rnd(s) * Math.PI * 2, r = 16 + rnd(s) * (32 + fxOf(kx).reach);
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
       if (s.settlements.some((o) => Math.hypot(o.x - x, o.y - y) < 16)) continue;
+      if (!canBoat(kx) && (!inMap(x, y) || regions(s)[idx(x, y)] !== regionAt(s, st.x, st.y))) continue; // no boats: only land they can walk to
       const v = landValue(s, x, y, kx.techs);
       if (v <= 0) continue;
       // land near other settlements is shared, so worth less
@@ -1388,7 +1576,11 @@ function step(s) {
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
     countSettlements(s);
-    for (const st of s.settlements) if (st.pop) planHut(s, st);
+    for (const st of s.settlements) if (st.pop) {
+      reach = regionAt(s, st.x, st.y);
+      planHut(s, st);
+      reach = null;
+    }
   }
   if (s.tick % 40 === 0) checkTech(s);
 
@@ -1452,7 +1644,11 @@ function step(s) {
     if (p.pregnantUntil > 0 && s.tick >= p.pregnantUntil) birth(s, p);
     if (p.task && p.task.type === 'sleep' && !isNight(s)) p.task = null;
     if (p.task && p.task.type !== 'sleep' && isNight(s) && !p.carry) cancel(p);
-    if (!p.task) p.task = decide(s, p);
+    if (!p.task) {
+      reach = canBoat(kx) ? null : regionAt(s, p.x, p.y);
+      p.task = decide(s, p);
+      reach = null;
+    }
     if (act(s, p, p.task)) p.task = null;
   }
 
@@ -1464,7 +1660,7 @@ function step(s) {
       if (rnd(s) < 0.02) {
         d.tx = Math.max(1, Math.min(W - 2, d.x + (rnd(s) - 0.5) * 10));
         d.ty = Math.max(1, Math.min(H - 2, d.y + (rnd(s) - 0.5) * 10));
-        if (s.tiles[idx(Math.floor(d.tx), Math.floor(d.ty))] === T.WATER) {
+        if (s.tiles[idx(Math.floor(d.tx), Math.floor(d.ty))] === T.WATER || lineWet(s, d.x, d.y, d.tx, d.ty)) {
           d.tx = d.x;
           d.ty = d.y;
         }
@@ -1615,7 +1811,7 @@ function takeDirty(s) {
 
 function serialize(s) {
   const out = { ...s, dirty: [] };
-  out.people = s.people.map((p) => ({ ...p, task: null }));
+  out.people = s.people.map((p) => ({ ...p, task: null, path: null, pathKey: null }));
   out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty }));
   return out;
 }

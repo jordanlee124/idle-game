@@ -227,3 +227,20 @@ test('nothing grows in winter, and the year turns through four seasons', () => {
   assert.equal(S.snapshot(s).seasonName, 'spring');
   assert.ok(far.reduce((a, i) => a + s.res[i], 0) > 0, 'bushes should regrow in spring');
 });
+
+test('people walk around water until they have canoes', () => {
+  const s = S.newTribe(0, 3);
+  let wet = 0, n = 0;
+  for (let i = 0; i < 4 * 14400; i++) {
+    S.step(s);
+    if (i % 20) continue;
+    for (const p of s.people) {
+      const c = s.clans[s.settlements[p.settle - 1].clan - 1];
+      if (c.techs.canoes) continue;
+      n++;
+      if (s.tiles[Math.floor(p.y) * S.W + Math.floor(p.x)] === S.T.WATER) wet++;
+    }
+  }
+  assert.ok(n > 1000);
+  assert.ok(wet / n < 0.002, `${wet} of ${n} samples were in water`);
+});
