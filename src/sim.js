@@ -21,22 +21,26 @@ const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./tech
 // Effects of known technologies, recomputed only when a technology is discovered.
 const fxCache = new WeakMap();
 const openCache = new WeakMap();
-function openOf(s) {
-  let o = openCache.get(s);
+// Each tribe group (clan) holds its own knowledge: techs, research, ideas.
+function openOf(c) {
+  let o = openCache.get(c);
   if (!o) {
-    o = available(s.techs);
-    openCache.set(s, o);
+    o = available(c.techs);
+    openCache.set(c, o);
   }
   return o;
 }
-function fxOf(s) {
-  let e = fxCache.get(s);
+function fxOf(c) {
+  let e = fxCache.get(c);
   if (!e) {
-    e = effects(s.techs);
-    fxCache.set(s, e);
+    e = effects(c.techs);
+    fxCache.set(c, e);
   }
   return e;
 }
+const clanOfSt = (s, st) => s.clans[st.clan - 1];
+const kp = (s, p) => clanOfSt(s, stOf(s, p));
+const freshKnowledge = () => ({ techs: {}, research: null, insight: {}, sparked: {}, knowledge: 0, deathAvg: 0, deathsToday: 0 });
 
 // Permanent upgrades the spirit buys with faith. Each level costs more than the last.
 const UPGRADES = [
@@ -149,12 +153,7 @@ function newTribe(now = Date.now(), seed) {
     buildings: [],
     nextId: 1,
     knowledge: 0,
-    techs: {},
-    research: null,
-    insight: {}, // ideas toward technologies not being studied yet
-    sparked: {}, // technologies that already had their moment of insight
-    deathAvg: 0,
-    deathsToday: 0,
+
     faith: 20,
     upgrades: {},
     faithEarned: 0,
@@ -197,7 +196,15 @@ function newClan(s, parent) {
     name = pick(s, CLAN_A) + (rnd(s) < 0.5 ? 'kin' : ' folk');
     if (!used.has(name)) break;
   }
-  const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick };
+  const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
+  const from = parent && s.clans[parent - 1];
+  if (from) {
+    // settlers take what their people knew, and half-formed ideas, with them
+    c.techs = { ...from.techs };
+    c.sparked = { ...from.sparked };
+    for (const [id, v] of Object.entries(from.insight)) c.insight[id] = v * 0.5;
+    if (from.research) c.insight[from.research.id] = (c.insight[from.research.id] || 0) + from.research.progress * 0.5;
+  }
   s.clans.push(c);
   return c;
 }
@@ -309,10 +316,11 @@ function nearestTile(s, x, y, pred, maxR = 40) {
 const claimed = new Set(); // tile indices someone is already heading to (rebuilt each tick)
 
 function speedOf(s, p) {
+  const kx = kp(s, p);
   const a = ageYears(s, p);
   let v = a < 12 ? 0.22 : a > 60 ? 0.2 : 0.32;
   if (p.health < 40) v *= 0.7;
-  v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(s).walk;
+  v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(kx).walk;
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= 0.35;
   return v;
@@ -334,8 +342,8 @@ function walk(s, p, tx, ty) {
 }
 
 const lvl = (s, id) => (s.upgrades && s.upgrades[id]) || 0;
-const workMul = (s) => fxOf(s).work * Math.pow(0.92, lvl(s, 'backs'));
-const canHunt = (s) => !!(s.techs.spears || s.techs.archery);
+const workMul = (s, c) => fxOf(c).work * Math.pow(0.92, lvl(s, 'backs'));
+const canHunt = (c) => !!(c.techs.spears || c.techs.archery);
 
 // ---------- decisions ----------
 function homeSpot(s, p) {
@@ -347,16 +355,17 @@ function homeSpot(s, p) {
 }
 
 function foodTarget(s, p) {
+  const kx = kp(s, p);
   // berries
   const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 30);
   const options = [];
   if (bush) options.push({ type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i, d: Math.hypot(bush.x - p.x, bush.y - p.y) });
-  if (s.techs.farming) {
+  if (kx.techs.farming) {
     const field = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i), 20);
     if (field) options.push({ type: 'farm', tx: field.x + 0.5, ty: field.y + 0.5, i: field.i, d: Math.hypot(field.x - p.x, field.y - p.y) * 0.5 });
   }
-  if (canHunt(s) && s.deer.length) {
-    const range = (s.techs.archery ? 34 : 20) + fxOf(s).huntRange;
+  if (canHunt(kx) && s.deer.length) {
+    const range = (kx.techs.archery ? 34 : 20) + fxOf(kx).huntRange;
     let best = null;
     for (const d of s.deer) {
       if (d.hunted) continue;
@@ -365,7 +374,7 @@ function foodTarget(s, p) {
     }
     if (best && best.d < range) options.push({ type: 'hunt', deer: best.deer, d: best.d * 0.7 });
   }
-  if (s.techs.fishing) {
+  if (kx.techs.fishing) {
     const shore = nearestTile(s, p.x, p.y, (i, x, y) => s.tiles[i] !== T.WATER && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.WATER), 30);
     if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
   }
@@ -375,6 +384,7 @@ function foodTarget(s, p) {
 }
 
 function decide(s, p) {
+  const kx = kp(s, p);
   const age = ageYears(s, p);
   const st = stOf(s, p);
   if (isNight(s)) {
@@ -412,14 +422,14 @@ function decide(s, p) {
   const f = foodTarget(s, p);
   if (f) options.push({ w: foodNeed, task: f });
   // wood
-  const woodNeed = (s.techs.shelter && st.homeless > 0 ? 1.5 : 0.3) + (st.wood < 5 ? 0.6 : 0) - (st.wood > 40 ? 0.3 : 0);
+  const woodNeed = (kx.techs.shelter && st.homeless > 0 ? 1.5 : 0.3) + (st.wood < 5 ? 0.6 : 0) - (st.wood > 40 ? 0.3 : 0);
   if (woodNeed > 0) {
     const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE && !claimed.has(i), 35);
     if (tree) options.push({ w: woodNeed, task: { type: 'chop', tx: tree.x + 0.5, ty: tree.y + 0.5, i: tree.i } });
   }
   // fields
-  if (s.techs.farming) {
-    if (st.fields < Math.ceil((pop / 2) * fxOf(s).fieldsPer) + 2) {
+  if (kx.techs.farming) {
+    if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
       const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20);
       if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
     }
@@ -439,25 +449,29 @@ function decide(s, p) {
 // Everything people do teaches the tribe a little (the shared pool goes to the current research).
 // Work also gives ideas toward technologies related to it: hunters toward Archery, fishers toward Canoes.
 function addKnowledge(s, n, p, kind) {
-  const k = n * fxOf(s).know * Math.pow(1.2, lvl(s, 'wisdom'));
+  const c = kp(s, p);
+  const k = n * fxOf(c).know * Math.pow(1.2, lvl(s, 'wisdom')) * KNOW_BOOST;
   s.knowledge += k;
-  if (s.research) s.research.progress += k;
-  if (p) p.lore = (p.lore || 0) + k;
-  if (kind) inspire(s, p, kind, k);
+  c.knowledge += k;
+  if (c.research) c.research.progress += k;
+  p.lore = (p.lore || 0) + k;
+  if (kind) inspire(s, c, p, kind, k);
 }
 
-const SPARK = 0.006; // chance per related job of a named moment of insight (once per technology)
-function inspire(s, p, kind, k) {
-  const related = openOf(s).filter((t) => t.learnBy.includes(kind));
+const SPARK = 0.006;
+// Knowledge is split across tribe groups now, so each person's learning counts a little more.
+const KNOW_BOOST = 2; // chance per related job of a named moment of insight (once per technology)
+function inspire(s, c, p, kind, k) {
+  const related = openOf(c).filter((t) => t.learnBy.includes(kind));
   for (const t of related) {
     let gain = (k * 0.8) / related.length; // one person's ideas are spread over everything their work touches
-    if (!s.sparked[t.id] && rnd(s) < SPARK) {
-      s.sparked[t.id] = true;
+    if (!c.sparked[t.id] && rnd(s) < SPARK) {
+      c.sparked[t.id] = true;
       gain += t.cost * 0.08;
       log(s, `${p.name} ${t.spark}`, 'idea');
     }
-    if (s.research && s.research.id === t.id) s.research.progress += gain;
-    else s.insight[t.id] = (s.insight[t.id] || 0) + gain;
+    if (c.research && c.research.id === t.id) c.research.progress += gain;
+    else c.insight[t.id] = (c.insight[t.id] || 0) + gain;
   }
 }
 
@@ -472,6 +486,7 @@ function deliver(s, p) {
 
 // Execute one tick of a person's task. Returns true when the task is finished.
 function act(s, p, task) {
+  const kx = kp(s, p);
   const st = stOf(s, p);
   switch (task.type) {
     case 'sleep':
@@ -484,7 +499,7 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       while (p.hunger < 90 && st.food >= 1) {
         st.food -= 1;
-        p.hunger += 12 * fxOf(s).meal * (s.techs.fire ? 1 : 0.8);
+        p.hunger += 12 * fxOf(kx).meal * (kx.techs.fire ? 1 : 0.8);
       }
       return true;
     case 'follow': {
@@ -513,7 +528,7 @@ function act(s, p, task) {
         task.stage = 'return';
       }
       if (task.stage !== 'return') {
-        if (++task.work < 8 * workMul(s) * fxOf(s).forage) return false;
+        if (++task.work < 8 * workMul(s, kx) * fxOf(kx).forage) return false;
         task.work = 1;
         s.res[task.i] -= 1;
         s.dirty.push(task.i);
@@ -522,9 +537,9 @@ function act(s, p, task) {
           return p.hunger > 75 || s.res[task.i] <= 0;
         }
         p.carry = { kind: 'food', n: (p.carry ? p.carry.n : 0) + 1 };
-        if (p.carry.n < fxOf(s).carry && s.res[task.i] > 0) return false;
+        if (p.carry.n < fxOf(kx).carry && s.res[task.i] > 0) return false;
         task.stage = 'return';
-        p.carry.n += fxOf(s).gatherYield;
+        p.carry.n += fxOf(kx).gatherYield;
       }
       if (!walk(s, p, st.x, st.y)) return false;
       deliver(s, p);
@@ -538,7 +553,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.TREE) return true;
-        if (++task.work < 18 * workMul(s) * fxOf(s).chop) return false;
+        if (++task.work < 18 * workMul(s, kx) * fxOf(kx).chop) return false;
         s.res[task.i] -= 1;
         if (s.res[task.i] <= 0) setTile(s, task.i, T.GRASS, 0);
         else s.dirty.push(task.i);
@@ -559,11 +574,11 @@ function act(s, p, task) {
         task.work = 0;
       }
       if (task.stage === 'work') {
-        const bow = !!s.techs.archery;
-        if (++task.work < (bow ? 12 : 22) * workMul(s)) return false;
+        const bow = !!kx.techs.archery;
+        if (++task.work < (bow ? 12 : 22) * workMul(s, kx)) return false;
         d.hunted = false;
         // a spear means getting close to an animal that fights back; a bow mostly does not
-        const e = fxOf(s);
+        const e = fxOf(kx);
         const risk = (bow ? 0.12 : 1) * e.huntRisk;
         if (rnd(s) < 0.025 * risk) {
           die(s, p, 'wounds from a cornered stag');
@@ -595,8 +610,8 @@ function act(s, p, task) {
         task.work = 0;
       }
       if (task.stage === 'work') {
-        if (++task.work < 26 * workMul(s)) return false;
-        p.carry = { kind: 'food', n: Math.round((rnd(s) < 0.75 ? 4 : 1) * fxOf(s).fish) };
+        if (++task.work < 26 * workMul(s, kx)) return false;
+        p.carry = { kind: 'food', n: Math.round((rnd(s) < 0.75 ? 4 : 1) * fxOf(kx).fish) };
         task.stage = 'return';
       }
       if (!walk(s, p, st.x, st.y)) return false;
@@ -607,7 +622,7 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if (s.tiles[task.i] !== T.GRASS) return true;
       task.work = (task.work || 0) + 1;
-      if (task.work < 20 * workMul(s) * fxOf(s).till) return false;
+      if (task.work < 20 * workMul(s, kx) * fxOf(kx).till) return false;
       setTile(s, task.i, T.FIELD, 1);
       st.fields++;
       addKnowledge(s, 0.5, p, 'till');
@@ -621,9 +636,9 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.FIELD) return true;
-        if (++task.work < 12 * workMul(s)) return false;
+        if (++task.work < 12 * workMul(s, kx)) return false;
         if (s.res[task.i] >= 100) {
-          p.carry = { kind: 'food', n: fxOf(s).harvest };
+          p.carry = { kind: 'food', n: fxOf(kx).harvest };
           setTile(s, task.i, T.FIELD, 0);
           task.stage = 'return';
         } else {
@@ -641,7 +656,7 @@ function act(s, p, task) {
       if (!site || site.built) return true;
       if (task.stage === 0) {
         if (!walk(s, p, st.x, st.y)) return false;
-        const n = Math.min(fxOf(s).carry, st.wood, site.need - site.wood);
+        const n = Math.min(fxOf(kx).carry, st.wood, site.need - site.wood);
         if (n <= 0) return true;
         st.wood -= n;
         p.carry = { kind: 'wood', n };
@@ -657,7 +672,7 @@ function act(s, p, task) {
       const site = s.buildings.find((b) => b.id === task.site);
       if (!site || site.built) return true;
       if (!walk(s, p, task.tx, task.ty)) return false;
-      site.work += 1 / workMul(s);
+      site.work += 1 / workMul(s, kx);
       if (site.work < 40) return false;
       site.built = true;
       addKnowledge(s, 2, p, 'build');
@@ -682,26 +697,28 @@ function familyOf(s, p) {
 }
 
 function moveIntoHut(s, hut) {
+  const kx = clanOfSt(s, stById(s, hut.settle));
   // the homeless family with the most children moves in
   const homeless = s.people.filter((q) => !q.home && q.settle === hut.settle && ageYears(s, q) >= 16);
   homeless.sort((a, b) => familyOf(s, b).length - familyOf(s, a).length);
   const head = homeless[0];
   if (!head) return;
-  const fam = familyOf(s, head).slice(0, fxOf(s).hutCap);
+  const fam = familyOf(s, head).slice(0, fxOf(kx).hutCap);
   for (const q of fam) q.home = hut.id;
   hut.owner = head.id;
   log(s, `${head.name}'s family moved into a new hut.`, 'build');
 }
 
 function planHut(s, st) {
-  if (!s.techs.shelter || !st.homeless || s.buildings.some((b) => !b.built && b.settle === st.id)) return;
+  const kx = clanOfSt(s, st);
+  if (!kx.techs.shelter || !st.homeless || s.buildings.some((b) => !b.built && b.settle === st.id)) return;
   const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, (i, x, y) => {
     if (s.tiles[i] !== T.GRASS) return false;
     if (Math.hypot(x - st.x, y - st.y) < 3) return false;
     return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
   }, 25);
   if (!spot) return;
-  s.buildings.push({ id: s.nextId++, type: 'hut', settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(s).hutWood), work: 0, built: false, owner: null });
+  s.buildings.push({ id: s.nextId++, type: 'hut', settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null });
 }
 
 function kin(s, a, b) {
@@ -753,10 +770,11 @@ function dailyEvents(s) {
     const foodPer = st.food / Math.max(1, st.pop);
     const a = ageYears(s, p);
     if (a < 16 || a > 42) continue;
-    let chance = 0.055 * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(s).birth;
+    const kx = clanOfSt(s, st);
+    let chance = 0.055 * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(kx).birth;
     if (foodPer < 3) chance *= 0.25;
     else if (foodPer > 10) chance *= 1.2;
-    if (s.techs.shelter && !p.home) chance *= 0.4;
+    if (kx.techs.shelter && !p.home) chance *= 0.4;
     if (p.children >= 5) chance *= 0.35;
     if (pop >= MAX_POP) chance = 0;
     if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.4);
@@ -764,18 +782,21 @@ function dailyEvents(s) {
   // natural death
   for (const p of [...s.people]) {
     const a = ageYears(s, p);
+    const kx = kp(s, p);
     let q = 0.0004 * Math.exp((a - 30) / 8);
-    if (a < 5) q += 0.0015 * fxOf(s).infant * (s.techs.fire ? 1 : 2.5);
-    q *= fxOf(s).death;
+    if (a < 5) q += 0.0015 * fxOf(kx).infant * (kx.techs.fire ? 1 : 2.5);
+    q *= fxOf(kx).death;
     q *= Math.pow(0.85, lvl(s, 'health'));
     if (rnd(s) < q) die(s, p, a > 50 ? 'old age' : 'illness');
   }
   // food that comes in without anyone walking for it: snares, herds
-  const e = fxOf(s);
-  if (e.passive) for (const st of s.settlements) if (st.pop) st.food += st.pop * 0.7 * e.passive;
-  if (s.techs.barter) barter(s);
-  s.deathAvg = s.deathAvg * 0.7 + s.deathsToday;
-  s.deathsToday = 0;
+  for (const st of s.settlements) if (st.pop) st.food += st.pop * 0.7 * fxOf(clanOfSt(s, st)).passive;
+  barter(s);
+  for (const c of s.clans) {
+    c.deathAvg = c.deathAvg * 0.7 + c.deathsToday;
+    c.deathsToday = 0;
+  }
+  spreadKnowledge(s);
   // wildlife and plants
   if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < 0.5) spawnDeer(s);
   splitSettlements(s);
@@ -817,7 +838,8 @@ function countSettlements(s) {
 
 // How big a settlement gets before some families leave to found a new one. Grows with knowledge.
 function splitAt(s, st) {
-  const base = 14 + fxOf(s).split;
+  const kx = clanOfSt(s, st);
+  const base = 14 + fxOf(kx).split;
   // the first settlement, and the founding settlement of each tribe group, hold more people before splitting
   const capital = s.settlements.length < 3 ? 1 : st.id === 1 ? 2.2 : s.settlements.find((o) => o.clan === st.clan) === st ? 1.5 : 1;
   return Math.round(base * capital);
@@ -856,7 +878,7 @@ function splitSettlements(s) {
     // find good land 18-45 tiles away, not too close to other settlements
     let best = null;
     for (let k = 0; k < 40; k++) {
-      const a = rnd(s) * Math.PI * 2, r = 18 + rnd(s) * (27 + fxOf(s).reach);
+      const a = rnd(s) * Math.PI * 2, r = 18 + rnd(s) * (27 + fxOf(clanOfSt(s, st)).reach);
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
       if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER || s.tiles[idx(x, y)] === T.SAND) continue;
       if (s.settlements.some((o) => Math.hypot(o.x - x, o.y - y) < 16)) continue;
@@ -894,13 +916,14 @@ function die(s, p, cause) {
   s.people.splice(s.people.indexOf(p), 1);
   s.died++;
   // before writing, what the old knew dies with them
-  const r = s.research && BY_ID[s.research.id];
-  if (r && !s.techs.writing && p.lore > 0 && a >= 40) {
-    const lost = Math.min(s.research.progress * (s.techs.storytelling ? 0.05 : 0.1), p.lore * 0.3);
-    s.research.progress -= lost;
-    if (lost > r.cost * 0.02) log(s, `Part of what the tribe was learning about ${r.name} was lost with ${p.name}.`, 'death');
+  const c = kp(s, p);
+  const r = c.research && BY_ID[c.research.id];
+  if (r && !c.techs.writing && p.lore > 0 && a >= 40) {
+    const lost = Math.min(c.research.progress * (c.techs.storytelling ? 0.05 : 0.1), p.lore * 0.3);
+    c.research.progress -= lost;
+    if (lost > r.cost * 0.02) log(s, `Part of what the ${c.name} were learning about ${r.name} was lost with ${p.name}.`, 'death');
   }
-  s.deathsToday = (s.deathsToday || 0) + 1;
+  c.deathsToday = (c.deathsToday || 0) + 1;
   if (p.partner) {
     const q = byId(s, p.partner);
     if (q) q.partner = null;
@@ -932,6 +955,7 @@ function birth(s, mother) {
 // Settlements of one tribe group share food: the best-fed send some to the hungriest nearby.
 function barter(s) {
   for (const c of s.clans) {
+    if (!c.techs.barter) continue;
     const live = s.settlements.filter((t) => t.clan === c.id && t.pop);
     if (live.length < 2) continue;
     live.sort((a, b) => b.food / b.pop - a.food / a.pop);
@@ -945,29 +969,36 @@ function barter(s) {
   }
 }
 
-// What the tribe feels it lacks right now. Shapes what it tries to learn next.
-function needs(s) {
-  const pop = Math.max(1, s.people.length);
-  const food = s.settlements.reduce((n, t) => n + t.food, 0) / (pop * 5);
-  const homeless = s.settlements.reduce((n, t) => n + t.homeless, 0) / pop;
+// What a tribe group feels it lacks right now. Shapes what it tries to learn next.
+function needs(s, c) {
+  const sts = s.settlements.filter((t) => t.clan === c.id && t.pop);
+  const pop = Math.max(1, sts.reduce((n, t) => n + t.pop, 0));
+  const food = sts.reduce((n, t) => n + t.food, 0) / (pop * 5);
+  const homeless = sts.reduce((n, t) => n + t.homeless, 0) / pop;
+  const adults = s.people.filter((p) => p.settle && clanOfSt(s, stOf(s, p)) === c && ageYears(s, p) >= 16).length;
   return {
     food: food < 2 ? 3 : food < 5 ? 1.6 : 0.8,
-    home: s.techs.shelter ? 0.6 + 3 * homeless : 1 + 0.4 * s.people.filter((p) => ageYears(s, p) >= 16).length,
-    health: (s.techs.fire ? 1 : 4) + Math.min(2, (s.deathAvg * 10) / pop),
+    home: c.techs.shelter ? 0.6 + 3 * homeless : 1 + 0.4 * adults,
+    health: (c.techs.fire ? 1 : 4) + Math.min(2, (c.deathAvg * 10) / pop),
     mind: 1,
     craft: 1,
     spirit: 0.7,
   };
 }
 
-function chooseResearch(s) {
-  let open = available(s.techs);
+function chooseResearch(s, c) {
+  let open = available(c.techs);
   if (!open.length) return null;
-  const w = needs(s);
+  const w = needs(s, c);
   const min = Math.min(...open.map((t) => t.cost));
   open = open.filter((t) => t.cost <= min * 4); // a small tribe does not chase ideas far beyond its reach
   // ideas people already had make a technology more tempting
-  const scored = open.map((t) => ({ t, w: Math.pow(w[t.need], 2) * Math.pow(min / t.cost, 2) * (1 + (4 * (s.insight[t.id] || 0)) / t.cost) }));
+  // something another group already knows will likely reach them anyway: better to work on something new
+  const others = livingClans(s).filter((o) => o !== c);
+  const scored = open.map((t) => ({
+    t,
+    w: Math.pow(w[t.need], 2) * Math.pow(min / t.cost, 2) * (1 + (4 * (c.insight[t.id] || 0)) / t.cost) * (others.some((o) => o.techs[t.id]) ? 0.3 : 1),
+  }));
   const total = scored.reduce((n, o) => n + o.w, 0);
   let r = rnd(s) * total;
   for (const o of scored) {
@@ -977,52 +1008,74 @@ function chooseResearch(s) {
   return scored[scored.length - 1].t;
 }
 
-function startResearch(s, t) {
-  s.research = { id: t.id, progress: s.insight[t.id] || 0 };
-  delete s.insight[t.id];
+function startResearch(c, t, extra = 0) {
+  c.research = { id: t.id, progress: (c.insight[t.id] || 0) + extra };
+  delete c.insight[t.id];
 }
 
-function discover(s, t, by) {
-  s.techs = { ...s.techs, [t.id]: true };
-  fxCache.delete(s);
-  openCache.delete(s);
-  delete s.insight[t.id];
-  log(s, by ? `${by} ${t.name}. ${t.desc}` : `The tribe discovered ${t.name}. ${t.desc}`, 'tech');
-  if (!TECHS.some((x) => x.era === t.era && !s.techs[x.id])) log(s, `Every secret of the ${ERAS[t.era]} age is known.`, 'tech');
+function learn(s, c, t, how) {
+  c.techs = { ...c.techs, [t.id]: true };
+  fxCache.delete(c);
+  openCache.delete(c);
+  delete c.insight[t.id];
+  const solo = s.clans.filter((x) => s.settlements.some((st) => st.clan === x.id && st.pop)).length < 2;
+  const who = solo ? 'The tribe' : `The ${c.name}`;
+  if (how) log(s, how, 'tech');
+  else log(s, `${who} discovered ${t.name}. ${t.desc}`, 'tech');
+  if (!how && !TECHS.some((x) => x.era === t.era && !c.techs[x.id])) log(s, `${who} ${solo ? 'knows' : 'know'} every secret of the ${ERAS[t.era]} age.`, 'tech');
 }
 
-function checkTech(s) {
+function clanResearch(s, c) {
   // enough ideas about something nobody was studying: it is discovered by accident
-  for (const t of openOf(s)) {
-    if ((s.insight[t.id] || 0) >= t.cost) {
-      discover(s, t, 'Without meaning to, the tribe stumbled on');
+  for (const t of openOf(c)) {
+    if ((c.insight[t.id] || 0) >= t.cost) {
+      learn(s, c, t, `Without meaning to, the ${c.name} stumbled on ${t.name}. ${t.desc}`);
       break;
     }
   }
-  if (s.research && s.techs[s.research.id]) {
-    // what they were studying was found by accident: keep the effort for the next thing
-    const extra = s.research.progress;
-    s.research = null;
-    const next = chooseResearch(s);
-    if (next) {
-      startResearch(s, next);
-      s.research.progress += extra;
-    }
+  if (c.research && c.techs[c.research.id]) {
+    // what they were studying arrived another way: keep the effort for the next thing
+    const extra = c.research.progress;
+    c.research = null;
+    const next = chooseResearch(s, c);
+    if (next) startResearch(c, next, extra);
   }
-  if (!s.research) {
-    const t = chooseResearch(s);
+  if (!c.research) {
+    const t = chooseResearch(s, c);
     if (!t) return;
-    startResearch(s, t);
+    startResearch(c, t);
   }
-  const t = BY_ID[s.research.id];
-  if (s.research.progress < t.cost) return;
-  const extra = s.research.progress - t.cost;
-  discover(s, t);
-  const next = chooseResearch(s);
-  s.research = null;
-  if (next) {
-    startResearch(s, next);
-    s.research.progress += extra;
+  const t = BY_ID[c.research.id];
+  if (c.research.progress < t.cost) return;
+  const extra = c.research.progress - t.cost;
+  c.research = null;
+  learn(s, c, t);
+  const next = chooseResearch(s, c);
+  if (next) startResearch(c, next, extra);
+}
+
+const livingClans = (s) => s.clans.filter((c) => s.settlements.some((st) => st.clan === c.id && st.pop));
+function checkTech(s) {
+  for (const c of livingClans(s)) clanResearch(s, c);
+}
+
+// Tribe groups that live near each other, or trade, pick up each other's discoveries.
+function spreadKnowledge(s) {
+  const live = livingClans(s);
+  for (const a of live) {
+    for (const b of live) {
+      if (a === b) continue;
+      let d = Infinity;
+      for (const x of s.settlements) if (x.clan === a.id && x.pop) for (const y of s.settlements) if (y.clan === b.id && y.pop) d = Math.min(d, Math.hypot(x.x - y.x, x.y - y.y));
+      const reach = 45 + (a.techs.barter && b.techs.barter ? 30 : 0) + (b.techs.roads ? 15 : 0) + (b.techs.sailing ? 15 : 0);
+      if (d > reach) continue;
+      const contact = (1 - d / reach) * (a.techs.barter && b.techs.barter ? 2 : 1) * (b.techs.writing ? 1.5 : 1);
+      // b can learn something a knows, if b already knows what it builds on
+      const can = openOf(b).filter((t) => a.techs[t.id]);
+      if (!can.length || rnd(s) > 0.004 * contact) continue;
+      const t = pick(s, can);
+      learn(s, b, t, `The ${b.name} learned ${t.name} from the ${a.name}.`);
+    }
   }
 }
 
@@ -1031,12 +1084,38 @@ function cancel(p) {
   p.task = null;
 }
 
+// Which tribe group's land each tile is (nearest living settlement), on a coarse grid, rebuilt as settlements change.
+const ownerCache = new WeakMap();
+function ownerGrid(s) {
+  const key = s.settlements.map((t) => (t.pop ? t.clan : 0)).join() + ':' + Math.floor(s.tick / DAY);
+  let o = ownerCache.get(s);
+  if (o && o.key === key) return o;
+  const CELL = 10, gw = Math.ceil(W / CELL), gh = Math.ceil(H / CELL);
+  const live = s.settlements.filter((t) => t.pop);
+  const cell = new Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++)
+    for (let gx = 0; gx < gw; gx++) {
+      let best = null, bd = Infinity;
+      for (const t of live) {
+        const d = Math.hypot(t.x - (gx + 0.5) * CELL, t.y - (gy + 0.5) * CELL);
+        if (d < bd) {
+          bd = d;
+          best = t;
+        }
+      }
+      cell[gy * gw + gx] = best ? fxOf(clanOfSt(s, best)) : effects({});
+    }
+  o = { key, fx: (i) => cell[Math.floor(Math.floor(i / W) / CELL) * gw + Math.floor((i % W) / CELL)] };
+  ownerCache.set(s, o);
+  return o;
+}
+
 // ---------- tick ----------
 function step(s) {
   s.tick++;
   const tod = s.tick % DAY;
   if (tod === 0) dailyEvents(s);
-  if (tod === Math.floor(DAY * NIGHT_START)) addKnowledge(s, s.people.filter((p) => ageYears(s, p) > 45).length * 0.5);
+  if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
     countSettlements(s);
     for (const st of s.settlements) if (st.pop) planHut(s, st);
@@ -1047,31 +1126,32 @@ function step(s) {
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
 
   const rain = s.rainUntil > s.tick ? 3 : 1;
-  // plants grow
+  // plants grow, helped by what the nearest tribe group knows
   if (s.tick % 10 === 0) {
+    const own = ownerGrid(s);
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
-      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * fxOf(s).regrow) {
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow) {
         s.res[i]++;
         s.dirty.push(i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * fxOf(s).crop);
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop);
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       }
     }
   }
   // spoilage
-  const spoil = 1 - (0.12 * fxOf(s).spoil * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
-  for (const st of s.settlements) st.food *= spoil;
+  for (const st of s.settlements) st.food *= 1 - (0.12 * fxOf(clanOfSt(s, st)).spoil * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
 
   // people
   for (const p of [...s.people]) {
     const asleep = p.task && p.task.asleep;
+    const kx = kp(s, p);
     p.hunger -= asleep ? 0.06 : 0.12;
     // without fire, nights are cold; clothing helps
-    if (asleep && !s.techs.fire) {
-      p.health -= 0.03 * fxOf(s).cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1);
+    if (asleep && !kx.techs.fire) {
+      p.health -= 0.03 * fxOf(kx).cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1);
       if (p.health <= 0) {
         die(s, p, 'the cold');
         continue;
@@ -1080,7 +1160,7 @@ function step(s) {
     if (p.hunger <= 0) {
       p.hunger = 0;
       p.health -= 0.35;
-    } else if (p.hunger > 30 && p.health < 100) p.health = Math.min(100, p.health + 0.05 * fxOf(s).heal);
+    } else if (p.hunger > 30 && p.health < 100) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
     if (p.health <= 0) {
       die(s, p, 'hunger');
       continue;
@@ -1169,7 +1249,7 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: p.name, sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.type === 'hunt' ? (s.techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? m.name : null, father: f ? f.name : null, partner: partner ? partner.name : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
@@ -1177,21 +1257,35 @@ function personView(s, p) {
 }
 
 function snapshot(s) {
-  const r = s.research && BY_ID[s.research.id];
-  const known = TECHS.filter((t) => s.techs[t.id]);
-  const era = known.reduce((n, t) => Math.max(n, t.era), 0);
+  // the side panel follows the largest tribe group; the tech screen can show any of them
+  const clanPop = (c) => s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0);
+  const live = livingClans(s);
+  const main = live.length ? live.reduce((a, b) => (clanPop(b) > clanPop(a) ? b : a)) : s.clans[0];
+  const view = (c) => {
+    const r = c.research && BY_ID[c.research.id];
+    const known = TECHS.filter((t) => c.techs[t.id]);
+    return {
+      clan: c.id, name: c.name, color: c.color, alive: live.includes(c), pop: clanPop(c),
+      research: r ? { id: r.id, name: r.name, desc: r.desc, cost: r.cost, progress: Math.min(r.cost, c.research.progress), era: r.era } : null,
+      known: known.map((t) => t.id),
+      insight: Object.fromEntries(openOf(c).filter((t) => c.insight[t.id]).map((t) => [t.id, Math.min(1, c.insight[t.id] / t.cost)])),
+      era: ERAS[known.reduce((n, t) => Math.max(n, t.era), 0)],
+      knowledge: c.knowledge,
+    };
+  };
+  const mv = view(main);
   const adults = s.people.filter((p) => ageYears(s, p) >= 16).length;
   return {
     tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food) })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
-    research: r ? { id: r.id, name: r.name, desc: r.desc, cost: r.cost, progress: Math.min(r.cost, s.research.progress), era: r.era } : null,
-    known: known.map((t) => t.id),
-    insight: Object.fromEntries(openOf(s).filter((t) => s.insight[t.id]).map((t) => [t.id, Math.min(1, s.insight[t.id] / t.cost)])), techCount: TECHS.length, era: ERAS[era], hasFire: !!s.techs.fire,
+    research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,
+    hasFire: s.clans.some((c) => c.techs.fire),
+    tech: s.clans.map(view), // one entry per tribe group
     upgrades: UPGRADES.map((u) => {
       const l = lvl(s, u.id), maxed = l >= u.max;
       return { id: u.id, name: u.name, level: l, max: u.max, now: l ? u.desc(l) : 'Not yet blessed', next: maxed ? null : u.desc(l + 1), cost: maxed ? null : upgradeCost(s, u), ok: !maxed && s.faith >= upgradeCost(s, u) };
@@ -1240,16 +1334,16 @@ function restore(raw, now = Date.now()) {
   s.upgrades = raw.upgrades || {};
   s.settlements = raw.settlements || [];
   s.clans = raw.clans || [];
-  if (raw.research === undefined) {
-    // save from before the tech tree
-    s.techs = migrateKnown(raw.techs);
-    s.research = null;
-    s.deathAvg = 0;
-    s.deathsToday = 0;
-  }
   for (const b of s.buildings) if (!b.need) b.need = 8;
-  s.insight = s.insight || {};
-  s.sparked = s.sparked || {};
+  if (s.clans.length && !s.clans[0].techs) {
+    // save from before each tribe group had its own knowledge: everyone knew the same things
+    const techs = raw.research === undefined ? migrateKnown(raw.techs) : raw.techs || {};
+    s.clans = s.clans.map((c, i) => ({
+      ...c, ...freshKnowledge(), techs: { ...techs }, sparked: { ...(raw.sparked || {}) },
+      insight: i === 0 ? { ...(raw.insight || {}) } : {}, research: i === 0 && raw.research ? { ...raw.research } : null,
+    }));
+    for (const k of ['techs', 'research', 'insight', 'sparked', 'deathAvg', 'deathsToday']) delete s[k];
+  }
   if (!s.settlements.length) return null;
   countSettlements(s);
   if (!Number.isFinite(s.lastUpdate) || s.lastUpdate > now) s.lastUpdate = now;

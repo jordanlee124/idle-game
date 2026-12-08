@@ -32,6 +32,7 @@ function render(snap) {
   $('died').textContent = snap.died;
   $('joined').textContent = snap.joined;
   const r = snap.research;
+  $('techWho').textContent = snap.tech.filter((c) => c.alive).length > 1 ? `The ${snap.mainName}:` : '';
   if (r) {
     const pct = Math.min(1, r.progress / r.cost);
     $('techName').textContent = r.name;

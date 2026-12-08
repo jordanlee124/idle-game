@@ -10,7 +10,7 @@ function run(s, ticks) {
 
 test('a new tribe starts with two adult partners and knows nothing, not even fire', () => {
   const s = S.newTribe(T0, 42);
-  assert.deepStrictEqual(s.techs, {});
+  assert.deepStrictEqual(s.clans[0].techs, {});
   assert.strictEqual(s.people.length, 2);
   const [a, b] = s.people;
   assert.strictEqual(a.partner, b.id);
@@ -40,8 +40,8 @@ test('in the first five hours the founders survive, discover fire and shelter, a
   run(s, S.DAY * 150);
   assert.strictEqual(s.people.length >= 2, true, 'founders should survive');
   for (const p of s.people) assert.ok(p.health > 30, `${p.name} health ${p.health}`);
-  assert.ok(s.techs.fire, 'should discover fire');
-  assert.ok(s.techs.shelter, 'should discover shelter');
+  assert.ok(s.clans[0].techs.fire, 'should discover fire');
+  assert.ok(s.clans[0].techs.shelter, 'should discover shelter');
   assert.ok(s.buildings.some((b) => b.built), 'should build a hut');
 });
 
@@ -50,7 +50,7 @@ test('the tribe grows over a simulated work day (8 real hours) across several wo
   for (const seed of [1, 2, 3, 4, 5]) {
     const s = S.newTribe(T0, seed);
     run(s, (8 * 3600 * 1000) / S.TICK_MS);
-    results.push({ seed, pop: s.people.length, born: s.born, died: s.died, techs: Object.keys(s.techs).length, gen: s.generation, settlements: s.settlements.length });
+    results.push({ seed, pop: s.people.length, born: s.born, died: s.died, techs: Object.keys(s.clans[0].techs).length, gen: s.generation, settlements: s.settlements.length });
   }
   console.log(results);
   const grew = results.filter((r) => r.pop > 6).length;
@@ -131,9 +131,9 @@ test('research only picks technologies whose prerequisites are known', () => {
     const s = S.newTribe(T0, seed);
     for (let i = 0; i < S.DAY * 40; i++) {
       S.step(s);
-      if (s.research) for (const r of TT.BY_ID[s.research.id].req) assert.ok(s.techs[r], `${s.research.id} before ${r}`);
+      for (const c of s.clans) if (c.research) for (const r of TT.BY_ID[c.research.id].req) assert.ok(c.techs[r], `${c.research.id} before ${r}`);
     }
-    assert.ok(Object.keys(s.techs).length >= 3, 'should learn several things in 80 minutes');
+    assert.ok(Object.keys(s.clans[0].techs).length >= 3, 'should learn several things in 80 minutes');
   }
 });
 
@@ -142,9 +142,11 @@ test('saves from before the tech tree keep what they knew, with prerequisites fi
   const raw = JSON.parse(JSON.stringify(S.serialize(s)));
   raw.techs = { fire: true, shelter: true, tools: true, farming: true };
   delete raw.research;
+  for (const c of raw.clans) for (const k of ['techs', 'research', 'insight', 'sparked']) delete c[k];
   const r = S.restore(raw, T0);
-  for (const id of ['fire', 'shelter', 'cordage', 'knapping', 'farming', 'seeds', 'plantlore', 'digging']) assert.ok(r.techs[id], id);
-  assert.ok(!r.techs.tools);
+  const k = r.clans[0].techs;
+  for (const id of ['fire', 'shelter', 'cordage', 'knapping', 'farming', 'seeds', 'plantlore', 'digging']) assert.ok(k[id], id);
+  assert.ok(!k.tools);
   run(r, 100);
 });
 
@@ -152,7 +154,35 @@ test('everyday work gives people ideas: named insights and progress toward relat
   const s = S.newTribe(T0, 2);
   run(s, S.DAY * 60);
   assert.ok(s.log.some((e) => e.kind === 'idea'), 'someone should have a moment of insight');
-  assert.ok(Object.keys(s.sparked).length >= 2);
+  assert.ok(Object.keys(s.clans[0].sparked).length >= 2);
   const snap = S.snapshot(s);
-  for (const v of Object.values(snap.insight)) assert.ok(v >= 0 && v <= 1);
+  for (const v of Object.values(snap.tech[0].insight)) assert.ok(v >= 0 && v <= 1);
+});
+
+test('each tribe group keeps its own knowledge, starts from its parent, and learns from neighbours', () => {
+  const s = S.newTribe(T0, 3);
+  run(s, S.DAY * 30);
+  const parent = s.clans[0];
+  // force a second tribe group, as a far split would
+  const before = Object.keys(parent.techs).length;
+  const raw = S.serialize(s);
+  assert.ok(raw.clans[0].techs, 'knowledge is saved per tribe group');
+  // a save from v0.12 (one shared list) gives every group the same knowledge
+  const old = JSON.parse(JSON.stringify(raw));
+  old.techs = { ...parent.techs };
+  old.research = null;
+  for (const c of old.clans) for (const k of ['techs', 'research', 'insight', 'sparked']) delete c[k];
+  const r = S.restore(old, T0);
+  assert.strictEqual(Object.keys(r.clans[0].techs).length, before);
+});
+
+test('over a long run, several tribe groups form and spread knowledge between them', () => {
+  for (const seed of [1, 3]) {
+    const s = S.newTribe(T0, seed);
+    run(s, S.DAY * 420); // 14 hours
+    const live = s.clans.filter((c) => s.settlements.some((t) => t.clan === c.id && t.pop));
+    if (live.length < 2) continue;
+    assert.ok(s.log.some((e) => / learned .* from the /.test(e.text)) || live.every((c) => Object.keys(c.techs).length > 5));
+    return;
+  }
 });

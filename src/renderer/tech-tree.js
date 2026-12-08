@@ -8,6 +8,7 @@ const TechTree = (() => {
   let pos = {}, nodes = {}, links = [], eraCols = [], byId = {}, unlocksOf = {};
   let width = 0, height = 0, scale = 1, fit = false;
   let selected = null, hoverId = null, matches = [], matchAt = 0;
+  let full = null, viewClan = null; // the whole snapshot, and which tribe group the screen shows
   const $ = (id) => document.getElementById(id);
   const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
@@ -95,7 +96,7 @@ const TechTree = (() => {
       n.className = 'tnode';
       n.style.left = pos[t.id].x + 'px';
       n.style.top = pos[t.id].y + 'px';
-      n.innerHTML = `<div class="tn-top"><span class="tn-name">${esc(t.name)}</span><span class="tn-need">${NEED_ICON[t.need] || ''}</span></div><div class="tn-cost"></div><i class="tn-bar"></i>`;
+      n.innerHTML = `<div class="tn-top"><span class="tn-name">${esc(t.name)}</span><span class="tn-others"></span><span class="tn-need">${NEED_ICON[t.need] || ''}</span></div><div class="tn-cost"></div><i class="tn-bar"></i>`;
       n.addEventListener('mouseenter', () => {
         hoverId = t.id;
         paint();
@@ -179,6 +180,16 @@ const TechTree = (() => {
         bar.style.width = ins * 100 + '%';
       }
       bar.classList.toggle('ideas', st === 'open');
+      // other tribe groups that already know this
+      const others = st === 'known' ? [] : full.tech.filter((c) => c.alive && c.clan !== snap.clan && c.known.includes(t.id));
+      const o = n.querySelector('.tn-others');
+      const key = others.map((c) => c.clan).join();
+      if (o.dataset.key !== key) {
+        o.dataset.key = key;
+        o.innerHTML = '';
+        for (const c of others) o.appendChild(dot(c.color));
+        n.title = others.length ? 'Already known by the ' + others.map((c) => c.name).join(', the ') : '';
+      }
     }
     // links: with something in focus, only its path; otherwise only those into what is known or within reach
     for (const l of links) {
@@ -193,7 +204,8 @@ const TechTree = (() => {
       }
       l.el.setAttribute('class', cls);
     }
-    $('treeSummary').textContent = `${snap.known.length} of ${snap.techCount} known · ${snap.era} age · ${fmt(snap.knowledge)} knowledge gathered`;
+    const many = full.tech.filter((c) => c.alive).length > 1;
+    $('treeSummary').textContent = `${many ? `The ${snap.name}: ` : ''}${snap.known.length} of ${snap.techCount} known · ${snap.era} age · ${fmt(snap.knowledge)} knowledge gathered`;
     for (const b of $('eraTabs').children) {
       const ec = eraCols[+b.dataset.e];
       const k = ec.ids.filter((id) => snap.known.includes(id)).length;
@@ -202,6 +214,44 @@ const TechTree = (() => {
     }
     markTab();
     $('treeNow').disabled = !snap.research;
+    paintClans();
+  }
+
+  // ---------- tribe groups ----------
+  // coloured dot; colours are set through the DOM because the page forbids inline style attributes
+  function dot(color) {
+    const i = document.createElement('i');
+    i.style.background = color;
+    return i;
+  }
+  function paintClans() {
+    const live = full.tech.filter((c) => c.alive).sort((a, b) => b.pop - a.pop);
+    const box = $('clanTabs');
+    box.classList.toggle('hidden', live.length < 2);
+    if (live.length < 2) return;
+    const key = live.map((c) => c.clan).join();
+    if (box.dataset.key !== key) {
+      box.dataset.key = key;
+      box.innerHTML = '<span class="muted">Tribe group</span>';
+      for (const c of live) {
+        const b = document.createElement('button');
+        b.className = 'small clan-tab';
+        b.dataset.c = c.clan;
+        b.innerHTML = `${esc(c.name)} <span class="muted"></span>`;
+        b.prepend(dot(c.color));
+        b.addEventListener('click', () => {
+          viewClan = c.clan;
+          update(full, true);
+        });
+        box.appendChild(b);
+      }
+    }
+    for (const b of box.querySelectorAll('.clan-tab')) {
+      const c = live.find((x) => x.clan === +b.dataset.c);
+      b.classList.toggle('on', c.clan === snap.clan);
+      b.querySelector('span').textContent = String(c.known.length);
+      b.title = `The ${c.name}: ${c.pop} people, ${c.known.length} of ${full.techCount} technologies known${c.research ? `, learning ${c.research.name}` : ''}`;
+    }
   }
 
   const HELP = 'Click a technology to show its whole path: everything it needs, all the way back, and what it leads to. Scroll or drag to move around; in the whole-tree view, click a technology to zoom in on it.';
@@ -350,9 +400,13 @@ const TechTree = (() => {
     else close();
   }
 
-  function update(s) {
-    const changed = !snap || snap.known.length !== s.known.length || (snap.research && snap.research.id) !== (s.research && s.research.id);
-    snap = s;
+  function update(s, force) {
+    full = s;
+    let v = s.tech.find((c) => c.clan === viewClan && c.alive);
+    if (!v) v = s.tech.find((c) => c.clan === s.mainClan) || s.tech[0];
+    const next = { ...s, ...v };
+    const changed = force || !snap || snap.clan !== next.clan || snap.known.length !== next.known.length || (snap.research && snap.research.id) !== (next.research && next.research.id);
+    snap = next;
     if (isOpen() && (changed || s.tick % 4 === 0)) paint();
   }
 

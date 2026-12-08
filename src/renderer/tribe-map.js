@@ -227,7 +227,7 @@ const TribeMap = (() => {
 
   function drawFire(st, s, t, night) {
     const fx = sx(st.x), fy = sy(st.y);
-    if (!snap.hasFire) {
+    if (!st.fire) {
       // no fire yet: a ring of sleeping hollows in the grass
       for (let k = 0; k < 5; k++) {
         const a = (k / 5) * Math.PI * 2 + 0.4;
@@ -266,7 +266,7 @@ const TribeMap = (() => {
     }
     ctx.globalCompositeOperation = 'lighter';
     for (const st of snap.settlements) {
-      if (!st.pop) continue;
+      if (!st.pop || !st.fire) continue;
       const fx = sx(st.x), fy = sy(st.y);
       if (fx < -s * 8 || fy < -s * 8 || fx > W + s * 8 || fy > H + s * 8) continue;
       const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, s * 7);
