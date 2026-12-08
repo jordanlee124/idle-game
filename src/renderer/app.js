@@ -7,26 +7,27 @@ let upgradeKey = '';
 function buildGenerators(snap) {
   const box = $('generators');
   box.innerHTML = '';
-  for (const g of snap.generators) {
+  snap.generators.forEach((g, i) => {
     const row = document.createElement('button');
     row.className = 'gen';
     row.innerHTML = `
       <div class="gen-main">
-        <div class="gen-name"></div>
+        <div class="gen-name"><span class="swatch"></span><span class="gen-label"></span></div>
         <div class="gen-sub"></div>
       </div>
       <div class="gen-owned"></div>
       <div class="gen-cost"></div>`;
+    row.querySelector('.swatch').style.background = FactoryMap.colors[i];
     row.addEventListener('click', () => window.factory.buy(g.id, qty));
     box.appendChild(row);
     rows[g.id] = {
       row,
-      name: row.querySelector('.gen-name'),
+      name: row.querySelector('.gen-label'),
       sub: row.querySelector('.gen-sub'),
       owned: row.querySelector('.gen-owned'),
       cost: row.querySelector('.gen-cost'),
     };
-  }
+  });
 }
 
 function renderGenerators(snap) {
@@ -79,7 +80,7 @@ function renderUpgrades(snap) {
 
 function render(snap) {
   last = snap;
-  Scene.update(snap);
+  FactoryMap.update(snap);
   $('credits').textContent = fmt(snap.credits);
   $('rate').textContent = fmt(snap.rate);
   $('clickValue').textContent = fmt(snap.clickValue);
@@ -110,7 +111,7 @@ $('awayOk').addEventListener('click', () => {
   window.factory.awaySeen();
 });
 
-Scene.init($('scene'));
+FactoryMap.init($('map'), () => window.factory.click());
 window.factory.onState(render);
 window.factory.get().then(({ snap, away }) => {
   render(snap);

@@ -13,44 +13,40 @@
       <div id="credits" class="big">0</div>
       <div class="rate"><span id="rate">0</span> per second</div>
     </div>
-    <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner">Shrink to corner ↘</button>
+    <div class="stats">
+      <div>Total earned <b id="totalEarned">0</b></div>
+      <div>Running for <b id="age">0s</b></div>
+    </div>
+    <div class="head-actions">
+      <button id="clicker" class="clicker" title="Or click the hub in the middle of the factory">⚙ Assemble <small>+<span id="clickValue">1</span></small></button>
+      <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner">Shrink to corner ↘</button>
+    </div>
   </header>
 
-  <div class="scene-wrap"><canvas id="scene"></canvas></div>
-
   <main>
-    <section class="left">
-      <button id="clicker" class="clicker">
-        <span class="gear">⚙</span>
-        <span>Assemble</span>
-        <small>+<span id="clickValue">1</span></small>
-      </button>
-      <div class="stats">
-        <div>Total earned: <b id="totalEarned">0</b></div>
-        <div>Running for: <b id="age">0s</b></div>
-      </div>
-      <button id="reset" class="danger ghost">Wipe save…</button>
-    </section>
+    <div class="map-wrap"><canvas id="map"></canvas></div>
 
-    <section class="mid">
-      <div class="section-head">
-        <h2>Machines</h2>
-        <div class="qty" id="qty">
-          <button data-q="1" class="on">x1</button>
-          <button data-q="10">x10</button>
-          <button data-q="max">Max</button>
+    <aside>
+      <section class="machines">
+        <div class="section-head">
+          <h2>Machines</h2>
+          <div class="qty" id="qty">
+            <button data-q="1" class="on">x1</button>
+            <button data-q="10">x10</button>
+            <button data-q="max">Max</button>
+          </div>
         </div>
-      </div>
-      <div id="generators"></div>
-    </section>
-
-    <section class="right">
-      <div class="section-head">
-        <h2>Upgrades</h2>
-        <button id="buyAll" class="ghost small">Buy all</button>
-      </div>
-      <div id="upgrades"><p class="muted">Buy machines to unlock upgrades.</p></div>
-    </section>
+        <div id="generators"></div>
+      </section>
+      <section class="upgrades">
+        <div class="section-head">
+          <h2>Upgrades</h2>
+          <button id="buyAll" class="ghost small">Buy all</button>
+        </div>
+        <div id="upgrades"><p class="muted">Buy machines to unlock upgrades.</p></div>
+      </section>
+      <button id="reset" class="danger ghost small">Wipe save…</button>
+    </aside>
   </main>
 
   <div id="away" class="modal hidden">
@@ -63,7 +59,7 @@
   </div>
 
   <script src="format.js"></script>
-  <script src="scene.js"></script>
+  <script src="factory-map.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
