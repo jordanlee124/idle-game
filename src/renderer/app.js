@@ -19,6 +19,8 @@ function render(snap) {
   $('year').textContent = snap.year;
   $('clock').textContent = snap.night ? '☾' : '☀';
   $('pop').textContent = snap.pop;
+  for (const b of $('speed').querySelectorAll('button')) b.classList.toggle('on', Number(b.dataset.s) === snap.speed);
+  document.body.classList.toggle('paused', snap.speed === 0);
   $('adults').textContent = snap.adults;
   $('children').textContent = snap.children;
   $('gen').textContent = snap.generation;
@@ -166,6 +168,7 @@ async function load() {
 }
 
 TribeMap.init($('map'), select);
+for (const b of $('speed').querySelectorAll('button')) b.addEventListener('click', () => window.tribe.speed(Number(b.dataset.s)));
 for (const b of $('zoom').querySelectorAll('button')) b.addEventListener('click', () => TribeMap.zoomTo(b.dataset.z));
 TribeMap.onPhase((ph) => {
   for (const b of $('zoom').querySelectorAll('button')) b.classList.toggle('on', b.dataset.z === ph);

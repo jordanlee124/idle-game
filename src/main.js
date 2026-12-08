@@ -82,7 +82,8 @@ function saveGame() {
   }
 }
 
-let settings = { widgetPos: null, widgetAlways: false };
+let settings = { widgetPos: null, widgetAlways: false, speed: 1 };
+const SPEEDS = [0, 1, 2, 5, 10, 20];
 function loadSettings() {
   settings = { ...settings, ...(readJson(settingsPath()) || {}) };
 }
@@ -246,8 +247,20 @@ function createTray() {
 }
 
 // ---------- game loop & IPC ----------
+// Game speed: the simulation runs `speed` ticks for every tick of real time while the app is open.
+// Time missed while the app is closed is always caught up at normal speed.
+let owedTicks = 0;
+let lastReal = Date.now();
 function tick() {
-  if (!catchup) sim.advance(state, Date.now(), 400);
+  const now = Date.now();
+  const real = Math.min(5000, Math.max(0, now - lastReal));
+  lastReal = now;
+  if (catchup) return;
+  owedTicks += (real * settings.speed) / sim.TICK_MS;
+  const n = Math.min(Math.floor(owedTicks), 40 * Math.max(1, settings.speed));
+  owedTicks = Math.min(owedTicks - n, 40);
+  for (let k = 0; k < n; k++) sim.step(state);
+  state.lastUpdate = now;
   const d = sim.takeDirty(state);
   if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);
 }
@@ -255,6 +268,7 @@ function tick() {
 function push() {
   if (catchup) return null;
   const snap = sim.snapshot(state);
+  snap.speed = settings.speed;
   const mainVisible = mainWin && mainWin.isVisible() && !mainWin.isMinimized();
   if (mainVisible) {
     snap.tileChanges = pendingTiles.size ? [...pendingTiles.values()] : null;
@@ -268,7 +282,7 @@ function push() {
 function wireIpc() {
   ipcMain.handle('game:get', () => {
     pendingTiles.clear();
-    return { snap: catchup ? null : sim.snapshot(state), world: sim.worldView(state), away: awaySummary, catchup };
+    return { snap: catchup ? null : { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state), away: awaySummary, catchup };
   });
   ipcMain.on('game:awaySeen', () => {
     awaySummary = null;
@@ -288,6 +302,13 @@ function wireIpc() {
     return p ? sim.personView(state, p) : null;
   });
   ipcMain.on('widget:open', showMain);
+  ipcMain.handle('game:speed', (_e, v) => {
+    if (SPEEDS.includes(v)) {
+      settings.speed = v;
+      saveSettings();
+    }
+    return settings.speed;
+  });
   ipcMain.on('main:minimize', () => mainWin && mainWin.minimize());
   ipcMain.handle('game:reset', async () => {
     const r = await dialog.showMessageBox(mainWin, {
@@ -315,6 +336,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     loadSettings();
+    if (!SPEEDS.includes(settings.speed)) settings.speed = 1;
+    lastReal = Date.now();
     loadGame();
     wireIpc();
     createMainWindow();

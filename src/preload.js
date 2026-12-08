@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('tribe', {
   person: (id) => ipcRenderer.invoke('game:person', id),
   awaySeen: () => ipcRenderer.send('game:awaySeen'),
   reset: () => ipcRenderer.invoke('game:reset'),
+  speed: (v) => ipcRenderer.invoke('game:speed', v),
   openMain: () => ipcRenderer.send('widget:open'),
   minimize: () => ipcRenderer.send('main:minimize'),
 });

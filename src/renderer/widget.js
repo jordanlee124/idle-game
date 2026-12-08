@@ -9,6 +9,7 @@ function render(snap) {
   $('event').textContent = e ? e.text : '';
   $('event').title = e ? e.text : '';
   $('fire').classList.toggle('night', snap.night);
+  $('wspeed').textContent = snap.speed === 0 ? 'paused' : snap.speed > 1 ? `${snap.speed}×` : '';
 }
 
 $('open').addEventListener('click', () => window.tribe.openMain());
