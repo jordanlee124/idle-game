@@ -118,9 +118,11 @@ const TechTree = (() => {
         cost.textContent = `${fmt(snap.research.progress)} / ${fmt(t.cost)} · ${Math.floor(pct * 100)}%`;
         bar.style.width = pct * 100 + '%';
       } else {
-        cost.textContent = st === 'known' ? 'Known' : `${fmt(t.cost)} knowledge`;
-        bar.style.width = '0';
+        const ins = st === 'open' && snap.insight ? snap.insight[t.id] || 0 : 0;
+        cost.textContent = st === 'known' ? 'Known' : ins >= 0.01 ? `${fmt(t.cost)} · ideas ${Math.floor(ins * 100)}%` : `${fmt(t.cost)} knowledge`;
+        bar.style.width = ins * 100 + '%';
       }
+      bar.classList.toggle('ideas', st === 'open');
     }
     for (const p of svg.children) {
       const from = snap.known.includes(p.dataset.from);
@@ -157,15 +159,7 @@ const TechTree = (() => {
   function update(s) {
     const changed = !snap || snap.known.length !== s.known.length || (snap.research && snap.research.id) !== (s.research && s.research.id);
     snap = s;
-    if (isOpen()) {
-      if (changed) paint();
-      else if (s.research && nodes[s.research.id]) {
-        const n = nodes[s.research.id];
-        const pct = Math.min(1, s.research.progress / s.research.cost);
-        n.querySelector('.tn-cost').textContent = `${fmt(s.research.progress)} / ${fmt(s.research.cost)} · ${Math.floor(pct * 100)}%`;
-        n.querySelector('.tn-bar').style.width = pct * 100 + '%';
-      }
-    }
+    if (isOpen() && (changed || s.tick % 4 === 0)) paint();
   }
 
   return { setTree, update, open, close };

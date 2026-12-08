@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', hurt: '🩸', trade: '⇄', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;

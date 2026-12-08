@@ -147,3 +147,12 @@ test('saves from before the tech tree keep what they knew, with prerequisites fi
   assert.ok(!r.techs.tools);
   run(r, 100);
 });
+
+test('everyday work gives people ideas: named insights and progress toward related technologies', () => {
+  const s = S.newTribe(T0, 2);
+  run(s, S.DAY * 60);
+  assert.ok(s.log.some((e) => e.kind === 'idea'), 'someone should have a moment of insight');
+  assert.ok(Object.keys(s.sparked).length >= 2);
+  const snap = S.snapshot(s);
+  for (const v of Object.values(snap.insight)) assert.ok(v >= 0 && v <= 1);
+});

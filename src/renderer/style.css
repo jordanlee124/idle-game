@@ -204,7 +204,7 @@ body.widget {
 .tn-top { display: flex; justify-content: space-between; gap: 4px; }
 .tn-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tn-need { opacity: 0.8; }
-.tn-cost { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tn-cost { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tn-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: var(--faith); }
 .tnode.locked { opacity: 0.45; }
 .tnode.open { background: var(--panel2); }
@@ -219,3 +219,5 @@ body.widget {
 .tree-scroll::-webkit-scrollbar-track { background: var(--bg); }
 .tree-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
 .tree-scroll::-webkit-scrollbar-corner { background: var(--bg); }
+.tn-bar.ideas { background: var(--accent-dim); }
+.k-idea { color: #f3d89a; }
