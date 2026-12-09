@@ -305,3 +305,10 @@ body.widget {
 .season-badge.autumn #season { color: #e8a050; }
 .season-badge.spring #season { color: #a8d878; }
 .season-badge.summer #season { color: #f0d060; }
+
+/* ---------- professions ---------- */
+.jobs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); padding: 2px 2px 0; }
+.jobs:empty { display: none; }
+.job { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.job i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.p-job { font-size: 12px; color: var(--accent); }

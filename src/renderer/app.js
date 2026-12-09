@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', season: '❄', weather: '☁', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -17,6 +17,7 @@ function render(snap) {
   TribeMap.update(snap);
   $('day').textContent = snap.day;
   $('year').textContent = snap.year;
+  renderJobs(snap.jobs);
   if (snap.seasonName) {
     const WX = { drought: '☁ Drought', harsh: '❄ Harsh winter', flood: '🌊 Floods' };
     const ICON = { spring: '🌱', summer: '☀', autumn: '🍂', winter: '❄' };
@@ -101,6 +102,28 @@ function render(snap) {
   }
 }
 
+// ---------- professions ----------
+const JOB_COLOR = { Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8' };
+let jobsKey = '';
+function renderJobs(jobs) {
+  if (!jobs) return;
+  const list = Object.entries(jobs).sort((a, b) => b[1] - a[1]);
+  const key = list.map((e) => e.join(':')).join(',');
+  if (key === jobsKey) return;
+  jobsKey = key;
+  const el = $('jobs');
+  el.innerHTML = '';
+  for (const [name, n] of list) {
+    const chip = document.createElement('span');
+    chip.className = 'job';
+    const dot = document.createElement('i');
+    dot.style.background = JOB_COLOR[name] || '#999';
+    chip.appendChild(dot);
+    chip.appendChild(document.createTextNode(`${name} ${n}`));
+    el.appendChild(chip);
+  }
+}
+
 // ---------- person card ----------
 async function refreshPerson() {
   if (selectedId === null) return;
@@ -111,6 +134,7 @@ async function refreshPerson() {
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
+  $('pJob').textContent = p.skill ? `${p.job} · ${p.skill}` : p.job;
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
   $('pHealth').classList.toggle('low', p.health < 40);

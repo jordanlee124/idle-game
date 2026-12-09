@@ -335,6 +335,8 @@ const TribeMap = (() => {
   }
 
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
+  // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
+  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
 
   function nearWater(x, y) {
@@ -351,7 +353,7 @@ const TribeMap = (() => {
   }
 
   function drawPerson(pr, x, y, s, t) {
-    const [id, , , sex, age, carry, task, asleep, name, boat] = pr;
+    const [id, , , sex, age, carry, task, asleep, name, boat, job] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
     const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
@@ -393,7 +395,7 @@ const TribeMap = (() => {
       ctx.beginPath(); ctx.moveTo(sx(x) + r * 0.5, sy(y)); ctx.lineTo(ox - r * 1.4, oy); ctx.stroke();
     }
     const skin = SKIN[Math.floor(h(id, 11) * SKIN.length)];
-    const cloth = CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const cloth = job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
     if (asleep) {
       ctx.fillStyle = cloth;
@@ -988,6 +990,34 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // flocks grazing on each settlement's pasture, drifting slowly
+  function drawFlocks(s, t, far) {
+    if (far >= 1) return;
+    for (const st of snap.settlements) {
+      if (!st.herd || !st.pasture || !st.pop) continue;
+      const px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
+      if (sx(px) < -s * 6 || sy(py) < -s * 6 || sx(px) > W + s * 6 || sy(py) > H + s * 6) continue;
+      for (let k = 0; k < st.herd; k++) {
+        const ang = h(st.id * 97 + k, 81) * Math.PI * 2 + t * 0.03 * (h(k, 82) - 0.5);
+        const rad = 0.6 + h(st.id * 97 + k, 83) * 2.6;
+        const x = sx(px + Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15), y = sy(py + Math.sin(ang) * rad * 0.8);
+        const cow = st.id % 3 === 0 && k % 3 === 0;
+        if (s < CLOSE * 0.6) {
+          ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
+          ctx.fillRect(x - 1, y - 1, 2, 2);
+          continue;
+        }
+        const r = s * (cow ? 0.3 : 0.22), dir = Math.cos(ang + 1) > 0 ? 1 : -1;
+        circle(x + r * 0.3, y + r * 0.4, r * 1.1, 'rgba(0,0,0,0.22)');
+        ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
+        ctx.beginPath();
+        ctx.ellipse(x, y, r * 1.3, r, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + dir * r * 1.2, y - r * 0.2, r * 0.45, cow ? '#5a3e28' : '#3a3430');
+      }
+    }
+  }
+
   // the wandering band's past camps, joined by a faint dotted trail
   function drawTrails(s) {
     for (const st of snap.settlements) {
@@ -1222,6 +1252,7 @@ const TribeMap = (() => {
       drawRoads(s, mid);
     }
     drawTrails(s);
+    drawFlocks(s, t, far);
     if (s >= CLOSE * 0.6) drawGround(s);
     if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
