@@ -1132,7 +1132,7 @@ function planHut(s, st) {
     return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
   };
   if (kx.techs.shelter && st.homeless) {
-    const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, free(3, 99), 25);
+    const spot = homeSite(s, st, free);
     if (!spot) return;
     s.buildings.push({ id: s.nextId++, type: 'hut', style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null });
     return;
@@ -1147,6 +1147,76 @@ function planHut(s, st) {
     : nearestTile(s, st.x + (rnd(s) - 0.5) * 3, st.y + (rnd(s) - 0.5) * 3, free(2.5, 9), 10);
   if (!spot) return;
   s.buildings.push({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null });
+}
+
+// Where the next home goes. A town lines its streets, packed close and filling from the centre out;
+// a village grows in loose clusters next to existing homes.
+function homeSite(s, st, free) {
+  const pl = planOf(s, st);
+  if (pl) {
+    const ok = (i, x, y) => {
+      if (s.tiles[i] !== T.GRASS || onStreet(st, pl, x, y)) return false;
+      const d = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
+      if (d > pl.R + 1 || d < 2.5) return false;
+      let near = false;
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (onStreet(st, pl, x + a, y + b)) near = true;
+      return near && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2);
+    };
+    const spot = nearestTile(s, st.x, st.y, ok, Math.ceil(pl.R + 2));
+    if (spot) return spot;
+  }
+  const mine = s.buildings.filter((b) => b.settle === st.id && b.built);
+  if (mine.length) {
+    for (let k = 0; k < 4; k++) {
+      const b = pick(s, mine);
+      const spot = nearestTile(s, b.x + (rnd(s) - 0.5) * 4, b.y + (rnd(s) - 0.5) * 4, (i, x, y) => {
+        if (s.tiles[i] !== T.GRASS) return false;
+        const d = Math.hypot(x - st.x, y - st.y);
+        return d > 2.5 && d < 30 && !s.buildings.some((o) => Math.abs(o.x - x) < 2 && Math.abs(o.y - y) < 2);
+      }, 4);
+      if (spot) return spot;
+    }
+  }
+  return nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, free(3, 99), 25);
+}
+
+// Towns slowly rebuild homes that stand off their street plan, one a day.
+function replanTowns(s) {
+  for (const st of s.settlements) {
+    if (!st.pop || st.wood < 6) continue;
+    const pl = planOf(s, st);
+    if (!pl) continue;
+    const offPlan = s.buildings.filter((b) => {
+      if (b.settle !== st.id || !b.built || (b.type && b.type !== 'hut')) return false;
+      if (onStreet(st, pl, b.x, b.y)) return true;
+      const d = Math.hypot(b.x + 0.5 - st.x, b.y + 0.5 - st.y);
+      if (d > pl.R + 1) return false; // outskirts stay as they are
+      return ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, c]) => onStreet(st, pl, b.x + a, b.y + c));
+    });
+    // inner homes first; two rebuilt a day while there is space on the streets
+    offPlan.sort((p, q) => Math.hypot(p.x - st.x, p.y - st.y) - Math.hypot(q.x - st.x, q.y - st.y));
+    let moved = 0;
+    for (const off of offPlan.slice(0, 2)) {
+      if (st.wood < 6) break;
+      const saved = { x: off.x, y: off.y };
+      off.x = -99; // not in the way of its own new site
+      const spot = homeSite(s, st, () => () => false);
+      if (!spot || Math.hypot(spot.x + 0.5 - st.x, spot.y + 0.5 - st.y) > pl.R + 1) {
+        off.x = saved.x;
+        off.y = saved.y;
+        break; // the streets are full
+      }
+      off.x = spot.x;
+      off.y = spot.y;
+      st.wood -= 6;
+      moved++;
+    }
+    if (!moved) continue;
+    if (!st.replanned) {
+      st.replanned = true;
+      log(s, `${st.name} is rebuilding along its new streets.`, 'build');
+    }
+  }
 }
 
 // Once a day, a settlement whose people have learned to build better rebuilds one old home.
@@ -1339,6 +1409,7 @@ function dailyEvents(s) {
   spreadKnowledge(s);
   watchFish(s);
   rebuildHomes(s);
+  replanTowns(s);
   // wildlife and plants
   if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
   seasonWeather(s);
@@ -1354,13 +1425,43 @@ function dailyEvents(s) {
   }
 }
 
-const TIERS = [
-  { min: 0, name: 'camp' },
-  { min: 6, name: 'village' },
-  { min: 20, name: 'town' },
-  { min: 45, name: 'city' },
-];
-const tierOf = (pop) => [...TIERS].reverse().find((t) => pop >= t.min).name;
+// Before the Bronze age people live in camps and villages. From Bronze on, big villages become
+// planned towns and then cities.
+const clanEra = (c) => Object.keys(c.techs).reduce((n, id) => Math.max(n, BY_ID[id] ? BY_ID[id].era : 0), 0);
+const urban = (c) => clanEra(c) >= 3;
+function tierOf(s, st) {
+  const pop = st.pop;
+  if (pop < 6) return 'camp';
+  if (!urban(clanOfSt(s, st)) || pop < 22) return 'village';
+  return pop >= (clanEra(clanOfSt(s, st)) >= 4 ? 50 : 60) ? 'city' : 'town';
+}
+// A town's street plan: a plaza, spokes out from it, and rings, all growing with the population.
+function planOf(s, st) {
+  const tier = tierOf(s, st);
+  if (tier !== 'town' && tier !== 'city') return null;
+  const c = clanOfSt(s, st);
+  return {
+    a0: hash(st.id, 7, s.seed) * Math.PI * 2,
+    spokes: tier === 'city' ? 6 : 4,
+    R: 5 + Math.sqrt(Math.max(st.pop, 1)) * 1.5,
+    ring: 5,
+    paved: !!(c.techs.roads || c.techs.masonry),
+    walls: tier === 'city' && !!c.techs.masonry,
+  };
+}
+function onStreet(st, pl, x, y) {
+  const dx = x + 0.5 - st.x, dy = y + 0.5 - st.y, d = Math.hypot(dx, dy);
+  if (d < 2.2) return true; // the plaza
+  if (d > pl.R + 0.5) return false;
+  for (let k = 1; k * pl.ring <= pl.R; k++) if (Math.abs(d - k * pl.ring) < 0.6) return true;
+  const a = Math.atan2(dy, dx);
+  for (let k = 0; k < pl.spokes; k++) {
+    let da = Math.abs(a - (pl.a0 + (k / pl.spokes) * Math.PI * 2)) % (Math.PI * 2);
+    if (da > Math.PI) da = Math.PI * 2 - da;
+    if (da * d < 0.6) return true;
+  }
+  return false;
+}
 
 function countSettlements(s) {
   for (const st of s.settlements) {
@@ -1372,11 +1473,16 @@ function countSettlements(s) {
     st.pop++;
     if (!p.home && ageYears(s, p) >= 16) st.homeless++;
   }
+  const RANK = { camp: 0, village: 1, town: 2, city: 3 };
   for (const st of s.settlements) {
-    const before = tierOf(st.peak);
     st.peak = Math.max(st.peak, st.pop);
-    const after = tierOf(st.peak);
-    if (after !== before) log(s, `${st.name} has grown into a ${after}.`, 'build');
+    if (!st.pop) continue;
+    const after = tierOf(s, st);
+    if (st.tierName && RANK[after] > RANK[st.tierName]) {
+      const how = after === 'town' ? ' Streets are laid out from a central square.' : after === 'city' ? ' Its streets spread wide' : '';
+      log(s, `${st.name} has grown into a ${after}.${how}${after === 'city' ? (clanOfSt(s, st).techs.masonry ? ' and stone walls rise around it.' : '.') : ''}`, 'build');
+    }
+    if (!st.tierName || RANK[after] > RANK[st.tierName]) st.tierName = after;
   }
 }
 
@@ -1386,7 +1492,10 @@ function splitAt(s, st) {
   const base = 14 + fxOf(kx).split;
   // the first settlement, and the founding settlement of each tribe group, hold more people before splitting
   const capital = s.settlements.length < 3 ? 1 : st.id === 1 ? 2.2 : s.settlements.find((o) => o.clan === st.clan) === st ? 1.5 : 1;
-  return Math.round(base * capital);
+  // towns and cities hold far more people before families leave
+  const era = clanEra(kx);
+  const city = era >= 4 ? 4 : era >= 3 ? 2.6 : 1;
+  return Math.round(base * capital * city);
 }
 
 function splitSettlements(s) {
@@ -1838,7 +1947,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,

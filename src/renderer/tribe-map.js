@@ -810,6 +810,93 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // town plans: a square, streets out from it, rings around it, and walls round a city
+  function drawPlans(s, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineCap = 'round';
+    for (const st of snap.settlements) {
+      const pl = st.plan;
+      if (!pl) continue;
+      const x = sx(st.x), y = sy(st.y), R = pl.R * s;
+      if (x < -R * 1.5 || y < -R * 1.5 || x > W + R * 1.5 || y > H + R * 1.5) continue;
+      const edge = pl.paved ? '#6f685c' : 'rgba(110,86,56,0.8)', top = pl.paved ? '#b4ac9a' : 'rgba(168,138,96,0.85)';
+      const street = () => {
+        ctx.beginPath();
+        for (let k = 0; k < pl.spokes; k++) {
+          const a = pl.a0 + (k / pl.spokes) * Math.PI * 2;
+          ctx.moveTo(x + Math.cos(a) * s * 2, y + Math.sin(a) * s * 2);
+          ctx.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R);
+        }
+        for (let r = pl.ring; r <= pl.R; r += pl.ring) {
+          ctx.moveTo(x + r * s, y);
+          ctx.arc(x, y, r * s, 0, Math.PI * 2);
+        }
+      };
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = Math.max(1.5, s * 1.05);
+      street();
+      ctx.stroke();
+      ctx.strokeStyle = top;
+      ctx.lineWidth = Math.max(1, s * 0.8);
+      street();
+      ctx.stroke();
+      // the square
+      circle(x, y, s * 2.4, edge);
+      circle(x, y, s * 2.2, top);
+      if (pl.paved && s > 10) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+        ctx.lineWidth = 1;
+        for (let r = 0.6; r < 2.2; r += 0.5) {
+          ctx.beginPath();
+          ctx.arc(x, y, r * s, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      if (pl.walls) {
+        // a stone wall with gates where the streets leave, and towers beside each gate
+        const wr = (pl.R + 1.6) * s, gap = Math.min(0.5, 1.4 / (pl.R + 1.6));
+        ctx.strokeStyle = '#5e5a52';
+        ctx.lineWidth = Math.max(2, s * 0.7);
+        ctx.lineCap = 'butt';
+        // the wall stops at the water's edge
+        const dryArc = (a, b) => {
+          const n = Math.max(4, Math.ceil((b - a) * (pl.R + 1.6) * 1.5));
+          let open = false;
+          ctx.beginPath();
+          for (let k = 0; k <= n; k++) {
+            const t = a + ((b - a) * k) / n, wx = st.x + Math.cos(t) * (pl.R + 1.6), wy = st.y + Math.sin(t) * (pl.R + 1.6);
+            const wet = !world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER;
+            const px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
+            if (wet) open = false;
+            else if (!open) {
+              ctx.moveTo(px, py);
+              open = true;
+            } else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        };
+        for (let k = 0; k < pl.spokes; k++) dryArc(pl.a0 + (k / pl.spokes) * Math.PI * 2 + gap, pl.a0 + ((k + 1) / pl.spokes) * Math.PI * 2 - gap);
+        ctx.strokeStyle = '#8e897e';
+        ctx.lineWidth = Math.max(1, s * 0.35);
+        for (let k = 0; k < pl.spokes; k++) {
+          const a = pl.a0 + (k / pl.spokes) * Math.PI * 2, b = pl.a0 + ((k + 1) / pl.spokes) * Math.PI * 2;
+          dryArc(a + gap, b - gap);
+          for (const t of [a + gap, a - gap]) {
+            const gx = Math.floor(st.x + Math.cos(t) * (pl.R + 1.6)), gy = Math.floor(st.y + Math.sin(t) * (pl.R + 1.6));
+            if (!world || gx < 0 || gy < 0 || gx >= world.W || gy >= world.H || world.tiles[gy * world.W + gx] === T.WATER) continue;
+            const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
+            rect(tx - z / 2 + s * 0.15, ty - z / 2 + s * 0.2, z, z, 'rgba(0,0,0,0.3)');
+            rect(tx - z / 2, ty - z / 2, z, z, '#6e6a60');
+            rect(tx - z * 0.3, ty - z * 0.3, z * 0.6, z * 0.6, '#8e897e');
+          }
+        }
+        ctx.lineCap = 'round';
+      }
+    }
+    ctx.restore();
+  }
+
   // bare, trodden earth around each lived-in place, growing with its people
   function drawGround(s) {
     ctx.save();
@@ -1020,6 +1107,7 @@ const TribeMap = (() => {
     }
     drawTrails(s);
     if (s >= CLOSE * 0.6) drawGround(s);
+    if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
       for (const b of snap.buildings) drawHut(b, s, t);
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);

@@ -116,8 +116,8 @@ section { min-height: 0; display: flex; flex-direction: column; }
 
 .log-panel { flex: 1; }
 #log { overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 4px; font-size: 12px; user-select: text; }
-.log-row { display: grid; grid-template-columns: 52px 1fr; gap: 6px; }
-.log-row .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.log-row { display: grid; grid-template-columns: 62px 1fr; gap: 6px; }
+.log-row .when { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .k-death { color: #d9a39a; }
 .k-tech { color: var(--accent); }
 .k-love { color: #e8a6c0; }
