@@ -3,7 +3,7 @@
 // People and deer are interpolated between simulation snapshots so movement looks smooth.
 
 const TribeMap = (() => {
-  const TPX = 8; // terrain texture pixels per tile
+  const TPX = 12; // terrain texture pixels per tile
   // Three zoom phases, by pixels per tile: people (close), settlements (middle), world (far)
   const CLOSE = 13;
   const MID = 4.6;
@@ -34,88 +34,200 @@ const TribeMap = (() => {
   }
 
   // ---------- terrain ----------
-  // richer soil is a deeper green, poor soil yellower and paler
-  function grassColor(i) {
-    const n = h(i, 1);
-    const soil = world.soil ? world.soil[i] / 9 : 0.5;
-    return `hsl(${70 + soil * 32 + n * 10}, ${24 + soil * 16 + n * 6}%, ${27 - soil * 5 + n * 4}%)`;
+  // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
+  // beaches and water blend instead of showing tile edges. Trees, bushes and fields are drawn on top.
+  function lattice(x, y, k) {
+    return h((x & 0xffff) * 65537 + (y & 0xffff), k);
+  }
+  function vnoise(x, y, k) {
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const sx_ = fx * fx * (3 - 2 * fx), sy_ = fy * fy * (3 - 2 * fy);
+    const a = lattice(x0, y0, k), b = lattice(x0 + 1, y0, k), c = lattice(x0, y0 + 1, k), d = lattice(x0 + 1, y0 + 1, k);
+    return a + (b - a) * sx_ + (c - a) * sy_ + (a - b - c + d) * sx_ * sy_;
+  }
+  const tileAt = (x, y) => world.tiles[Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x))];
+  const resAt = (x, y) => world.res[Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x))];
+  const soilAt = (x, y) => (world.soil ? world.soil[Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x))] / 9 : 0.5);
+  // bilinear sample of a per-tile value at a point in tile units
+  function field(fx, fy, f) {
+    const x = fx - 0.5, y = fy - 0.5, x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0;
+    const a = f(x0, y0), b = f(x0 + 1, y0), c = f(x0, y0 + 1), d = f(x0 + 1, y0 + 1);
+    return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+  }
+  const isWater = (x, y) => (tileAt(x, y) === T.WATER ? 1 : 0);
+  const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
+  const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(10, resAt(x, y)) / 10 : 1);
+  const mix = (a, b, t) => a + (b - a) * t;
+
+  function groundPixel(fx, fy, out, o) {
+    const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
+    const w = field(fx, fy, isWater) + (n2 - 0.5) * 0.22;
+    let r, g, b;
+    if (w > 0.5) {
+      // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
+      const depth = Math.min(1, (w - 0.5) / 0.5);
+      const fish = field(fx, fy, fishAt);
+      r = mix(78, 28, depth);
+      g = mix(150, 74, depth);
+      b = mix(156, 112, depth);
+      const grey = (1 - fish) * 0.45, avg = (r + g + b) / 3;
+      r = mix(r, avg, grey);
+      g = mix(g, avg, grey);
+      b = mix(b, avg + 6, grey);
+      if (w < 0.56) {
+        // a thin line of foam where water meets land
+        const f = 1 - (w - 0.5) / 0.06;
+        r = mix(r, 196, f * 0.5);
+        g = mix(g, 222, f * 0.5);
+        b = mix(b, 218, f * 0.5);
+      }
+      const ripple = Math.sin(fx * 5 + n1 * 9) * Math.sin(fy * 3.3 - n2 * 7);
+      r += ripple * 3;
+      g += ripple * 4;
+      b += ripple * 5;
+    } else {
+      const soil = field(fx, fy, soilAt);
+      // grass: deep green on rich soil, olive on poor, in soft patches
+      const p = (n1 - 0.5) * 0.5 + (n2 - 0.5) * 0.25;
+      r = mix(124, 68, soil) + p * 26;
+      g = mix(130, 112, soil) + p * 30;
+      b = mix(72, 50, soil) + p * 14;
+      // beaches: sand tiles, and a soft rim along every shore
+      const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
+      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (w - 0.34) / 0.16)));
+      if (sand > 0) {
+        r = mix(r, 204, sand);
+        g = mix(g, 186, sand);
+        b = mix(b, 134, sand);
+      }
+    }
+    out[o] = r * (1 + grain);
+    out[o + 1] = g * (1 + grain);
+    out[o + 2] = b * (1 + grain);
+    out[o + 3] = 255;
+  }
+
+  function drawTree(c, x, y, i, r) {
+    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * TPX, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * TPX;
+    const rad = TPX * (0.42 + 0.05 * Math.min(5, r) + h(i, 63) * 0.12);
+    const conifer = h(i, 64) < 0.3;
+    c.fillStyle = 'rgba(10,25,10,0.32)';
+    c.beginPath();
+    c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
+    c.fill();
+    if (conifer) {
+      // a pine seen from above: a dark star of branches
+      c.fillStyle = '#1f4a2c';
+      c.beginPath();
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2, rr = k % 2 ? rad * 0.55 : rad;
+        c.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+      }
+      c.fill();
+      c.fillStyle = '#2d6238';
+      c.beginPath();
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2 + 0.2, rr = k % 2 ? rad * 0.3 : rad * 0.6;
+        c.lineTo(cx - rad * 0.1 + Math.cos(a) * rr, cy - rad * 0.1 + Math.sin(a) * rr);
+      }
+      c.fill();
+      return;
+    }
+    // a broadleaf crown: a few overlapping clumps, lit from the top left
+    const base = h(i, 65) < 0.5 ? ['#2a5a2a', '#3a7434', '#5a9442'] : ['#2f6030', '#447a38', '#6a9c48'];
+    for (let layer = 0; layer < 3; layer++) {
+      c.fillStyle = base[layer];
+      const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + h(i, 66 + k) * 1.2;
+        const d = rad * 0.42 * shrink;
+        c.beginPath();
+        c.arc(cx + off + Math.cos(a) * d, cy + off + Math.sin(a) * d, rad * 0.55 * shrink, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+  }
+  function drawBush(c, x, y, i, r) {
+    const cx = (x + 0.5) * TPX, cy = (y + 0.5) * TPX, rad = TPX * 0.3;
+    c.fillStyle = 'rgba(10,25,10,0.3)';
+    c.beginPath();
+    c.ellipse(cx + 1.5, cy + 2, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
+    c.fill();
+    for (const [dx, dy, col] of [[-0.35, 0.1, '#355f2c'], [0.35, 0.05, '#355f2c'], [0, -0.25, '#3f6d33'], [0, 0.05, '#4a7a3a']]) {
+      c.fillStyle = col;
+      c.beginPath();
+      c.arc(cx + dx * rad, cy + dy * rad, rad * 0.72, 0, Math.PI * 2);
+      c.fill();
+    }
+    for (let k = 0; k < r; k++) {
+      const a = (k / 5) * Math.PI * 2 + h(i, 8) * 6;
+      c.fillStyle = '#d63a48';
+      c.beginPath();
+      c.arc(cx + Math.cos(a) * rad * 0.6, cy + Math.sin(a) * rad * 0.6, TPX * 0.07, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = 'rgba(255,220,220,0.7)';
+      c.fillRect(cx + Math.cos(a) * rad * 0.6 - 0.5, cy + Math.sin(a) * rad * 0.6 - 0.8, 1, 1);
+    }
+  }
+  function drawField(c, x, y, i, r) {
+    const px = x * TPX, py = y * TPX, m = TPX * 0.06;
+    c.fillStyle = '#6e5538';
+    c.fillRect(px + m, py + m, TPX - 2 * m, TPX - 2 * m);
+    c.fillStyle = '#5c4630';
+    const rows = 4;
+    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (TPX - 2 * m)) / rows, TPX - 2 * m, Math.max(1, TPX * 0.07));
+    if (r > 0) {
+      const ripe = r >= 100;
+      c.fillStyle = ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
+      const hgt = Math.max(1, (r / 100) * TPX * 0.22);
+      for (let k = 0; k < rows; k++)
+        for (let j = 0; j < 5; j++) {
+          const sx2 = px + m + (j + 0.5) * ((TPX - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (TPX - 2 * m)) / rows;
+          c.beginPath();
+          c.arc(sx2, sy2, hgt * 0.6 + 0.4, 0, Math.PI * 2);
+          c.fill();
+        }
+    }
+  }
+
+  // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
+  function paintRegion(x0, y0, x1, y1) {
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(world.W - 1, x1);
+    y1 = Math.min(world.H - 1, y1);
+    const wpx = (x1 - x0 + 1) * TPX, hpx = (y1 - y0 + 1) * TPX;
+    const img = tctx.createImageData(wpx, hpx), d = img.data;
+    for (let py = 0; py < hpx; py++)
+      for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / TPX, y0 + (py + 0.5) / TPX, d, (py * wpx + px) * 4);
+    tctx.putImageData(img, x0 * TPX, y0 * TPX);
+    tctx.save();
+    tctx.beginPath();
+    tctx.rect(x0 * TPX, y0 * TPX, wpx, hpx);
+    tctx.clip();
+    // fields, then bushes, then trees (whose crowns spill into neighbouring tiles)
+    for (const kind of [T.FIELD, T.BUSH, T.TREE])
+      for (let y = y0 - 1; y <= y1 + 1; y++)
+        for (let x = x0 - 1; x <= x1 + 1; x++) {
+          if (x < 0 || y < 0 || x >= world.W || y >= world.H) continue;
+          const i = y * world.W + x;
+          if (world.tiles[i] !== kind) continue;
+          if (kind === T.FIELD) drawField(tctx, x, y, i, world.res[i]);
+          else if (kind === T.BUSH) drawBush(tctx, x, y, i, world.res[i]);
+          else drawTree(tctx, x, y, i, world.res[i]);
+        }
+    tctx.restore();
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
-    const px = x * TPX, py = y * TPX;
-    const t = world.tiles[i], r = world.res[i];
-    const c = tctx;
-    if (t === T.WATER) {
-      // fished-out water is greyer; well-stocked water shows fish
-      const f = Math.min(10, r) / 10;
-      c.fillStyle = `hsl(${205 - (1 - f) * 15}, ${30 + f * 22}%, ${30 + (h(i, 2) > 0.5 ? 1 : 0)}%)`;
-      c.fillRect(px, py, TPX, TPX);
-      if (h(i, 3) > 0.85) {
-        c.fillStyle = 'rgba(200,230,255,0.18)';
-        c.fillRect(px + 3, py + 5, 6, 1);
-      }
-      if (f >= 0.6 && h(i, 9) < f - 0.45) {
-        c.fillStyle = 'rgba(190,220,235,0.55)';
-        const fx = px + 2 + h(i, 10) * 5, fy = py + 2 + h(i, 11) * 5;
-        c.fillRect(fx, fy, 3, 1);
-        c.fillRect(fx + 3, fy - 0.5, 1, 2);
-      }
-      return;
-    }
-    if (t === T.SAND) {
-      c.fillStyle = h(i, 2) > 0.5 ? '#b8a67a' : '#bfae80';
-      c.fillRect(px, py, TPX, TPX);
-      return;
-    }
-    c.fillStyle = grassColor(i);
-    c.fillRect(px, py, TPX, TPX);
-    if (h(i, 4) > 0.8) {
-      c.fillStyle = 'rgba(255,255,255,0.05)';
-      c.fillRect(px + h(i, 5) * 9, py + h(i, 6) * 9, 2, 2);
-    }
-    if (t === T.TREE) {
-      const s = 0.3 + 0.07 * r;
-      c.fillStyle = 'rgba(0,0,0,0.25)';
-      c.beginPath();
-      c.arc(px + TPX / 2 + 1.5, py + TPX / 2 + 1.5, TPX * s, 0, Math.PI * 2);
-      c.fill();
-      c.fillStyle = h(i, 7) > 0.5 ? '#2d5a2e' : '#356634';
-      c.beginPath();
-      c.arc(px + TPX / 2, py + TPX / 2, TPX * s, 0, Math.PI * 2);
-      c.fill();
-      c.fillStyle = 'rgba(255,255,255,0.08)';
-      c.beginPath();
-      c.arc(px + TPX / 2 - 2, py + TPX / 2 - 2, TPX * s * 0.45, 0, Math.PI * 2);
-      c.fill();
-    } else if (t === T.BUSH) {
-      c.fillStyle = '#3f6b33';
-      c.beginPath();
-      c.arc(px + TPX / 2, py + TPX / 2, TPX * 0.33, 0, Math.PI * 2);
-      c.fill();
-      c.fillStyle = '#d8434e';
-      for (let k = 0; k < r; k++) {
-        const a = (k / 5) * Math.PI * 2 + h(i, 8) * 6;
-        c.fillRect(px + TPX / 2 + Math.cos(a) * 2.6 - 1, py + TPX / 2 + Math.sin(a) * 2.6 - 1, 2, 2);
-      }
-    } else if (t === T.FIELD) {
-      c.fillStyle = '#6b5236';
-      c.fillRect(px, py, TPX, TPX);
-      c.fillStyle = '#5a4430';
-      for (let k = 1; k < 4; k++) c.fillRect(px, py + k * 3, TPX, 1);
-      if (r > 0) {
-        const ripe = r >= 100;
-        c.fillStyle = ripe ? '#e2c25a' : `hsl(${100 - r * 0.3}, 50%, ${30 + r * 0.15}%)`;
-        const hgt = Math.max(1, Math.round((r / 100) * 3));
-        for (let k = 0; k < 4; k++) for (let j = 0; j < 3; j++) c.fillRect(px + 1 + k * 3, py + 2 + j * 3 - hgt + 1, 1.5, hgt);
-      }
-    }
+    paintRegion(x - 1, y - 1, x + 1, y + 1);
   }
   function buildTerrain() {
     terrain = document.createElement('canvas');
     terrain.width = world.W * TPX;
     terrain.height = world.H * TPX;
     tctx = terrain.getContext('2d');
-    for (let i = 0; i < world.tiles.length; i++) paintTile(i);
+    for (let y = 0; y < world.H; y += 30) paintRegion(0, y, world.W - 1, y + 29);
   }
 
   // ---------- seasons: overlays painted from the tiles, faded in and out ----------
@@ -188,7 +300,7 @@ const TribeMap = (() => {
     }
     const a = seasonAmounts();
     ctx.save();
-    ctx.imageSmoothingEnabled = s < SPX;
+    ctx.imageSmoothingEnabled = true;
     for (const k of ['dry', 'autumn', 'bloom', 'snow']) {
       if (a[k] <= 0.01) continue;
       ctx.globalAlpha = a[k];
@@ -347,8 +459,11 @@ const TribeMap = (() => {
     const r = s * 0.85;
     if (style === 'mud') {
       const w = r * 1.7;
-      rect(cx - w / 2 + s * 0.12, cy - w / 2 + s * 0.15, w, w, 'rgba(0,0,0,0.3)');
+      rect(cx - w / 2 + s * 0.2, cy - w / 2 + s * 0.25, w, w + s * 0.2, 'rgba(0,0,0,0.3)');
       const v = Math.round((h(id, 43) - 0.5) * 24);
+      // the sunlit front wall below the roof edge, with a dark doorway
+      rect(cx - w / 2, cy + w / 2 - s * 0.05, w, s * 0.28, `rgb(${150 + v},${112 + v},${72 + v})`);
+      rect(cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4, cy + w / 2, w * 0.2, s * 0.23, '#3a2818');
       rect(cx - w / 2, cy - w / 2, w, w, `rgb(${196 + v},${154 + v},${102 + v})`);
       rect(cx - w / 2 + w * 0.1, cy - w / 2 + w * 0.1, w * 0.8, w * 0.8, `rgb(${180 + v},${134 + v},${84 + v})`); // flat roof
       ctx.strokeStyle = '#8f6a40';
@@ -359,8 +474,11 @@ const TribeMap = (() => {
     }
     if (style === 'stone') {
       const w = r * 1.8, hh = r * 1.5;
-      rect(cx - w / 2 + s * 0.12, cy - hh / 2 + s * 0.15, w, hh, 'rgba(0,0,0,0.3)');
+      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.25, 'rgba(0,0,0,0.3)');
       rect(cx - w / 2, cy - hh / 2, w, hh, '#8d8a82');
+      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, '#7a776f'); // stone front wall
+      for (let k = 1; k < 4; k++) rect(cx - w / 2, cy + hh / 2 + k * s * 0.08, w, 1, 'rgba(0,0,0,0.15)');
+      rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
       roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a');
       rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
       return;
@@ -575,6 +693,26 @@ const TribeMap = (() => {
   }
   let sparks = [];
 
+  // warm low sun at dawn and dusk, and a soft vignette that frames the map
+  function drawLight(tod) {
+    let warm = 0;
+    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
+    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
+    ctx.save();
+    if (warm > 0.01) {
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.fillStyle = `rgba(255,150,60,${0.45 * warm})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.max(W, H) * 0.75);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(1, 'rgba(0,0,0,0.28)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
   function drawNight(tod, s) {
     // darkness from dusk to dawn, with light around the fire and huts
     let dark = 0;
@@ -672,6 +810,33 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // bare, trodden earth around each lived-in place, growing with its people
+  function drawGround(s) {
+    ctx.save();
+    for (const st of snap.settlements) {
+      if (!st.pop || st.nomad) continue;
+      const r = (3 + Math.sqrt(st.pop) * 1.3) * s, x = sx(st.x), y = sy(st.y);
+      if (x < -r || y < -r || x > W + r || y > H + r) continue;
+      const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
+      g.addColorStop(0, 'rgba(128,104,70,0.42)');
+      g.addColorStop(0.6, 'rgba(128,104,70,0.22)');
+      g.addColorStop(1, 'rgba(128,104,70,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    // a worn yard in front of every finished building
+    ctx.fillStyle = 'rgba(120,98,66,0.28)';
+    for (const b of snap.buildings) {
+      if (!b.built) continue;
+      const x = sx(b.x + 0.5), y = sy(b.y + 0.5);
+      if (x < -s * 3 || y < -s * 3 || x > W + s * 3 || y > H + s * 3) continue;
+      ctx.beginPath();
+      ctx.ellipse(x, y + s * 0.5, s * 1.2, s * 0.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   // the wandering band's past camps, joined by a faint dotted trail
   function drawTrails(s) {
     for (const st of snap.settlements) {
@@ -699,7 +864,7 @@ const TribeMap = (() => {
     for (const st of snap.settlements) {
       if (!st.pop) continue;
       const r = radiusOf(st) * s;
-      ctx.globalAlpha = alpha * 0.22;
+      ctx.globalAlpha = alpha * 0.12;
       circle(sx(st.x), sy(st.y), r, clanColor(st.clan));
       ctx.globalAlpha = alpha * 0.7;
       ctx.strokeStyle = clanColor(st.clan);
@@ -839,7 +1004,7 @@ const TribeMap = (() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#1f4c6b';
     ctx.fillRect(0, 0, W, H);
-    ctx.imageSmoothingEnabled = s < TPX;
+    ctx.imageSmoothingEnabled = true;
     ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
@@ -854,6 +1019,7 @@ const TribeMap = (() => {
       drawRoads(s, mid);
     }
     drawTrails(s);
+    if (s >= CLOSE * 0.6) drawGround(s);
     if (s >= CLOSE * 0.6) {
       for (const b of snap.buildings) drawHut(b, s, t);
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
@@ -919,6 +1085,7 @@ const TribeMap = (() => {
     }
     sparks = sparks.filter((sp) => sp.life < 1);
 
+    drawLight(snap.tod);
     drawNight(snap.tod, s);
     if (land) {
       ctx.save();
