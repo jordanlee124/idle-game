@@ -1443,11 +1443,25 @@ function planOf(s, st) {
   return {
     a0: hash(st.id, 7, s.seed) * Math.PI * 2,
     spokes: tier === 'city' ? 6 : 4,
-    R: 5 + Math.sqrt(Math.max(st.pop, 1)) * 1.5,
+    R: planRadius(s, st),
     ring: 5,
     paved: !!(c.techs.roads || c.techs.masonry),
     walls: tier === 'city' && !!c.techs.masonry,
   };
+}
+// Each settlement's land reaches terrRadius, and where two meet the border falls where both
+// are equally far inside their reach (the map draws the same borders). A town's plan stays inside.
+const terrRadius = (st) => 4 + Math.sqrt(Math.max(st.pop, 1)) * 1.6;
+function planRadius(s, st) {
+  const rA = terrRadius(st);
+  let R = Math.min(5 + Math.sqrt(Math.max(st.pop, 1)) * 1.5, rA - 1);
+  for (const o of s.settlements) {
+    if (o === st || !o.pop) continue;
+    const d = Math.hypot(o.x - st.x, o.y - st.y);
+    if (d > rA + terrRadius(o)) continue;
+    R = Math.min(R, (d + rA - terrRadius(o)) / 2 - 1.8);
+  }
+  return Math.max(3, R);
 }
 function onStreet(st, pl, x, y) {
   const dx = x + 0.5 - st.x, dy = y + 0.5 - st.y, d = Math.hypot(dx, dy);

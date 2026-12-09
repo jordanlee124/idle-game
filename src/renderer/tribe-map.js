@@ -946,20 +946,72 @@ const TribeMap = (() => {
     }
   }
 
-  function drawTerritories(s, alpha) {
-    ctx.save();
-    for (const st of snap.settlements) {
-      if (!st.pop) continue;
-      const r = radiusOf(st) * s;
-      ctx.globalAlpha = alpha * 0.12;
-      circle(sx(st.x), sy(st.y), r, clanColor(st.clan));
-      ctx.globalAlpha = alpha * 0.7;
-      ctx.strokeStyle = clanColor(st.clan);
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(sx(st.x), sy(st.y), r, 0, Math.PI * 2);
-      ctx.stroke();
+  // Territories split the land: a spot belongs to the settlement it lies deepest inside
+  // (reach minus distance), so neighbours share a border instead of overlapping.
+  const TERR_PX = 3;
+  let terr = null, terrKey = '', terrAt = 0;
+  function buildTerritories() {
+    const key = snap.settlements.map((t) => `${t.x},${t.y},${t.pop},${t.clan}`).join(';');
+    if (terr && (key === terrKey || performance.now() - terrAt < 2000)) return;
+    terrKey = key;
+    terrAt = performance.now();
+    const live = snap.settlements.filter((t) => t.pop).map((t) => ({ st: t, r: radiusOf(t), rgb: hexRgb(clanColor(t.clan)) }));
+    const w = world.W * TERR_PX, hh = world.H * TERR_PX;
+    if (!terr) {
+      terr = document.createElement('canvas');
+      terr.width = w;
+      terr.height = hh;
     }
+    const g = terr.getContext('2d');
+    const img = g.createImageData(w, hh), d = img.data;
+    const own = new Int16Array(w * hh).fill(-1);
+    for (let k = 0; k < live.length; k++) {
+      const { st, r } = live[k];
+      const x0 = Math.max(0, Math.floor((st.x - r) * TERR_PX)), x1 = Math.min(w - 1, Math.ceil((st.x + r) * TERR_PX));
+      const y0 = Math.max(0, Math.floor((st.y - r) * TERR_PX)), y1 = Math.min(hh - 1, Math.ceil((st.y + r) * TERR_PX));
+      for (let py = y0; py <= y1; py++)
+        for (let px = x0; px <= x1; px++) {
+          const fx = (px + 0.5) / TERR_PX, fy = (py + 0.5) / TERR_PX;
+          const depth = r - Math.hypot(fx - st.x, fy - st.y);
+          if (depth <= 0) continue;
+          const i = py * w + px, cur = own[i];
+          if (cur >= 0) {
+            const o = live[cur];
+            if (o.r - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
+          }
+          own[i] = k;
+        }
+    }
+    for (let py = 0; py < hh; py++)
+      for (let px = 0; px < w; px++) {
+        const i = py * w + px, k = own[i];
+        if (k < 0) continue;
+        const c = live[k].rgb;
+        let edge = 0;
+        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = px + a, ny = py + b;
+          const n = nx < 0 || ny < 0 || nx >= w || ny >= hh ? -1 : own[ny * w + nx];
+          if (n === k) continue;
+          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.45 : 0.9);
+        }
+        d[i * 4] = c[0];
+        d[i * 4 + 1] = c[1];
+        d[i * 4 + 2] = c[2];
+        const wet = world.tiles[Math.floor(py / TERR_PX) * world.W + Math.floor(px / TERR_PX)] === T.WATER;
+        d[i * 4 + 3] = Math.round(255 * (edge ? edge * (wet ? 0.5 : 1) : wet ? 0.03 : 0.13));
+      }
+    g.putImageData(img, 0, 0);
+  }
+  function hexRgb(hex) {
+    const v = parseInt(hex.slice(1), 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+  function drawTerritories(s, alpha) {
+    buildTerritories();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(terr, sx(0), sy(0), world.W * s, world.H * s);
     ctx.restore();
   }
 
@@ -1328,6 +1380,7 @@ const TribeMap = (() => {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null };
       buildTerrain();
       over = null;
+      terr = null;
       prevPos.clear();
       curPos.clear();
     },
