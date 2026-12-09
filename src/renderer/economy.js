@@ -2,7 +2,7 @@
 // and the tribe group as a whole. Asks the game for fresh numbers every two seconds while open.
 const Economy = (() => {
   const $ = (id) => document.getElementById(id);
-  const GOOD = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore' };
+  const GOOD = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone' };
   const CLASS_COL = { poor: '#7a5a48', modest: '#9a8a68', comfortable: '#c9a640', wealthy: '#f0c860' };
   const MOOD_COL = { miserable: '#c0503e', unhappy: '#d8885a', 'getting by': '#b8a878', content: '#8fc47a', thriving: '#5fc4a0' };
   let tab = 'people', clan = 0, timer = null, openTown = null;

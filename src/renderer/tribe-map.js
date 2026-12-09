@@ -352,7 +352,7 @@ const TribeMap = (() => {
     return best;
   }
 
-  const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72' };
+  const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
   function drawPerson(pr, x, y, s, t) {
     const [id, , , sex, age, carry, task, asleep, name, boat, job] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
@@ -868,6 +868,28 @@ const TribeMap = (() => {
     for (const st of snap.settlements) {
       if (!st.parent) continue;
       const p = snap.settlements[st.parent - 1];
+      if (st.road) {
+        // built from this settlement toward its parent: paved, then dirt, then only a footpath
+        const [done, pv] = st.road;
+        const at = (f) => [sx(st.x + (p.x - st.x) * f), sy(st.y + (p.y - st.y) * f)];
+        const seg = (a, b, w, col, dash) => {
+          if (b <= a) return;
+          ctx.setLineDash(dash || []);
+          ctx.strokeStyle = col;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.moveTo(...at(a));
+          ctx.lineTo(...at(b));
+          ctx.stroke();
+        };
+        seg(done, 1, Math.max(1, s * 0.15), 'rgba(201,160,112,0.55)', [Math.max(2, s * 0.5), Math.max(3, s * 0.7)]);
+        seg(pv, done, Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
+        seg(pv, done, Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
+        seg(0, pv, Math.max(2.4, s * 0.5), '#6a6458');
+        seg(0, pv, Math.max(1.4, s * 0.34), '#bdb6a4');
+        ctx.setLineDash([]);
+        continue;
+      }
       const paved = st.roads && p.roads;
       ctx.beginPath();
       ctx.moveTo(sx(p.x), sy(p.y));
@@ -891,6 +913,44 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // Split a plan's streets into runs by how far each stretch is built (0 surveyed, 1 dirt, 2 paved).
+  const runCache = new Map();
+  function streetRuns(st, pl) {
+    const built = st.built || [];
+    let paved = 0;
+    for (const v of built) if (v % 4 === 2) paved++;
+    const sig = `${pl.key}|${built.length}|${paved}`;
+    const hit = runCache.get(st.id);
+    if (hit && hit.sig === sig) return hit.runs;
+    const lv = new Map();
+    for (const v of built) lv.set(Math.floor(v / 4), v % 4);
+    const level = (x, y) => lv.get(Math.floor(y) * world.W + Math.floor(x)) || 0;
+    const runs = [];
+    pl.lines.forEach((l, k) => {
+      let cur = null;
+      const add = (x, y) => {
+        const L = level(x, y);
+        if (!cur || cur.lv !== L) {
+          const last = cur && cur.pts[cur.pts.length - 1];
+          cur = { lv: L, wide: k < (pl.wide || 0), pts: last ? [last] : [] };
+          runs.push(cur);
+        }
+        cur.pts.push([x, y]);
+      };
+      for (let i = 0; i + 1 < l.length; i++) {
+        const [x1, y1] = l[i], [x2, y2] = l[i + 1];
+        const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 0.5));
+        for (let j = 0; j < n; j++) add(x1 + ((x2 - x1) * j) / n, y1 + ((y2 - y1) * j) / n);
+      }
+      add(...l[l.length - 1]);
+    });
+    runs.square = level(st.x, st.y);
+    const out = runs.filter((r) => r.pts.length >= 2);
+    out.square = runs.square;
+    runCache.set(st.id, { sig, runs: out });
+    return out;
+  }
+
   // town plans: a square, streets out from it, rings around it, and walls round a city
   function drawPlans(s, alpha) {
     ctx.save();
@@ -901,31 +961,54 @@ const TribeMap = (() => {
       if (!pl) continue;
       const x = sx(st.x), y = sy(st.y), R = pl.R * s;
       if (x < -R * 1.5 || y < -R * 1.5 || x > W + R * 1.5 || y > H + R * 1.5) continue;
-      const edge = pl.paved ? '#6f685c' : 'rgba(110,86,56,0.8)', top = pl.paved ? '#b4ac9a' : 'rgba(168,138,96,0.85)';
-      const street = (a, b) => {
+      // streets are laid tile by tile: surveyed (staked out), dirt, then paved
+      const runs = streetRuns(st, pl);
+      const LOOK = { 1: ['rgba(110,86,56,0.8)', 'rgba(168,138,96,0.85)'], 2: ['#6f685c', '#b4ac9a'] };
+      const path = (list) => {
         ctx.beginPath();
-        for (const l of pl.lines.slice(a, b)) {
-          ctx.moveTo(sx(l[0][0]), sy(l[0][1]));
-          for (let i = 1; i < l.length; i++) ctx.lineTo(sx(l[i][0]), sy(l[i][1]));
+        for (const r of list) {
+          ctx.moveTo(sx(r.pts[0][0]), sy(r.pts[0][1]));
+          for (let i = 1; i < r.pts.length; i++) ctx.lineTo(sx(r.pts[i][0]), sy(r.pts[i][1]));
         }
       };
       ctx.lineJoin = 'round';
-      // side streets, then the main streets wider on top
-      const wide = pl.wide || 0;
-      for (const [a, b, k] of [[wide, undefined, 1], [0, wide, 1.45]]) {
-        ctx.strokeStyle = edge;
-        ctx.lineWidth = Math.max(1.5, s * 1.05 * k);
-        street(a, b);
-        ctx.stroke();
-        ctx.strokeStyle = top;
-        ctx.lineWidth = Math.max(1, s * 0.8 * k);
-        street(a, b);
-        ctx.stroke();
+      // the survey: thin pale lines and stakes where streets will go
+      ctx.strokeStyle = 'rgba(96,74,46,0.6)';
+      ctx.lineWidth = Math.max(1, s * 0.1);
+      ctx.setLineDash([Math.max(2, s * 0.35), Math.max(2, s * 0.45)]);
+      path(runs.filter((r) => !r.lv));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const lv of [1, 2]) {
+        for (const wide of [false, true]) {
+          const list = runs.filter((r) => r.lv === lv && r.wide === wide);
+          if (!list.length) continue;
+          const k = wide ? 1.45 : 1;
+          ctx.strokeStyle = LOOK[lv][0];
+          ctx.lineWidth = Math.max(1.5, s * 1.05 * k);
+          path(list);
+          ctx.stroke();
+          ctx.strokeStyle = LOOK[lv][1];
+          ctx.lineWidth = Math.max(1, s * 0.8 * k);
+          path(list);
+          ctx.stroke();
+        }
       }
       // the square
-      circle(x, y, s * (pl.sq + 0.2), edge);
-      circle(x, y, s * pl.sq, top);
-      if (pl.paved && s > 10) {
+      const sqLv = runs.square;
+      if (sqLv) {
+        circle(x, y, s * (pl.sq + 0.2), LOOK[sqLv][0]);
+        circle(x, y, s * pl.sq, LOOK[sqLv][1]);
+      } else {
+        ctx.strokeStyle = 'rgba(96,74,46,0.6)';
+        ctx.lineWidth = Math.max(1, s * 0.1);
+        ctx.setLineDash([Math.max(2, s * 0.35), Math.max(2, s * 0.45)]);
+        ctx.beginPath();
+        ctx.arc(x, y, s * pl.sq, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (sqLv === 2 && s > 10) {
         ctx.strokeStyle = 'rgba(0,0,0,0.12)';
         ctx.lineWidth = 1;
         for (let r = 0.6; r < pl.sq; r += 0.5) {
@@ -945,7 +1028,10 @@ const TribeMap = (() => {
         }
         const gap = Math.min(0.5, 1.2 / WR);
         const n = Math.max(24, Math.ceil(WR * 8));
+        // the wall goes up a stretch at a time
+        const upTo = Math.min(1, (st.wall || 0) / Math.round(Math.PI * 2 * WR)) * Math.PI * 2;
         const open = (t) => {
+          if (((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) > upTo + 1e-6) return false;
           const wx = st.x + Math.cos(t) * WR, wy = st.y + Math.sin(t) * WR;
           if (!world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER) return false;
           return !gates.some((g) => Math.abs(Math.atan2(Math.sin(t - g), Math.cos(t - g))) < gap);
@@ -972,6 +1058,7 @@ const TribeMap = (() => {
         wall();
         for (const g of gates)
           for (const t of [g - gap, g + gap]) {
+            if (((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) > upTo) continue;
             const gx = Math.floor(st.x + Math.cos(t) * WR), gy = Math.floor(st.y + Math.sin(t) * WR);
             if (!world || gx < 0 || gy < 0 || gx >= world.W || gy >= world.H || world.tiles[gy * world.W + gx] === T.WATER) continue;
             const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
@@ -1291,10 +1378,8 @@ const TribeMap = (() => {
     const far = Math.min(1, Math.max(0, (MID * 1.3 - s) / (MID * 0.5))); // 1 when fully in world view
     const mid = 1 - close;
 
-    if (mid > 0) {
-      drawTerritories(s, mid);
-      drawRoads(s, mid);
-    }
+    if (mid > 0) drawTerritories(s, mid);
+    drawRoads(s, 1);
     drawTrails(s);
     drawFlocks(s, t, far);
     if (s >= CLOSE * 0.6) {
