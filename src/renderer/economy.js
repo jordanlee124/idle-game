@@ -1,0 +1,213 @@
+// The economy screen: people (wealth and mood), towns (what each makes, uses and trades),
+// and the tribe group as a whole. Asks the game for fresh numbers every two seconds while open.
+const Economy = (() => {
+  const $ = (id) => document.getElementById(id);
+  const GOOD = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore' };
+  const CLASS_COL = { poor: '#7a5a48', modest: '#9a8a68', comfortable: '#c9a640', wealthy: '#f0c860' };
+  const MOOD_COL = { miserable: '#c0503e', unhappy: '#d8885a', 'getting by': '#b8a878', content: '#8fc47a', thriving: '#5fc4a0' };
+  let tab = 'people', clan = 0, timer = null, openTown = null;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  const n1 = (v) => (v >= 100 ? Math.round(v).toLocaleString() : v >= 10 ? v.toFixed(0) : v.toFixed(1));
+  // a stacked bar of counts with a legend under it
+  function stack(parts, colors) {
+    const wrap = el('div', 'e-stack');
+    const bar = el('div', 'e-bar');
+    const total = Object.values(parts).reduce((a, b) => a + b, 0) || 1;
+    const key = el('div', 'e-key');
+    for (const [k, v] of Object.entries(parts)) {
+      if (v) {
+        const seg = el('i');
+        seg.style.width = (v / total) * 100 + '%';
+        seg.style.background = colors[k];
+        seg.title = `${k}: ${v}`;
+        bar.appendChild(seg);
+      }
+      const item = el('span', '', `${k} ${v}`);
+      const dot = el('b');
+      dot.style.background = colors[k];
+      item.prepend(dot);
+      key.appendChild(item);
+    }
+    wrap.append(bar, key);
+    return wrap;
+  }
+  function meter(v, color) {
+    const m = el('div', 'e-meter');
+    const f = el('i');
+    f.style.width = Math.max(0, Math.min(100, v)) + '%';
+    f.style.background = color;
+    m.appendChild(f);
+    return m;
+  }
+  const moodColor = (v) => (v >= 75 ? MOOD_COL.thriving : v >= 58 ? MOOD_COL.content : v >= 42 ? MOOD_COL['getting by'] : v >= 28 ? MOOD_COL.unhappy : MOOD_COL.miserable);
+  function table(head, rows) {
+    const t = el('table', 'e-table');
+    const tr = el('tr');
+    for (const h of head) tr.appendChild(el('th', '', h));
+    t.appendChild(tr);
+    for (const r of rows) {
+      const row = el('tr');
+      for (const c of r) {
+        const td = el('td');
+        if (c instanceof Node) td.appendChild(c);
+        else td.textContent = c;
+        row.appendChild(td);
+      }
+      t.appendChild(row);
+    }
+    return t;
+  }
+  function section(title, note) {
+    const s = el('div', 'e-sec');
+    const h = el('h3', '', title);
+    if (note) h.appendChild(el('span', 'muted', ' · ' + note));
+    s.appendChild(h);
+    return s;
+  }
+  function priceWord(r) {
+    const w = r >= 1.8 ? 'dear' : r >= 1.2 ? 'pricey' : r <= 0.55 ? 'glut' : r <= 0.85 ? 'cheap' : 'fair';
+    const s = el('span', 'e-price e-' + w, w);
+    s.title = `${Math.round(r * 100)}% of its usual worth`;
+    return s;
+  }
+  // stock, made, used, in, out and price of each good
+  function goodsTable(d, withStock) {
+    const rows = [];
+    for (const g of Object.keys(GOOD)) {
+      const has = (o) => o && o[g];
+      if (!(withStock && withStock.stock[g]) && !has(d.made) && !has(d.use) && !has(d.imp) && !has(d.exp)) continue;
+      const row = [GOOD[g]];
+      if (withStock) row.push(withStock.stock[g].toLocaleString());
+      row.push(d.made && d.made[g] ? '+' + n1(d.made[g]) : '·', d.use && d.use[g] ? '−' + n1(d.use[g]) : '·', d.imp && d.imp[g] ? n1(d.imp[g]) : '·', d.exp && d.exp[g] ? n1(d.exp[g]) : '·');
+      if (withStock) row.push(priceWord(withStock.price[g]));
+      rows.push(row);
+    }
+    const head = ['Good', ...(withStock ? ['In store'] : []), 'Made/day', 'Used/day', 'Brought in', 'Sent out', ...(withStock ? ['Price'] : [])];
+    return table(head, rows);
+  }
+
+  function people(v, box) {
+    const p = v.people;
+    const s1 = section('How people live', `${p.n} adults`);
+    const s1a = el('div', 'e-two');
+    const a = el('div');
+    a.append(el('div', 'e-label', 'Standing (what they have saved)'), stack(p.classes, CLASS_COL));
+    const b = el('div');
+    b.append(el('div', 'e-label', 'Mood'), stack(p.moods, MOOD_COL));
+    s1a.append(a, b);
+    s1.appendChild(s1a);
+    s1.appendChild(el('p', 'muted small-text', `The richest tenth hold ${p.topShare}% of all savings. People earn by what they make, spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
+    box.appendChild(s1);
+    const s2 = section('Trades', 'average savings and mood');
+    s2.appendChild(table(['Trade', 'People', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
+    box.appendChild(s2);
+    const s3 = section('Best-off households');
+    s3.appendChild(table(['Name', 'Trade', 'Lives in', 'Savings', 'Mood'], p.richest.map((r) => [r.name, r.job, r.place, r.wealth, r.mood || '·'])));
+    box.appendChild(s3);
+  }
+
+  function towns(v, box) {
+    const s = section('Places', 'click one for its goods');
+    const list = el('div', 'e-towns');
+    for (const t of v.towns) {
+      const row = el('div', 'e-town' + (openTown === t.id ? ' open' : ''));
+      const top = el('div', 'e-town-top');
+      const name = el('b', '', t.name);
+      top.append(name, el('span', 'muted', `${t.tier} · ${t.pop} people`));
+      const pros = el('div', 'e-cell');
+      pros.append(meter(t.prosperity == null ? 50 : t.prosperity, moodColor(t.prosperity == null ? 50 : t.prosperity)), el('span', 'muted', t.mood || '·'));
+      top.appendChild(pros);
+      top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}`));
+      top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));
+      if (t.short.length) top.appendChild(el('span', 'e-short', 'short of ' + t.short.join(', ')));
+      if (t.left) top.appendChild(el('span', 'e-short', `${t.left} moved away`));
+      row.appendChild(top);
+      if (openTown === t.id) row.appendChild(goodsTable(t, t));
+      row.addEventListener('click', () => {
+        openTown = openTown === t.id ? null : t.id;
+        refresh();
+      });
+      list.appendChild(row);
+    }
+    s.appendChild(list);
+    box.appendChild(s);
+  }
+
+  function country(v, box) {
+    const c = v.country;
+    if (!c) {
+      box.appendChild(el('p', 'muted', 'Numbers come in at the end of the first full day.'));
+      return;
+    }
+    const s = section(`The ${v.name}`, 'the tribe group as a whole, yesterday');
+    const g = el('div', 'e-facts');
+    const fact = (k, val) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', '', val));
+      g.appendChild(d);
+    };
+    fact('Mood', `${c.prosperity}`);
+    fact('Savings', c.wealth.toLocaleString());
+    fact('Trade', c.barter ? (c.coin ? 'coin' : 'barter') : 'not yet (needs Barter)');
+    fact('A trader carries', c.barter ? `${c.cap} baskets' worth` : '·');
+    fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
+    s.appendChild(g);
+    s.appendChild(goodsTable(c));
+    s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Groups that both know Barter and live close enough swap what each has spare for what the other lacks; roads and sails let them reach further.'));
+    box.appendChild(s);
+  }
+
+  async function refresh() {
+    const v = await window.tribe.economy(clan);
+    if (!v) return;
+    clan = v.clan;
+    const tabs = $('econClans');
+    tabs.innerHTML = '';
+    if (v.clans.length > 1) {
+      tabs.appendChild(el('span', 'muted', 'Tribe group'));
+      for (const c of v.clans) {
+        const b = el('button', 'small clan-tab' + (c.id === v.clan ? ' on' : ''), c.name);
+        const d = el('i', 'dot');
+        d.style.background = c.color;
+        b.prepend(d);
+        b.addEventListener('click', () => {
+          clan = c.id;
+          openTown = null;
+          refresh();
+        });
+        tabs.appendChild(b);
+      }
+    }
+    for (const b of document.querySelectorAll('#econTabs button')) b.classList.toggle('on', b.dataset.t === tab);
+    const box = $('econBody');
+    const scroll = box.scrollTop;
+    box.innerHTML = '';
+    ({ people, towns, country })[tab](v, box);
+    box.scrollTop = scroll;
+  }
+  function open() {
+    $('econ').classList.remove('hidden');
+    refresh();
+    clearInterval(timer);
+    timer = setInterval(refresh, 2000);
+  }
+  function close() {
+    $('econ').classList.add('hidden');
+    clearInterval(timer);
+  }
+  for (const b of document.querySelectorAll('#econTabs button'))
+    b.addEventListener('click', () => {
+      tab = b.dataset.t;
+      refresh();
+    });
+  $('econClose').addEventListener('click', close);
+  $('econ').addEventListener('click', (e) => e.target === $('econ') && close());
+  document.addEventListener('keydown', (e) => e.key === 'Escape' && !$('econ').classList.contains('hidden') && close());
+  return { open, close };
+})();

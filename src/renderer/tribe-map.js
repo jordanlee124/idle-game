@@ -336,7 +336,7 @@ const TribeMap = (() => {
 
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
-  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72'];
+  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
 
   function nearWater(x, y) {
@@ -352,6 +352,7 @@ const TribeMap = (() => {
     return best;
   }
 
+  const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72' };
   function drawPerson(pr, x, y, s, t) {
     const [id, , , sex, age, carry, task, asleep, name, boat, job] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
@@ -424,9 +425,17 @@ const TribeMap = (() => {
       ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
     }
     if (carry) {
-      const c = carry === 'wood' ? '#8a5a2b' : '#d8434e';
-      ctx.fillStyle = c;
-      ctx.fillRect(px + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
+      const c = CARRY_COL[carry] || '#d8434e';
+      if (job === 13) {
+        // a trader's pack: a bigger bundle on the back, tied with a strap
+        ctx.fillStyle = '#6a4a2a';
+        ctx.fillRect(px - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
+        ctx.fillStyle = c;
+        ctx.fillRect(px - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
+      } else {
+        ctx.fillStyle = c;
+        ctx.fillRect(px + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
+      }
     }
     if (selected === id) {
       ctx.strokeStyle = '#ffd27a';
@@ -990,6 +999,29 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // footpaths: worn earth from each building's door to the nearest path, street or the fire
+  function drawLanes(s) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    const pass = (col, w) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      for (const st of snap.settlements) {
+        if (!st.lanes || !st.lanes.length) continue;
+        if (sx(st.x) < -s * 40 || sy(st.y) < -s * 40 || sx(st.x) > W + s * 40 || sy(st.y) > H + s * 40) continue;
+        for (const [x1, y1, x2, y2] of st.lanes) {
+          ctx.moveTo(sx(x1), sy(y1));
+          ctx.lineTo(sx(x2), sy(y2));
+        }
+      }
+      ctx.stroke();
+    };
+    pass('rgba(112,88,56,0.45)', Math.max(1.5, s * 0.55));
+    pass('rgba(176,146,100,0.55)', Math.max(1, s * 0.3));
+    ctx.restore();
+  }
+
   // flocks grazing on each settlement's pasture, drifting slowly
   function drawFlocks(s, t, far) {
     if (far >= 1) return;
@@ -1253,7 +1285,10 @@ const TribeMap = (() => {
     }
     drawTrails(s);
     drawFlocks(s, t, far);
-    if (s >= CLOSE * 0.6) drawGround(s);
+    if (s >= CLOSE * 0.6) {
+      drawGround(s);
+      drawLanes(s);
+    }
     if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
       for (const b of snap.buildings) drawHut(b, s, t);

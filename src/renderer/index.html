@@ -47,6 +47,7 @@
         <div id="pJob" class="p-job"></div>
         <div class="bar"><span>Food</span><div><i id="pHunger"></i></div></div>
         <div class="bar"><span>Health</span><div><i id="pHealth"></i></div></div>
+        <div id="pWealth" class="p-job"></div>
         <div id="pFamily" class="p-family"></div>
         <button id="pFollow" class="small">Follow</button>
       </div>
@@ -74,6 +75,7 @@
         </div>
         <div id="stores" class="stores" title="What the largest tribe group has in store, and the change since yesterday"></div>
         <div id="jobs" class="jobs" title="What the largest tribe group's people do for a living"></div>
+        <div class="tech-foot"><span id="econLine" class="muted small-text"></span><button id="openEcon" class="small">Economy ▸</button></div>
       </section>
       <section class="powers-panel">
         <h2>Blessings <span class="muted">· spend faith, they last forever</span></h2>
@@ -154,6 +156,18 @@
     </div>
   </div>
 
+  <div id="econ" class="modal hidden">
+    <div class="econ-card">
+      <div class="tree-head">
+        <h2>Economy</h2>
+        <div id="econTabs" class="era-tabs"><button class="era-tab" data-t="people">People</button><button class="era-tab" data-t="towns">Towns</button><button class="era-tab" data-t="country">Country</button></div>
+        <button id="econClose" class="ghost small" title="Close (Esc)">✕</button>
+      </div>
+      <div id="econClans" class="clan-tabs"></div>
+      <div id="econBody" class="econ-body"></div>
+    </div>
+  </div>
+
   <div id="catchup" class="modal hidden">
     <div class="card">
       <h2>Catching up</h2>
@@ -175,6 +189,7 @@
   <script src="tribe-map.js"></script>
   <script src="tech-tree.js"></script>
   <script src="start.js"></script>
+  <script src="economy.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

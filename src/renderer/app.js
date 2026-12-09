@@ -19,6 +19,7 @@ function render(snap) {
   $('year').textContent = snap.year;
   renderJobs(snap.jobs, snap.jobIO);
   renderStores(snap.stores);
+  renderEconLine(snap);
   if (snap.seasonName) {
     const WX = { drought: '☁ Drought', harsh: '❄ Harsh winter', flood: '🌊 Floods' };
     const ICON = { spring: '🌱', summer: '☀', autumn: '🍂', winter: '❄' };
@@ -104,7 +105,7 @@ function render(snap) {
 }
 
 // ---------- professions ----------
-const JOB_COLOR = { Tailor: '#d88a6a', Weaver: '#d88a6a', Potter: '#a8643a', Miner: '#6a6a72', Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8' };
+const JOB_COLOR = { Tailor: '#d88a6a', Weaver: '#d88a6a', Potter: '#a8643a', Miner: '#6a6a72', Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8', Trader: '#e0c070', Carter: '#e0c070', Merchant: '#e0c070' };
 let jobsKey = '';
 const STORE_NAME = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore' };
 let storesKey = '';
@@ -129,6 +130,14 @@ function renderStores(stores) {
     d.append(name, n, ch);
     el.appendChild(d);
   }
+}
+function renderEconLine(snap) {
+  const mine = snap.settlements.filter((t) => t.clan === snap.mainClan && t.pop && t.prosperity != null);
+  const pop = mine.reduce((n, t) => n + t.pop, 0);
+  if (!pop) return ($('econLine').textContent = '');
+  const m = Math.round(mine.reduce((n, t) => n + t.prosperity * t.pop, 0) / pop);
+  const word = m >= 75 ? 'thriving' : m >= 58 ? 'content' : m >= 42 ? 'getting by' : m >= 28 ? 'unhappy' : 'miserable';
+  $('econLine').textContent = `People are ${word} (${m})`;
 }
 function renderJobs(jobs, io) {
   if (!jobs) return;
@@ -161,6 +170,7 @@ async function refreshPerson() {
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
   $('pJob').textContent = p.skill ? `${p.job} · ${p.skill}` : p.job;
+  $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth})${p.mood ? ' · ' + p.mood : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
   $('pHealth').classList.toggle('low', p.health < 40);
@@ -200,6 +210,8 @@ $('openTree').addEventListener('click', (e) => {
   TechTree.open();
 });
 $('techBox').addEventListener('click', () => TechTree.open());
+$('openEcon').addEventListener('click', () => Economy.open());
+$('stores').addEventListener('click', () => Economy.open());
 $('treeClose').addEventListener('click', () => TechTree.close());
 $('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
 document.addEventListener('keydown', (e) => e.key === 'Escape' && TechTree.escape());
