@@ -35,14 +35,22 @@ test('advance runs ticks from elapsed real time', () => {
   assert.strictEqual(S.advance(s, T0), 0); // clock going backwards is harmless
 });
 
-test('in the first five hours the founders survive, discover fire and shelter, and build a hut', () => {
+test('in the first five hours the founders survive and discover fire and shelter, wandering until the band is big enough', () => {
   const s = S.newTribe(T0, 11);
+  const st = s.settlements[0];
+  const x0 = st.x, y0 = st.y;
+  assert.ok(st.nomad, 'the first pair should start as a wandering band');
   run(s, S.DAY * 150);
   assert.strictEqual(s.people.length >= 2, true, 'founders should survive');
   for (const p of s.people) assert.ok(p.health > 30, `${p.name} health ${p.health}`);
   assert.ok(s.clans[0].techs.fire, 'should discover fire');
   assert.ok(s.clans[0].techs.shelter, 'should discover shelter');
-  assert.ok(s.buildings.some((b) => b.built), 'should build a hut');
+  assert.ok(st.trail.length > 0 || st.x !== x0 || st.y !== y0, 'the band should have moved camp');
+  if (st.nomad) assert.ok(!s.buildings.some((b) => b.settle === st.id), 'a wandering band builds no huts');
+  else {
+    const m = s.log.map((e) => /grown to (\d+)\. They stop wandering/.exec(e.text)).find(Boolean);
+    assert.ok(m && +m[1] >= 12, 'settles only once big enough');
+  }
 });
 
 test('the tribe grows over a simulated work day (8 real hours) across several worlds', () => {
@@ -189,6 +197,7 @@ test('over a long run, several tribe groups form and spread knowledge between th
 
 test('fish are finite: water near a fishing settlement is depleted compared with the wild', () => {
   const s = S.newTribe(T0, 1);
+  s.settlements[0].nomad = false; // a settled camp, so its waters are fished steadily
   run(s, S.DAY * 120); // 4 hours; this world learns fishing early
   assert.ok(s.clans[0].techs.fishing, 'should know fishing');
   const st = s.settlements[0];

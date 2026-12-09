@@ -349,6 +349,9 @@ function newTribe(now = Date.now(), seed) {
   genWorld(s);
   const clan = newClan(s);
   const home = foundSettlement(s, s.start.x, s.start.y, clan.id, null);
+  home.nomad = true; // the first band wanders until it is big enough to settle
+  home.lastMove = 0;
+  home.trail = [];
   home.food = 20;
   home.wood = 4;
   const a = addPerson(s, 'f', -20 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
@@ -358,7 +361,7 @@ function newTribe(now = Date.now(), seed) {
   a.gen = b.gen = 1;
   countSettlements(s);
   for (let i = 0; i < 6; i++) spawnDeer(s);
-  log(s, `${a.name} and ${b.name} arrive in an untouched land with nothing but each other. The nights are cold and dark.`, 'start');
+  log(s, `${a.name} and ${b.name} arrive in an untouched land with nothing but each other. They wander, sleeping where the food is. The nights are cold and dark.`, 'start');
   return s;
 }
 
@@ -667,6 +670,25 @@ function findPath(s, x0, y0, x1, y1, boat) {
 }
 
 function walk(s, p, tx, ty) {
+  // without boats, a spot in the water means the nearest dry ground to it
+  if (inMap(Math.floor(tx), Math.floor(ty)) && s.tiles[idx(Math.floor(tx), Math.floor(ty))] === T.WATER && !canBoat(kp(s, p))) {
+    const r = regions(s), home = regionAt(s, p.x, p.y);
+    let best = null, bd = Infinity;
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dx = -4; dx <= 4; dx++) {
+        const x = Math.floor(tx) + dx, y = Math.floor(ty) + dy;
+        if (!inMap(x, y) || r[idx(x, y)] !== home) continue;
+        const d = dx * dx + dy * dy;
+        if (d < bd) {
+          bd = d;
+          best = { x: x + 0.5, y: y + 0.5 };
+        }
+      }
+    if (best) {
+      tx = best.x;
+      ty = best.y;
+    }
+  }
   // a route is planned only when the straight way crosses water; moving targets replan every 2 tiles
   const key = Math.floor(tx / 2) * 1000 + Math.floor(ty / 2);
   if (p.pathKey !== key || !p.path) {
@@ -705,8 +727,12 @@ function homeSpot(s, p) {
   const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
   if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 0.6, y: h.y + 0.5 + (rnd(s) - 0.5) * 0.6 };
   const st = stOf(s, p);
-  const a = rnd(s) * Math.PI * 2, r = 1.2 + rnd(s) * 1.5;
-  return { x: st.x + Math.cos(a) * r, y: st.y + Math.sin(a) * r };
+  for (let k = 0; k < 8; k++) {
+    const a = rnd(s) * Math.PI * 2, r = 1.2 + rnd(s) * 1.5;
+    const x = st.x + Math.cos(a) * r, y = st.y + Math.sin(a) * r;
+    if (inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER) return { x, y };
+  }
+  return { x: st.x, y: st.y };
 }
 
 function foodTarget(s, p) {
@@ -778,13 +804,13 @@ function decide(s, p) {
   const f = foodTarget(s, p);
   if (f) options.push({ w: foodNeed, task: f });
   // wood
-  const woodNeed = (kx.techs.shelter && st.homeless > 0 ? 1.5 : 0.3) + (st.wood < 5 ? 0.6 : 0) - (st.wood > 40 ? 0.3 : 0);
+  const woodNeed = (kx.techs.shelter && st.homeless > 0 && !st.nomad ? 1.5 : 0.3) + (st.wood < 5 ? 0.6 : 0) - (st.wood > 40 ? 0.3 : 0);
   if (woodNeed > 0) {
     const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE && !claimed.has(i), 35);
     if (tree) options.push({ w: woodNeed, task: { type: 'chop', tx: tree.x + 0.5, ty: tree.y + 0.5, i: tree.i } });
   }
   // fields
-  if (kx.techs.farming) {
+  if (kx.techs.farming && !st.nomad) {
     if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
       const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20);
       if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
@@ -1095,6 +1121,7 @@ const nearWater = (s, x, y, r) => {
 };
 
 function planHut(s, st) {
+  if (st.nomad) return; // a wandering band builds nothing
   const kx = clanOfSt(s, st);
   if (s.buildings.some((b) => !b.built && b.settle === st.id)) return;
   const free = (minD, maxD, extra) => (i, x, y) => {
@@ -1182,6 +1209,54 @@ function seasonWeather(s) {
   }
 }
 
+// ---------- the wandering band ----------
+const SETTLE_POP = 12; // a band this big stops wandering and builds a home
+function wildFood(s, x, y, r) {
+  let n = 0;
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      const tx = Math.floor(x) + dx, ty = Math.floor(y) + dy;
+      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.BUSH) n += s.res[idx(tx, ty)];
+    }
+  return n;
+}
+function moveBands(s) {
+  for (const st of s.settlements) {
+    if (!st.nomad || !st.pop) continue;
+    const kx = clanOfSt(s, st);
+    if (st.pop >= SETTLE_POP) {
+      st.nomad = false;
+      st.founded = s.tick;
+      log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
+      continue;
+    }
+    const days = (s.tick - (st.lastMove || 0)) / DAY;
+    // move on when the berries nearby run low, or after a few days in one place
+    if (days < 2 || (days < 5 && wildFood(s, st.x, st.y, 8) > st.pop * 4)) continue;
+    const here = regionAt(s, st.x, st.y);
+    let best = null;
+    for (let k = 0; k < 40; k++) {
+      const a = rnd(s) * Math.PI * 2, r = 10 + rnd(s) * 18;
+      const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
+      if (!inMap(x, y) || regions(s)[idx(x, y)] !== here) continue;
+      const v = landValue(s, x, y, kx.techs);
+      if (v <= 0) continue;
+      // fresh ground with ripe berries, and not straight back to where they just were
+      const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back;
+      if (!best || sc > best.sc) best = { x, y, sc };
+    }
+    if (!best) continue;
+    st.trail = st.trail || [];
+    st.trail.push({ x: st.x, y: st.y });
+    if (st.trail.length > 40) st.trail.shift();
+    st.x = best.x + 0.5;
+    st.y = best.y + 0.5;
+    st.lastMove = s.tick;
+    if (st.trail.length <= 2 || rnd(s) < 0.3) log(s, `The band moved on to fresh ground${kx.techs.fire ? ' and lit a new fire' : ''}.`, 'info');
+  }
+}
+
 function dailyEvents(s) {
   const pop = s.people.length;
   const fertile = s.fertilityUntil > s.tick ? 3 : 1;
@@ -1205,6 +1280,7 @@ function dailyEvents(s) {
     const lonely = s.people.filter((p) => p.settle === st.id && !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
     let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
+    if (st.nomad) joinChance *= 2.5; // a band on the move meets other wanderers more often
     if (pop >= MAX_POP) joinChance = 0;
     if (rnd(s) >= joinChance) continue;
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
@@ -1238,7 +1314,7 @@ function dailyEvents(s) {
     let chance = 0.055 * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(kx).birth;
     if (foodPer < 3) chance *= 0.25;
     else if (foodPer > 10) chance *= 1.2;
-    if (kx.techs.shelter && !p.home) chance *= 0.4;
+    if (kx.techs.shelter && !p.home && !st.nomad) chance *= 0.4;
     if (p.children >= 5) chance *= 0.35;
     if (pop >= MAX_POP) chance = 0;
     if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.4);
@@ -1266,6 +1342,7 @@ function dailyEvents(s) {
   // wildlife and plants
   if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
   seasonWeather(s);
+  moveBands(s);
   splitSettlements(s);
   for (let k = 0; k < 30; k++) {
     // forests creep back
@@ -1314,6 +1391,7 @@ function splitAt(s, st) {
 
 function splitSettlements(s) {
   for (const st of [...s.settlements]) {
+    if (st.nomad) continue;
     if (st.pop < splitAt(s, st) || s.settlements.length >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
@@ -1619,7 +1697,7 @@ function step(s) {
     // winter nights: a roof and a fire keep the cold out
     if (asleep && winter && kx.techs.fire) {
       const a = ageYears(s, p);
-      p.health -= 0.012 * fxOf(kx).cold * (harsh ? 2.5 : 1) * (p.home ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
+      p.health -= 0.012 * fxOf(kx).cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
       if (p.health <= 0) {
         die(s, p, 'the winter cold');
         continue;
@@ -1760,7 +1838,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)) })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(t.pop) : 'ruins', clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,

@@ -615,7 +615,7 @@ const TribeMap = (() => {
 
   // ---------- fog of war: land within reach of any settlement is known ----------
   function buildFog() {
-    const key = snap.settlements.length + ':' + world.W;
+    const key = snap.settlements.length + ':' + world.W + ':' + snap.settlements.map((t) => `${t.x},${t.y}`).join(';');
     if (key === fogKey) return;
     fogKey = key;
     fog = document.createElement('canvas');
@@ -625,7 +625,12 @@ const TribeMap = (() => {
     f.fillStyle = 'rgba(12,14,20,1)';
     f.fillRect(0, 0, world.W, world.H);
     f.globalCompositeOperation = 'destination-out';
+    const spots = [];
     for (const st of snap.settlements) {
+      spots.push(st);
+      if (st.trail) spots.push(...st.trail); // land a wandering band has passed through stays known
+    }
+    for (const st of spots) {
       const g = f.createRadialGradient(st.x, st.y, 18, st.x, st.y, 34);
       g.addColorStop(0, 'rgba(0,0,0,1)');
       g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -665,6 +670,28 @@ const TribeMap = (() => {
       }
     }
     ctx.restore();
+  }
+
+  // the wandering band's past camps, joined by a faint dotted trail
+  function drawTrails(s) {
+    for (const st of snap.settlements) {
+      if (!st.trail || !st.trail.length) continue;
+      const pts = [...st.trail, { x: st.x, y: st.y }];
+      ctx.save();
+      ctx.strokeStyle = 'rgba(240,220,170,0.6)';
+      ctx.lineWidth = Math.max(1, s * 0.12);
+      ctx.setLineDash([Math.max(2, s * 0.3), Math.max(3, s * 0.5)]);
+      ctx.beginPath();
+      pts.forEach((p, k) => (k ? ctx.lineTo(sx(p.x), sy(p.y)) : ctx.moveTo(sx(p.x), sy(p.y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      st.trail.forEach((p, k) => {
+        // an old camp: a dark ring of cold ashes
+        ctx.globalAlpha = 0.25 + 0.5 * (k / st.trail.length);
+        circle(sx(p.x), sy(p.y), Math.max(1.5, s * 0.35), '#3a3430');
+      });
+      ctx.restore();
+    }
   }
 
   function drawTerritories(s, alpha) {
@@ -729,7 +756,7 @@ const TribeMap = (() => {
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center';
     for (const st of snap.settlements) {
-      if (world && st.tier === 'camp') continue;
+      if (world && st.tier === 'camp' && !st.nomad) continue;
       const x = sx(st.x), y = sy(st.y);
       if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
       const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
@@ -742,7 +769,7 @@ const TribeMap = (() => {
       if (!world) {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText(st.pop ? `${st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
+        ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
       }
     }
     ctx.restore();
@@ -826,6 +853,7 @@ const TribeMap = (() => {
       drawTerritories(s, mid);
       drawRoads(s, mid);
     }
+    drawTrails(s);
     if (s >= CLOSE * 0.6) {
       for (const b of snap.buildings) drawHut(b, s, t);
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
