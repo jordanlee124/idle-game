@@ -483,6 +483,11 @@ function nearestTile(s, x, y, pred, maxR = 40) {
         if (!inMap(tx, ty)) continue;
         const i = idx(tx, ty);
         if (reach !== null && regions(s)[i] !== reach) continue;
+        if (landOf && landOwner(s)[i] !== landOf) continue;
+        if (landClan) {
+          const o = landOwner(s)[i];
+          if (o && s.settlements[o - 1].clan !== landClan) continue;
+        }
         if (!pred(i, tx, ty)) continue;
         const d = dx * dx + dy * dy;
         if (d < bd) {
@@ -750,6 +755,8 @@ function foodTarget(s, p) {
     let best = null;
     for (const d of s.deer) {
       if (d.hunted || (reach !== null && regionAt(s, d.x, d.y) !== reach)) continue;
+      const lo = landOwner(s)[idx(Math.floor(d.x), Math.floor(d.y))];
+      if (lo && s.settlements[lo - 1].clan !== kx.id) continue; // another group's game
       const dd = Math.hypot(d.x - p.x, d.y - p.y);
       if (!best || dd < best.d) best = { deer: d, d: dd };
     }
@@ -1198,11 +1205,13 @@ function replanTowns(s) {
     for (const b of [...blocking.slice(0, 3), ...(st.wood >= 12 ? outskirts.slice(0, 2) : [])]) {
       const saved = { x: b.x, y: b.y };
       b.x = -99; // not in the way of its own new site
+      landOf = st.id;
       const spot = homeSite(s, st, (minD, maxD) => (i, x, y) => {
         if (s.tiles[i] !== T.GRASS || onRoad(s, x, y)) return false;
         const d = Math.hypot(x - st.x, y - st.y);
         return d >= minD && d <= maxD && !s.buildings.some((o) => Math.abs(o.x - x) < 3 && Math.abs(o.y - y) < 3);
       });
+      landOf = 0;
       const inward = !blocking.includes(b) && spot && Math.hypot(spot.x + 0.5 - st.x, spot.y + 0.5 - st.y) > pl.R + 0.5;
       if (!spot || inward) {
         b.x = saved.x;
@@ -1581,7 +1590,8 @@ function splitSettlements(s) {
       const a = rnd(s) * Math.PI * 2, r = 16 + rnd(s) * (32 + fxOf(kx).reach);
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
       if (s.settlements.some((o) => Math.hypot(o.x - x, o.y - y) < 16)) continue;
-      if (!canBoat(kx) && (!inMap(x, y) || regions(s)[idx(x, y)] !== regionAt(s, st.x, st.y))) continue; // no boats: only land they can walk to
+      if (!canBoat(kx) && (!inMap(x, y) || regions(s)[idx(x, y)] !== regionAt(s, st.x, st.y))) continue;
+      if (inMap(x, y) && landOwner(s)[idx(x, y)]) continue; // new places go on unclaimed land // no boats: only land they can walk to
       const v = landValue(s, x, y, kx.techs);
       if (v <= 0) continue;
       // land near other settlements is shared, so worth less
@@ -1790,6 +1800,33 @@ function cancel(p) {
 
 // Which tribe group's land each tile is (nearest living settlement), on a coarse grid, rebuilt as settlements change.
 const ownerCache = new WeakMap();
+// Whose land each tile is: the settlement it lies deepest inside (reach minus distance), the
+// same borders the map draws. 0 is wild land.
+const terrCache = new WeakMap();
+function landOwner(s) {
+  const key = Math.floor(s.tick / 20) + ':' + s.settlements.length;
+  let c = terrCache.get(s);
+  if (c && c.key === key) return c.own;
+  const own = new Int16Array(W * H), depth = new Float32Array(W * H);
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const r = terrRadius(st);
+    for (let y = Math.max(0, Math.floor(st.y - r)); y <= Math.min(H - 1, Math.ceil(st.y + r)); y++)
+      for (let x = Math.max(0, Math.floor(st.x - r)); x <= Math.min(W - 1, Math.ceil(st.x + r)); x++) {
+        const dp = r - Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
+        const i = y * W + x;
+        if (dp > 0 && (!own[i] || dp > depth[i])) {
+          own[i] = st.id;
+          depth[i] = dp;
+        }
+      }
+  }
+  terrCache.set(s, { key, own });
+  return own;
+}
+// what the current search is allowed to use: only one settlement's own land, or anything not held by another group
+let landOf = 0, landClan = 0;
+
 function ownerGrid(s) {
   const key = s.settlements.map((t) => (t.pop ? t.clan : 0)).join() + ':' + Math.floor(s.tick / DAY);
   let o = ownerCache.get(s);
@@ -1824,8 +1861,10 @@ function step(s) {
     countSettlements(s);
     for (const st of s.settlements) if (st.pop) {
       reach = regionAt(s, st.x, st.y);
+      landOf = st.id; // build only inside its own borders
       planHut(s, st);
       reach = null;
+      landOf = 0;
     }
   }
   if (s.tick % 40 === 0) checkTech(s);
@@ -1892,8 +1931,10 @@ function step(s) {
     if (p.task && p.task.type !== 'sleep' && isNight(s) && !p.carry) cancel(p);
     if (!p.task) {
       reach = canBoat(kx) ? null : regionAt(s, p.x, p.y);
+      landClan = kx.id; // never work or gather on another group's land
       p.task = decide(s, p);
       reach = null;
+      landClan = 0;
     }
     if (act(s, p, p.task)) p.task = null;
   }
