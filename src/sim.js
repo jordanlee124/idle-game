@@ -1023,6 +1023,7 @@ function economyDay(s) {
   }
   planTrade(s);
   migrate(s, people);
+  housing(s);
   countryDay(s);
 }
 
@@ -1054,6 +1055,38 @@ function planTrade(s) {
 
 // how much a trader can carry, in baskets' worth
 const tradeCap = (c) => 10 * (c.techs.wheel ? 2 : 1) * (c.techs.roads ? 1.5 : 1) * (c.techs.sailing ? 1.2 : 1);
+
+// Homes: families without one move into an empty home in their own settlement before anyone
+// builds a new one, and a home left empty for eight days falls down, giving the land back.
+function housing(s) {
+  const occupied = new Set();
+  for (const p of s.people) if (p.home) occupied.add(p.home);
+  const day = dayOf(s);
+  const gone = new Set();
+  for (const b of s.buildings) {
+    if (!b.built || (b.type && b.type !== 'hut')) continue;
+    if (occupied.has(b.id)) {
+      delete b.emptySince;
+      continue;
+    }
+    const st = s.settlements[b.settle - 1];
+    const head = st && st.pop && s.people.find((q) => !q.home && q.settle === b.settle && ageYears(s, q) >= 16);
+    if (head) {
+      const kx = clanOfSt(s, st);
+      for (const q of familyOf(s, head).slice(0, fxOf(kx).hutCap)) if (!q.home) q.home = b.id;
+      b.owner = head.id;
+      delete b.emptySince;
+      occupied.add(b.id);
+      continue;
+    }
+    if (b.emptySince === undefined) b.emptySince = day;
+    else if (day - b.emptySince >= 8) gone.add(b.id);
+  }
+  if (gone.size) {
+    for (const b of s.buildings) if (gone.has(b.id)) dropLane(s, b);
+    s.buildings = s.buildings.filter((b) => !gone.has(b.id));
+  }
+}
 
 // Unhappy families move to a better-off place of their own tribe group.
 function migrate(s, people) {
@@ -1790,11 +1823,7 @@ function addLane(s, st, b) {
   for (const ln of st.lanes || []) if (ln.b !== b.id) opts.push(near([ln.x1, ln.y1, ln.x2, ln.y2]));
   for (const r of L.roads) opts.push(near(r));
   const pl = L.plans.find((q) => q.st === st);
-  if (pl) {
-    const ringR = Math.floor(pl.pl.R / pl.pl.ring) * pl.pl.ring;
-    const a = Math.atan2(cy - st.y, cx - st.x);
-    if (ringR > 0) opts.push([st.x + Math.cos(a) * ringR, st.y + Math.sin(a) * ringR]);
-  }
+  if (pl) for (const g of planSegs(pl.pl)) opts.push(near(g));
   opts.sort((p, q) => Math.hypot(p[0] - cx, p[1] - cy) - Math.hypot(q[0] - cx, q[1] - cy));
   const others = s.buildings.filter((o) => o !== b && Math.abs(o.x - b.x) < 32 && Math.abs(o.y - b.y) < 32);
   for (const [tx, ty] of opts.slice(0, 6)) {
@@ -2179,20 +2208,192 @@ function tierOf(s, st) {
   if (!urban(clanOfSt(s, st)) || pop < 22) return 'village';
   return pop >= (clanEra(clanOfSt(s, st)) >= 4 ? 50 : 60) ? 'city' : 'town';
 }
-// A town's street plan: a plaza, spokes out from it, and rings, all growing with the population.
+// A town's street plan. Each town takes its own layout from its site (a high street along the water,
+// a grid on open land, winding lanes toward its neighbours, or rings round an old capital). The streets
+// are drawn out once to full size and revealed as the town grows, so nothing is replanned as it grows.
+const PLAN_GEN_R = 34;
+const planStore = new WeakMap(); // per world: settlement id -> { key, pl }
+function planStyle(s, st) {
+  if (st.planStyle) return st.planStyle;
+  const h = hash(st.id, 211, s.seed);
+  const water = nearWater(s, Math.floor(st.x), Math.floor(st.y), 9);
+  const capital = !st.parent || s.settlements[st.parent - 1].clan !== st.clan;
+  st.planStyle = water && h < 0.6 ? 'linear' : capital && h < 0.5 ? 'rings' : h < 0.4 ? 'grid' : h < 0.78 ? 'organic' : 'rings';
+  return st.planStyle;
+}
 function planOf(s, st) {
   const tier = tierOf(s, st);
   if (tier !== 'town' && tier !== 'city') return null;
   const c = clanOfSt(s, st);
-  return {
-    a0: hash(st.id, 7, s.seed) * Math.PI * 2,
-    spokes: tier === 'city' ? 6 : 4,
-    R: planRadius(s, st),
-    ring: 5,
-    paved: !!(c.techs.roads || c.techs.masonry),
-    walls: tier === 'city' && !!c.techs.masonry,
-  };
+  const style = planStyle(s, st);
+  // the streets reach only as far as the homes need: a town is laid out for the houses it has
+  const homes = st.homes == null ? st.pop / 2.5 : st.homes;
+  const R = Math.round(Math.min(planRadius(s, st), 4 + Math.sqrt(homes + 4) * 1.2) * 2) / 2;
+  const paved = !!(c.techs.roads || c.techs.masonry), walls = tier === 'city' && !!c.techs.masonry;
+  const key = `${style}|${R}|${paved ? 1 : 0}${walls ? 1 : 0}|${st.x},${st.y}`;
+  let store = planStore.get(s);
+  if (!store) planStore.set(s, (store = new Map()));
+  const hit = store.get(st.id);
+  if (hit && hit.key === key) return hit.pl;
+  let gen = hit && hit.gen && hit.gx === st.x && hit.gy === st.y ? hit.gen : null;
+  if (!gen) gen = genStreets(s, st, style);
+  const sq = style === 'linear' ? 1.6 : style === 'grid' ? 1.8 : 2.2;
+  // the main streets come first and are drawn wider
+  const main = clipStreets(s, gen.slice(0, gen.main || 0), st.x, st.y, R, sq), rest = clipStreets(s, gen.slice(gen.main || 0), st.x, st.y, R, sq);
+  const lines = [...main, ...rest].map((l) => l.map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]));
+  const pl = { style, R, sq, lines, wide: main.length, paved, walls, key };
+  store.set(st.id, { key, pl, gen, gx: st.x, gy: st.y });
+  return pl;
 }
+function genStreets(s, st, style) {
+  let k = 0;
+  const r = () => hash(st.id, 300 + k++, s.seed);
+  const cx = st.x, cy = st.y, G = PLAN_GEN_R, lines = [];
+  const a0 = r() * Math.PI * 2;
+  const P = (x, y) => [x, y];
+  const walkLine = (x, y, h, len, wig, pull) => {
+    // a street that wanders a little as it goes, drawn one tile at a time
+    const pts = [P(x, y)];
+    const h0 = h;
+    for (let i = 0; i < len; i++) {
+      h += (r() - 0.5) * wig + (h0 - h) * pull;
+      x += Math.cos(h);
+      y += Math.sin(h);
+      pts.push(P(x, y));
+    }
+    return pts;
+  };
+  if (style === 'rings') {
+    const n = 3 + Math.floor(r() * 4), gap = 5 + Math.floor(r() * 2);
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i / n) * Math.PI * 2 + (r() - 0.5) * 0.5;
+      lines.push([P(cx + Math.cos(a) * 1.5, cy + Math.sin(a) * 1.5), P(cx + Math.cos(a) * G, cy + Math.sin(a) * G)]);
+    }
+    lines.main = n;
+    for (let rr = gap; rr <= G; rr += gap) {
+      const m = Math.max(16, Math.round(rr * 3)), pts = [];
+      for (let i = 0; i <= m; i++) pts.push(P(cx + Math.cos((i / m) * Math.PI * 2) * rr, cy + Math.sin((i / m) * Math.PI * 2) * rr));
+      lines.push(pts);
+    }
+  } else if (style === 'grid') {
+    const bx = 5 + Math.floor(r() * 2), by = 5 + Math.floor(r() * 3);
+    const ux = Math.cos(a0), uy = Math.sin(a0), vx = -uy, vy = ux;
+    lines.push([P(cx - ux * G, cy - uy * G), P(cx + ux * G, cy + uy * G)], [P(cx - vx * G, cy - vy * G), P(cx + vx * G, cy + vy * G)]);
+    lines.main = 2;
+    for (let i = -Math.ceil(G / by); i <= Math.ceil(G / by); i++) {
+      if (!i) continue;
+      const ox = cx + vx * i * by, oy = cy + vy * i * by;
+      lines.push([P(ox - ux * G, oy - uy * G), P(ox + ux * G, oy + uy * G)]);
+    }
+    for (let j = -Math.ceil(G / bx); j <= Math.ceil(G / bx); j++) {
+      if (!j) continue;
+      const ox = cx + ux * j * bx, oy = cy + uy * j * bx;
+      lines.push([P(ox - vx * G, oy - vy * G), P(ox + vx * G, oy + vy * G)]);
+    }
+  } else if (style === 'linear') {
+    // along the shore if there is water close by, else toward the place it came from
+    let dir = a0;
+    const w = nearestTile(s, cx, cy, (i) => s.tiles[i] === T.WATER, 14);
+    if (w) dir = Math.atan2(w.y + 0.5 - cy, w.x + 0.5 - cx) + Math.PI / 2;
+    else if (st.parent) {
+      const p = s.settlements[st.parent - 1];
+      dir = Math.atan2(p.y - cy, p.x - cx);
+    }
+    const ux = Math.cos(dir), uy = Math.sin(dir), vx = -uy, vy = ux, ph = r() * 6, bend = 1 + r() * 1.5;
+    const at = (t, off) => P(cx + ux * t + vx * (Math.sin(t * 0.1 + ph) * bend - Math.sin(ph) * bend + off), cy + uy * t + vy * (Math.sin(t * 0.1 + ph) * bend - Math.sin(ph) * bend + off));
+    const main = [];
+    for (let t = -G; t <= G; t++) main.push(at(t, 0));
+    lines.push(main);
+    lines.main = 1;
+    // lanes off the high street, and a back street on each side here and there
+    for (let t = -G + 2; t < G; t += 4 + Math.floor(r() * 3)) {
+      for (const side of [-1, 1]) {
+        if (r() < 0.25) continue;
+        const [x, y] = at(t, 0);
+        lines.push(walkLine(x, y, Math.atan2(vy * side, vx * side), 3 + Math.floor(r() * 9), 0.25, 0.3));
+      }
+    }
+    for (const side of [-1, 1]) {
+      if (r() < 0.4) continue;
+      const off = side * (5 + Math.floor(r() * 2)), back = [];
+      for (let t = -G * 0.7; t <= G * 0.7; t++) back.push(at(t, off));
+      lines.push(back);
+    }
+  } else {
+    // organic: main streets head for the neighbours and wander, lanes branch off them
+    const heads = [];
+    for (const o of s.settlements) {
+      if (o === st || !o.pop || !(o.id === st.parent || o.parent === st.id || Math.hypot(o.x - cx, o.y - cy) < 50)) continue;
+      heads.push(Math.atan2(o.y - cy, o.x - cx));
+    }
+    for (let i = heads.length; i < 3 + Math.floor(r() * 2); i++) heads.push(a0 + i * 2.1 + r());
+    const uniq = [];
+    for (const h of heads) if (!uniq.some((u) => Math.abs(Math.atan2(Math.sin(u - h), Math.cos(u - h))) < 0.7)) uniq.push(h);
+    const mains = uniq.slice(0, 6).map((h) => walkLine(cx + Math.cos(h) * 1.5, cy + Math.sin(h) * 1.5, h, G, 0.5, 0.12));
+    lines.push(...mains);
+    lines.main = mains.length;
+    for (const main of mains) {
+      for (let i = 3; i < main.length - 2; i += 3 + Math.floor(r() * 4)) {
+        if (r() < 0.35) continue;
+        const [x, y] = main[i], [x2, y2] = main[i + 1], mh = Math.atan2(y2 - y, x2 - x);
+        const side = r() < 0.5 ? -1 : 1;
+        lines.push(walkLine(x, y, mh + side * (Math.PI / 2 + (r() - 0.5) * 0.8), 3 + Math.floor(r() * 7), 0.6, 0.05));
+      }
+    }
+    if (uniq.length >= 2 && r() < 0.6) {
+      // a curving lane joining two of the main streets
+      const rr = 6 + r() * 3, a = uniq[0], b = uniq[1];
+      let d = Math.atan2(Math.sin(b - a), Math.cos(b - a));
+      const pts = [];
+      for (let i = 0; i <= 16; i++) pts.push(P(cx + Math.cos(a + (d * i) / 16) * rr, cy + Math.sin(a + (d * i) / 16) * rr));
+      lines.push(pts);
+    }
+  }
+  return lines;
+}
+// Keep the parts of each street that lie within R of the centre, outside the square and on dry land.
+function clipStreets(s, lines, cx, cy, R, sq) {
+  const ok = (x, y) => {
+    const d = Math.hypot(x - cx, y - cy);
+    return d <= R && d >= sq - 0.6 && inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER;
+  };
+  const out = [];
+  for (const l of lines) {
+    let cur = null;
+    const take = (x, y) => {
+      if (ok(x, y)) {
+        if (!cur) out.push((cur = []));
+        cur.push([x, y]);
+      } else cur = null;
+    };
+    for (let i = 0; i + 1 < l.length; i++) {
+      const [x1, y1] = l[i], [x2, y2] = l[i + 1];
+      const n = Math.max(1, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 0.5));
+      for (let j = 0; j < n; j++) take(x1 + ((x2 - x1) * j) / n, y1 + ((y2 - y1) * j) / n);
+    }
+    take(...l[l.length - 1]);
+  }
+  // drop the in-between points of straight runs
+  return out
+    .filter((p) => p.length >= 4) // at least a tile and a half long
+    .map((p) => simplify(p, 0.1));
+}
+// Douglas-Peucker: keep only the points needed to stay within tol of the original line
+function simplify(p, tol) {
+  if (p.length <= 2) return p;
+  const [ax, ay] = p[0], [bx, by] = p[p.length - 1];
+  let worst = 0, at = 0;
+  for (let i = 1; i < p.length - 1; i++) {
+    const d = segDist(p[i][0], p[i][1], [ax, ay, bx, by]);
+    if (d > worst) {
+      worst = d;
+      at = i;
+    }
+  }
+  if (worst <= tol) return [p[0], p[p.length - 1]];
+  return [...simplify(p.slice(0, at + 1), tol).slice(0, -1), ...simplify(p.slice(at), tol)];
+}
+
 // Each settlement's land reaches terrRadius, and where two meet the border falls where both
 // are equally far inside their reach (the map draws the same borders). A town's plan stays inside.
 const terrRadius = (st) => 4 + Math.sqrt(Math.max(st.pop, 1)) * 1.6;
@@ -2207,25 +2408,38 @@ function planRadius(s, st) {
   }
   return Math.max(3, R);
 }
-// How far a tile's centre is from the nearest street of a town plan (negative inside the square).
-function streetDist(st, pl, x, y) {
-  const dx = x + 0.5 - st.x, dy = y + 0.5 - st.y, d = Math.hypot(dx, dy);
-  let best = d - 2.2;
-  if (d > pl.R + 2) return best;
-  for (let k = 1; k * pl.ring <= pl.R; k++) best = Math.min(best, Math.abs(d - k * pl.ring));
-  if (d >= 1.5 && d <= pl.R + 0.5) {
-    const a = Math.atan2(dy, dx);
-    for (let k = 0; k < pl.spokes; k++) {
-      let da = Math.abs(a - (pl.a0 + (k / pl.spokes) * Math.PI * 2)) % (Math.PI * 2);
-      if (da > Math.PI) da = Math.PI * 2 - da;
-      if (da < Math.PI / 2) best = Math.min(best, d * Math.sin(da));
-    }
-  }
-  return best;
+// The tiles a town plan's streets and square cover, worked out once per plan.
+const STREET_CLEAR = 0.95; // a street is about one tile wide; a home needs its whole tile clear of it
+const streetTiles = new WeakMap();
+function planSegs(pl) {
+  const out = [];
+  pl.lines.forEach((l, k) => {
+    for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.25 : STREET_CLEAR]);
+  });
+  return out;
 }
-// a street is about one tile wide; a home needs its whole tile clear of it
-const STREET_CLEAR = 0.95;
-const onStreet = (st, pl, x, y) => streetDist(st, pl, x, y) < STREET_CLEAR;
+function streetSet(st, pl) {
+  let t = streetTiles.get(pl);
+  if (t) return t;
+  t = new Set();
+  const R = pl.R + 2;
+  const segs = planSegs(pl);
+  for (let y = Math.floor(st.y - R); y <= st.y + R; y++)
+    for (let x = Math.floor(st.x - R); x <= st.x + R; x++) {
+      if (!inMap(x, y)) continue;
+      const cx = x + 0.5, cy = y + 0.5;
+      let hit = Math.hypot(cx - st.x, cy - st.y) < pl.sq + STREET_CLEAR;
+      for (let i = 0; !hit && i < segs.length; i++) {
+        const g = segs[i];
+        if (Math.min(g[0], g[2]) - 1 > cx || Math.max(g[0], g[2]) + 1 < cx || Math.min(g[1], g[3]) - 1 > cy || Math.max(g[1], g[3]) + 1 < cy) continue;
+        if (segDist(cx, cy, g) < g[4]) hit = true; // main streets are wider
+      }
+      if (hit) t.add(idx(x, y));
+    }
+  streetTiles.set(pl, t);
+  return t;
+}
+const onStreet = (st, pl, x, y) => inMap(x, y) && streetSet(st, pl).has(idx(x, y));
 
 // the plans of every town, and the roads between settlements, worked out once per tick
 const planCache = new WeakMap();
@@ -2287,7 +2501,9 @@ function countSettlements(s) {
   for (const st of s.settlements) {
     st.pop = 0;
     st.homeless = 0;
+    st.homes = 0;
   }
+  for (const b of s.buildings) if (b.built && (!b.type || b.type === 'hut') && s.settlements[b.settle - 1]) s.settlements[b.settle - 1].homes++;
   for (const p of s.people) {
     const st = stOf(s, p);
     st.pop++;
@@ -2760,6 +2976,8 @@ const TASK_LABEL = {
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   trade: 'Carrying goods to trade',
 };
+// a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
+const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
 const moodOf = (v) => (v == null ? null : v >= 75 ? 'thriving' : v >= 58 ? 'content' : v >= 42 ? 'getting by' : v >= 28 ? 'unhappy' : 'miserable');
 const classOf = (w) => (w >= 60 ? 'wealthy' : w >= 20 ? 'comfortable' : w >= 5 ? 'modest' : 'poor');
 
@@ -2864,6 +3082,9 @@ function snapshot(s) {
   if (main.techs.knapping && g.tools < cp * 0.15) shortSet.add('tools');
   const known = { food: true, wood: true, tools: !!main.techs.knapping, hides: !!main.techs.hides || g.hides > 0, clothes: !!main.techs.hides, pots: !!main.techs.pottery, ore: !!main.techs.mining };
   const stores = GOODS.filter((k) => known[k]).map((k) => ({ k, n: Math.floor(g[k]), d: Math.round(delta[k] || 0), short: shortSet.has(k === 'wood' ? 'firewood' : k) }));
+  // what each household has saved, for sizing homes on the map
+  const homeWealth = new Map();
+  for (const p of s.people) if (p.home) homeWealth.set(p.home, (homeWealth.get(p.home) || 0) + (p.wealth || 0));
   return {
     seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
@@ -2895,7 +3116,7 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
-    buildings: s.buildings.map((b) => ({ id: b.id, settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),
+    buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,
@@ -2969,4 +3190,5 @@ module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
+  _onRoad: (s, x, y) => onRoad(s, x, y),
 };

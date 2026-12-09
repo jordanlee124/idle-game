@@ -630,44 +630,49 @@ const TribeMap = (() => {
     drawHome(b.style, cx, cy, s, b.id);
   }
 
-  // Which way a town home faces: towards the nearest street (ring, spoke or the square).
+  // Which way a town home faces: towards the nearest street or the square. Worked out once per home and plan.
+  const faceCache = new Map();
+  function segsOf(pl) {
+    if (pl._segs) return pl._segs;
+    const out = [];
+    for (const l of pl.lines) for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1]]);
+    return (pl._segs = out);
+  }
   function facing(st, pl, x, y) {
     const dx = x - st.x, dy = y - st.y, d = Math.hypot(dx, dy) || 1;
     if (d > pl.R + 1.2) return null; // outskirts keep their own look
-    let best = d - 2.2, fx = -dx / d, fy = -dy / d; // the square: face the centre
-    for (let r = pl.ring; r <= pl.R; r += pl.ring) {
-      const g = Math.abs(d - r);
-      if (g < best) {
+    const key = `${x},${y}|${pl.key}`;
+    if (faceCache.has(key)) return faceCache.get(key);
+    let best = d - pl.sq, fx = -dx / d, fy = -dy / d; // the square: face the centre
+    for (const [x1, y1, x2, y2] of segsOf(pl)) {
+      const vx = x2 - x1, vy = y2 - y1, l = vx * vx + vy * vy;
+      const t = l ? Math.max(0, Math.min(1, ((x - x1) * vx + (y - y1) * vy) / l)) : 0;
+      const px = x1 + vx * t, py = y1 + vy * t, g = Math.hypot(x - px, y - py);
+      if (g < best && g > 0.01) {
         best = g;
-        const sgn = d > r ? -1 : 1;
-        fx = (sgn * dx) / d;
-        fy = (sgn * dy) / d;
+        fx = (px - x) / g;
+        fy = (py - y) / g;
       }
     }
-    const a = Math.atan2(dy, dx);
-    for (let k = 0; k < pl.spokes; k++) {
-      const sa = pl.a0 + (k / pl.spokes) * Math.PI * 2;
-      let da = a - sa;
-      da = Math.atan2(Math.sin(da), Math.cos(da));
-      if (Math.abs(da) >= Math.PI / 2 || d > pl.R + 0.5) continue;
-      const g = Math.abs(d * Math.sin(da));
-      if (g < best) {
-        best = g;
-        // perpendicular to the spoke, towards it
-        const px = -Math.sin(sa), py = Math.cos(sa), side = da > 0 ? -1 : 1;
-        fx = px * side;
-        fy = py * side;
-      }
-    }
-    return Math.atan2(fy, fx) - Math.PI / 2;
+    const r = best > 2.5 ? null : Math.atan2(fy, fx) - Math.PI / 2; // too far from any street to face one
+    if (faceCache.size > 20000) faceCache.clear();
+    faceCache.set(key, r);
+    return r;
   }
   // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
   function drawTownHome(b, cx, cy, s, rot) {
-    const w = s * 0.98, v = Math.round((h(b.id, 43) - 0.5) * 22);
+    // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
+    const tier = b.w || 0, w = s * [0.72, 0.94, 0.98][tier], v = Math.round((h(b.id, 43) - 0.5) * 22);
     ctx.save();
     ctx.translate(cx, cy);
     rect(-w / 2 + s * 0.12, -w / 2 + s * 0.16, w, w, 'rgba(0,0,0,0.28)');
     ctx.rotate(rot);
+    if (tier === 2 && b.style !== 'hide') {
+      const ww = w * 0.62, wd = w * 0.5;
+      rect(-ww / 2 + s * 0.1, -w / 2 - wd + s * 0.12, ww, wd, 'rgba(0,0,0,0.25)');
+      rect(-ww / 2, -w / 2 - wd, ww, wd + 1, b.style === 'stone' ? `rgb(${120 + v},${64 + v / 2},48)` : `rgb(${176 + v},${136 + v},${90 + v})`);
+      rect(-ww / 2, -w / 2 - wd, ww, Math.max(1, s * 0.05), 'rgba(0,0,0,0.2)');
+    }
     if (b.style === 'stone') {
       rect(-w / 2, -w / 2, w, w, '#7a776f');
       const roofs = [[`rgb(${160 + v},${84 + v / 2},${60})`, `rgb(${116 + v},${60 + v / 2},${44})`], [`rgb(${140 + v},${74},${54})`, `rgb(${104 + v},${54},${40})`]][b.id % 2];
@@ -730,7 +735,8 @@ const TribeMap = (() => {
     }
     if (b.kind === 'hut') {
       // nudge and resize each home a little so a village does not look stamped out
-      const jx = (h(b.id, 40) - 0.5) * 0.5 * s, jy = (h(b.id, 41) - 0.5) * 0.5 * s, k = 0.85 + h(b.id, 42) * 0.3;
+      // size follows the household's wealth (a little jitter so a village does not look stamped out)
+      const jx = (h(b.id, 40) - 0.5) * 0.5 * s, jy = (h(b.id, 41) - 0.5) * 0.5 * s, k = [0.64, 0.82, 1.02][b.w || 0] + (h(b.id, 42) - 0.5) * 0.1;
       ctx.save();
       ctx.translate(cx + jx, cy + jy);
       ctx.scale(k, k);
@@ -896,77 +902,83 @@ const TribeMap = (() => {
       const x = sx(st.x), y = sy(st.y), R = pl.R * s;
       if (x < -R * 1.5 || y < -R * 1.5 || x > W + R * 1.5 || y > H + R * 1.5) continue;
       const edge = pl.paved ? '#6f685c' : 'rgba(110,86,56,0.8)', top = pl.paved ? '#b4ac9a' : 'rgba(168,138,96,0.85)';
-      const street = () => {
+      const street = (a, b) => {
         ctx.beginPath();
-        for (let k = 0; k < pl.spokes; k++) {
-          const a = pl.a0 + (k / pl.spokes) * Math.PI * 2;
-          ctx.moveTo(x + Math.cos(a) * s * 2, y + Math.sin(a) * s * 2);
-          ctx.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R);
-        }
-        for (let r = pl.ring; r <= pl.R; r += pl.ring) {
-          ctx.moveTo(x + r * s, y);
-          ctx.arc(x, y, r * s, 0, Math.PI * 2);
+        for (const l of pl.lines.slice(a, b)) {
+          ctx.moveTo(sx(l[0][0]), sy(l[0][1]));
+          for (let i = 1; i < l.length; i++) ctx.lineTo(sx(l[i][0]), sy(l[i][1]));
         }
       };
-      ctx.strokeStyle = edge;
-      ctx.lineWidth = Math.max(1.5, s * 1.05);
-      street();
-      ctx.stroke();
-      ctx.strokeStyle = top;
-      ctx.lineWidth = Math.max(1, s * 0.8);
-      street();
-      ctx.stroke();
+      ctx.lineJoin = 'round';
+      // side streets, then the main streets wider on top
+      const wide = pl.wide || 0;
+      for (const [a, b, k] of [[wide, undefined, 1], [0, wide, 1.45]]) {
+        ctx.strokeStyle = edge;
+        ctx.lineWidth = Math.max(1.5, s * 1.05 * k);
+        street(a, b);
+        ctx.stroke();
+        ctx.strokeStyle = top;
+        ctx.lineWidth = Math.max(1, s * 0.8 * k);
+        street(a, b);
+        ctx.stroke();
+      }
       // the square
-      circle(x, y, s * 2.4, edge);
-      circle(x, y, s * 2.2, top);
+      circle(x, y, s * (pl.sq + 0.2), edge);
+      circle(x, y, s * pl.sq, top);
       if (pl.paved && s > 10) {
         ctx.strokeStyle = 'rgba(0,0,0,0.12)';
         ctx.lineWidth = 1;
-        for (let r = 0.6; r < 2.2; r += 0.5) {
+        for (let r = 0.6; r < pl.sq; r += 0.5) {
           ctx.beginPath();
           ctx.arc(x, y, r * s, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
       if (pl.walls) {
-        // a stone wall with gates where the streets leave, and towers beside each gate
-        const wr = (pl.R + 1.6) * s, gap = Math.min(0.5, 1.4 / (pl.R + 1.6));
-        ctx.strokeStyle = '#5e5a52';
-        ctx.lineWidth = Math.max(2, s * 0.7);
-        ctx.lineCap = 'butt';
-        // the wall stops at the water's edge
-        const dryArc = (a, b) => {
-          const n = Math.max(4, Math.ceil((b - a) * (pl.R + 1.6) * 1.5));
-          let open = false;
+        // a stone wall round the city, with gates where streets reach it and a tower each side of a gate
+        const WR = pl.R + 1.6, wr = WR * s;
+        const gates = [];
+        for (const l of pl.lines) for (const [px, py] of [l[0], l[l.length - 1]]) {
+          if (Math.hypot(px - st.x, py - st.y) < pl.R - 0.8) continue;
+          const a = Math.atan2(py - st.y, px - st.x);
+          if (!gates.some((g) => Math.abs(Math.atan2(Math.sin(g - a), Math.cos(g - a))) < 0.15)) gates.push(a);
+        }
+        const gap = Math.min(0.5, 1.2 / WR);
+        const n = Math.max(24, Math.ceil(WR * 8));
+        const open = (t) => {
+          const wx = st.x + Math.cos(t) * WR, wy = st.y + Math.sin(t) * WR;
+          if (!world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER) return false;
+          return !gates.some((g) => Math.abs(Math.atan2(Math.sin(t - g), Math.cos(t - g))) < gap);
+        };
+        const wall = () => {
           ctx.beginPath();
+          let on = false;
           for (let k = 0; k <= n; k++) {
-            const t = a + ((b - a) * k) / n, wx = st.x + Math.cos(t) * (pl.R + 1.6), wy = st.y + Math.sin(t) * (pl.R + 1.6);
-            const wet = !world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER;
-            const px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
-            if (wet) open = false;
-            else if (!open) {
+            const t = (k / n) * Math.PI * 2, px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
+            if (!open(t)) on = false;
+            else if (!on) {
               ctx.moveTo(px, py);
-              open = true;
+              on = true;
             } else ctx.lineTo(px, py);
           }
           ctx.stroke();
         };
-        for (let k = 0; k < pl.spokes; k++) dryArc(pl.a0 + (k / pl.spokes) * Math.PI * 2 + gap, pl.a0 + ((k + 1) / pl.spokes) * Math.PI * 2 - gap);
+        ctx.lineCap = 'butt';
+        ctx.strokeStyle = '#5e5a52';
+        ctx.lineWidth = Math.max(2, s * 0.7);
+        wall();
         ctx.strokeStyle = '#8e897e';
         ctx.lineWidth = Math.max(1, s * 0.35);
-        for (let k = 0; k < pl.spokes; k++) {
-          const a = pl.a0 + (k / pl.spokes) * Math.PI * 2, b = pl.a0 + ((k + 1) / pl.spokes) * Math.PI * 2;
-          dryArc(a + gap, b - gap);
-          for (const t of [a + gap, a - gap]) {
-            const gx = Math.floor(st.x + Math.cos(t) * (pl.R + 1.6)), gy = Math.floor(st.y + Math.sin(t) * (pl.R + 1.6));
+        wall();
+        for (const g of gates)
+          for (const t of [g - gap, g + gap]) {
+            const gx = Math.floor(st.x + Math.cos(t) * WR), gy = Math.floor(st.y + Math.sin(t) * WR);
             if (!world || gx < 0 || gy < 0 || gx >= world.W || gy >= world.H || world.tiles[gy * world.W + gx] === T.WATER) continue;
             const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
             rect(tx - z / 2 + s * 0.15, ty - z / 2 + s * 0.2, z, z, 'rgba(0,0,0,0.3)');
             rect(tx - z / 2, ty - z / 2, z, z, '#6e6a60');
             rect(tx - z * 0.3, ty - z * 0.3, z * 0.6, z * 0.6, '#8e897e');
           }
-        }
-        ctx.lineCap = 'round';
       }
     }
     ctx.restore();
