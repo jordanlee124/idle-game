@@ -619,6 +619,64 @@ const TribeMap = (() => {
     drawHome(b.style, cx, cy, s, b.id);
   }
 
+  // Which way a town home faces: towards the nearest street (ring, spoke or the square).
+  function facing(st, pl, x, y) {
+    const dx = x - st.x, dy = y - st.y, d = Math.hypot(dx, dy) || 1;
+    if (d > pl.R + 1.2) return null; // outskirts keep their own look
+    let best = d - 2.2, fx = -dx / d, fy = -dy / d; // the square: face the centre
+    for (let r = pl.ring; r <= pl.R; r += pl.ring) {
+      const g = Math.abs(d - r);
+      if (g < best) {
+        best = g;
+        const sgn = d > r ? -1 : 1;
+        fx = (sgn * dx) / d;
+        fy = (sgn * dy) / d;
+      }
+    }
+    const a = Math.atan2(dy, dx);
+    for (let k = 0; k < pl.spokes; k++) {
+      const sa = pl.a0 + (k / pl.spokes) * Math.PI * 2;
+      let da = a - sa;
+      da = Math.atan2(Math.sin(da), Math.cos(da));
+      if (Math.abs(da) >= Math.PI / 2 || d > pl.R + 0.5) continue;
+      const g = Math.abs(d * Math.sin(da));
+      if (g < best) {
+        best = g;
+        // perpendicular to the spoke, towards it
+        const px = -Math.sin(sa), py = Math.cos(sa), side = da > 0 ? -1 : 1;
+        fx = px * side;
+        fy = py * side;
+      }
+    }
+    return Math.atan2(fy, fx) - Math.PI / 2;
+  }
+  // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
+  function drawTownHome(b, cx, cy, s, rot) {
+    const w = s * 0.98, v = Math.round((h(b.id, 43) - 0.5) * 22);
+    ctx.save();
+    ctx.translate(cx, cy);
+    rect(-w / 2 + s * 0.12, -w / 2 + s * 0.16, w, w, 'rgba(0,0,0,0.28)');
+    ctx.rotate(rot);
+    if (b.style === 'stone') {
+      rect(-w / 2, -w / 2, w, w, '#7a776f');
+      const roofs = [[`rgb(${160 + v},${84 + v / 2},${60})`, `rgb(${116 + v},${60 + v / 2},${44})`], [`rgb(${140 + v},${74},${54})`, `rgb(${104 + v},${54},${40})`]][b.id % 2];
+      rect(-w / 2, -w / 2, w, w * 0.42, roofs[0]);
+      rect(-w / 2, -w / 2 + w * 0.42, w, w * 0.42, roofs[1]);
+      rect(-w / 2, -w * 0.085, w, Math.max(1, s * 0.04), 'rgba(0,0,0,0.25)'); // ridge
+      rect(-w / 2, w / 2 - w * 0.16, w, w * 0.16, '#8f8b82'); // front wall
+      rect(-w * 0.08, w / 2 - w * 0.15, w * 0.16, w * 0.15, '#3a2a1a');
+    } else if (b.style === 'mud') {
+      rect(-w / 2, -w / 2, w, w, `rgb(${170 + v},${130 + v},${86 + v})`);
+      rect(-w / 2 + w * 0.08, -w / 2 + w * 0.08, w * 0.84, w * 0.7, `rgb(${188 + v},${146 + v},${98 + v})`); // flat roof
+      rect(-w / 2, w / 2 - w * 0.16, w, w * 0.16, `rgb(${150 + v},${112 + v},${72 + v})`);
+      rect(-w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4, w / 2 - w * 0.15, w * 0.16, w * 0.15, '#3a2818');
+      if (h(b.id, 47) > 0.5) rect(w * 0.12, -w * 0.3, w * 0.14, w * 0.14, '#6e5236');
+    } else {
+      drawHome('hide', 0, 0, s * 0.62, b.id);
+    }
+    ctx.restore();
+  }
+
   let snowNow = 0;
   function roofSnow(b, cx, cy, s) {
     if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
@@ -653,8 +711,14 @@ const TribeMap = (() => {
       ctx.fill();
       return;
     }
+    const home = b.kind === 'hut' && snap.settlements[b.settle - 1];
+    const face = home && home.plan ? facing(home, home.plan, b.x + 0.5, b.y + 0.5) : null;
+    if (face) {
+      drawTownHome(b, cx, cy, s, face);
+      return;
+    }
     if (b.kind === 'hut') {
-      // nudge and resize each home a little so a town does not look stamped out
+      // nudge and resize each home a little so a village does not look stamped out
       const jx = (h(b.id, 40) - 0.5) * 0.5 * s, jy = (h(b.id, 41) - 0.5) * 0.5 * s, k = 0.85 + h(b.id, 42) * 0.3;
       ctx.save();
       ctx.translate(cx + jx, cy + jy);

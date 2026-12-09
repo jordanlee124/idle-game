@@ -1129,6 +1129,7 @@ function planHut(s, st) {
     const d = Math.hypot(x - st.x, y - st.y);
     if (d < minD || d > maxD) return false;
     if (extra && !extra(x, y)) return false;
+    if (onRoad(s, x, y)) return false;
     return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
   };
   if (kx.techs.shelter && st.homeless) {
@@ -1154,13 +1155,12 @@ function planHut(s, st) {
 function homeSite(s, st, free) {
   const pl = planOf(s, st);
   if (pl) {
+    // homes fill the blocks between the streets side by side, from the centre outwards
     const ok = (i, x, y) => {
-      if (s.tiles[i] !== T.GRASS || onStreet(st, pl, x, y)) return false;
+      if (s.tiles[i] !== T.GRASS || onRoad(s, x, y)) return false;
       const d = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
-      if (d > pl.R + 1 || d < 2.5) return false;
-      let near = false;
-      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (onStreet(st, pl, x + a, y + b)) near = true;
-      return near && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2);
+      if (d > pl.R + 0.5 || d < 2.5) return false;
+      return !s.buildings.some((b) => b.x === x && b.y === y) && !s.buildings.some((b) => b.type && b.type !== 'hut' && Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2);
     };
     const spot = nearestTile(s, st.x, st.y, ok, Math.ceil(pl.R + 2));
     if (spot) return spot;
@@ -1172,7 +1172,7 @@ function homeSite(s, st, free) {
       const spot = nearestTile(s, b.x + (rnd(s) - 0.5) * 4, b.y + (rnd(s) - 0.5) * 4, (i, x, y) => {
         if (s.tiles[i] !== T.GRASS) return false;
         const d = Math.hypot(x - st.x, y - st.y);
-        return d > 2.5 && d < 30 && !s.buildings.some((o) => Math.abs(o.x - x) < 2 && Math.abs(o.y - y) < 2);
+        return d > 2.5 && d < 30 && !onRoad(s, x, y) && !s.buildings.some((o) => Math.abs(o.x - x) < 2 && Math.abs(o.y - y) < 2);
       }, 4);
       if (spot) return spot;
     }
@@ -1183,38 +1183,40 @@ function homeSite(s, st, free) {
 // Towns slowly rebuild homes that stand off their street plan, one a day.
 function replanTowns(s) {
   for (const st of s.settlements) {
-    if (!st.pop || st.wood < 6) continue;
+    if (!st.pop) continue;
     const pl = planOf(s, st);
-    if (!pl) continue;
-    const offPlan = s.buildings.filter((b) => {
-      if (b.settle !== st.id || !b.built || (b.type && b.type !== 'hut')) return false;
-      if (onStreet(st, pl, b.x, b.y)) return true;
-      const d = Math.hypot(b.x + 0.5 - st.x, b.y + 0.5 - st.y);
-      if (d > pl.R + 1) return false; // outskirts stay as they are
-      return ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, c]) => onStreet(st, pl, b.x + a, b.y + c));
-    });
-    // inner homes first; two rebuilt a day while there is space on the streets
-    offPlan.sort((p, q) => Math.hypot(p.x - st.x, p.y - st.y) - Math.hypot(q.x - st.x, q.y - st.y));
+    const mine = s.buildings.filter((b) => b.settle === st.id && b.built);
+    // anything standing on a street or road is pulled down and rebuilt first
+    const blocking = mine.filter((b) => onRoad(s, b.x, b.y));
+    // then, in a town, homes out beyond the streets move into the blocks
+    const outskirts = pl
+      ? mine
+          .filter((b) => (!b.type || b.type === 'hut') && !blocking.includes(b) && Math.hypot(b.x + 0.5 - st.x, b.y + 0.5 - st.y) > pl.R + 1)
+          .sort((p, q) => Math.hypot(p.x - st.x, p.y - st.y) - Math.hypot(q.x - st.x, q.y - st.y))
+      : [];
     let moved = 0;
-    for (const off of offPlan.slice(0, 2)) {
-      if (st.wood < 6) break;
-      const saved = { x: off.x, y: off.y };
-      off.x = -99; // not in the way of its own new site
-      const spot = homeSite(s, st, () => () => false);
-      if (!spot || Math.hypot(spot.x + 0.5 - st.x, spot.y + 0.5 - st.y) > pl.R + 1) {
-        off.x = saved.x;
-        off.y = saved.y;
-        break; // the streets are full
+    for (const b of [...blocking.slice(0, 3), ...(st.wood >= 12 ? outskirts.slice(0, 2) : [])]) {
+      const saved = { x: b.x, y: b.y };
+      b.x = -99; // not in the way of its own new site
+      const spot = homeSite(s, st, (minD, maxD) => (i, x, y) => {
+        if (s.tiles[i] !== T.GRASS || onRoad(s, x, y)) return false;
+        const d = Math.hypot(x - st.x, y - st.y);
+        return d >= minD && d <= maxD && !s.buildings.some((o) => Math.abs(o.x - x) < 3 && Math.abs(o.y - y) < 3);
+      });
+      const inward = !blocking.includes(b) && spot && Math.hypot(spot.x + 0.5 - st.x, spot.y + 0.5 - st.y) > pl.R + 0.5;
+      if (!spot || inward) {
+        b.x = saved.x;
+        b.y = saved.y;
+        continue;
       }
-      off.x = spot.x;
-      off.y = spot.y;
-      st.wood -= 6;
+      b.x = spot.x;
+      b.y = spot.y;
+      st.wood = Math.max(0, st.wood - 6);
       moved++;
     }
-    if (!moved) continue;
-    if (!st.replanned) {
+    if (moved && pl && !st.replanned) {
       st.replanned = true;
-      log(s, `${st.name} is rebuilding along its new streets.`, 'build');
+      log(s, `${st.name} is rebuilding in blocks along its streets.`, 'build');
     }
   }
 }
@@ -1463,16 +1465,59 @@ function planRadius(s, st) {
   }
   return Math.max(3, R);
 }
-function onStreet(st, pl, x, y) {
+// How far a tile's centre is from the nearest street of a town plan (negative inside the square).
+function streetDist(st, pl, x, y) {
   const dx = x + 0.5 - st.x, dy = y + 0.5 - st.y, d = Math.hypot(dx, dy);
-  if (d < 2.2) return true; // the plaza
-  if (d > pl.R + 0.5) return false;
-  for (let k = 1; k * pl.ring <= pl.R; k++) if (Math.abs(d - k * pl.ring) < 0.6) return true;
-  const a = Math.atan2(dy, dx);
-  for (let k = 0; k < pl.spokes; k++) {
-    let da = Math.abs(a - (pl.a0 + (k / pl.spokes) * Math.PI * 2)) % (Math.PI * 2);
-    if (da > Math.PI) da = Math.PI * 2 - da;
-    if (da * d < 0.6) return true;
+  let best = d - 2.2;
+  if (d > pl.R + 2) return best;
+  for (let k = 1; k * pl.ring <= pl.R; k++) best = Math.min(best, Math.abs(d - k * pl.ring));
+  if (d >= 1.5 && d <= pl.R + 0.5) {
+    const a = Math.atan2(dy, dx);
+    for (let k = 0; k < pl.spokes; k++) {
+      let da = Math.abs(a - (pl.a0 + (k / pl.spokes) * Math.PI * 2)) % (Math.PI * 2);
+      if (da > Math.PI) da = Math.PI * 2 - da;
+      if (da < Math.PI / 2) best = Math.min(best, d * Math.sin(da));
+    }
+  }
+  return best;
+}
+// a street is about one tile wide; a home needs its whole tile clear of it
+const STREET_CLEAR = 0.95;
+const onStreet = (st, pl, x, y) => streetDist(st, pl, x, y) < STREET_CLEAR;
+
+// the plans of every town, and the roads between settlements, worked out once per tick
+const planCache = new WeakMap();
+function layoutNow(s) {
+  let c = planCache.get(s);
+  if (c && c.tick === s.tick) return c;
+  const plans = [];
+  const roads = [];
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const pl = planOf(s, st);
+    if (pl) plans.push({ st, pl });
+  }
+  for (const st of s.settlements) {
+    if (!st.parent) continue;
+    const p = s.settlements[st.parent - 1];
+    roads.push([p.x, p.y, st.x, st.y]);
+  }
+  c = { tick: s.tick, plans, roads };
+  planCache.set(s, c);
+  return c;
+}
+function segDist(px, py, [x1, y1, x2, y2]) {
+  const vx = x2 - x1, vy = y2 - y1, l = vx * vx + vy * vy;
+  const t = l ? Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / l)) : 0;
+  return Math.hypot(px - x1 - vx * t, py - y1 - vy * t);
+}
+// is this tile on a town street, a square, or a road between settlements?
+function onRoad(s, x, y) {
+  const L = layoutNow(s), cx = x + 0.5, cy = y + 0.5;
+  for (const r of L.roads) if (segDist(cx, cy, r) < 0.9) return true;
+  for (const { st, pl } of L.plans) {
+    if (Math.abs(cx - st.x) > pl.R + 3 || Math.abs(cy - st.y) > pl.R + 3) continue;
+    if (onStreet(st, pl, x, y)) return true;
   }
   return false;
 }
