@@ -865,50 +865,45 @@ const TribeMap = (() => {
   function drawRoads(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     for (const st of snap.settlements) {
-      if (!st.parent) continue;
-      const p = snap.settlements[st.parent - 1];
-      if (st.road) {
-        // built from this settlement toward its parent: paved, then dirt, then only a footpath
-        const [done, pv] = st.road;
-        const at = (f) => [sx(st.x + (p.x - st.x) * f), sy(st.y + (p.y - st.y) * f)];
-        const seg = (a, b, w, col, dash) => {
-          if (b <= a) return;
-          ctx.setLineDash(dash || []);
-          ctx.strokeStyle = col;
-          ctx.lineWidth = w;
-          ctx.beginPath();
-          ctx.moveTo(...at(a));
-          ctx.lineTo(...at(b));
-          ctx.stroke();
-        };
-        seg(done, 1, Math.max(1, s * 0.15), 'rgba(201,160,112,0.55)', [Math.max(2, s * 0.5), Math.max(3, s * 0.7)]);
-        seg(pv, done, Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
-        seg(pv, done, Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
-        seg(0, pv, Math.max(2.4, s * 0.5), '#6a6458');
-        seg(0, pv, Math.max(1.4, s * 0.34), '#bdb6a4');
-        ctx.setLineDash([]);
-        continue;
-      }
-      const paved = st.roads && p.roads;
-      ctx.beginPath();
-      ctx.moveTo(sx(p.x), sy(p.y));
-      ctx.lineTo(sx(st.x), sy(st.y));
-      if (paved) {
-        // a paved road: dark edge, pale stone top
-        ctx.setLineDash([]);
-        ctx.strokeStyle = '#6a6458';
-        ctx.lineWidth = Math.max(2.4, s * 0.5);
+      const r = st.road;
+      if (!r || !r.pts) continue; // only water between them: no road
+      // the route goes round the water; built from this settlement toward its parent:
+      // paved, then dirt, then only a footpath
+      const along = (a, b) => {
+        // the part of the route between a and b (shares of its length)
+        ctx.beginPath();
+        let d = 0, on = false;
+        const A = a * r.len, B = b * r.len;
+        for (let i = 0; i + 1 < r.pts.length; i++) {
+          const [x1, y1] = r.pts[i], [x2, y2] = r.pts[i + 1], l = Math.hypot(x2 - x1, y2 - y1);
+          if (d + l >= A && d <= B && l > 0) {
+            const t0 = Math.max(0, (A - d) / l), t1 = Math.min(1, (B - d) / l);
+            if (!on) {
+              ctx.moveTo(sx(x1 + (x2 - x1) * t0), sy(y1 + (y2 - y1) * t0));
+              on = true;
+            }
+            ctx.lineTo(sx(x1 + (x2 - x1) * t1), sy(y1 + (y2 - y1) * t1));
+          }
+          d += l;
+        }
+      };
+      const seg = (a, b, w, col, dash) => {
+        if (b <= a) return;
+        ctx.setLineDash(dash || []);
+        ctx.strokeStyle = col;
+        ctx.lineWidth = w;
+        along(a, b);
         ctx.stroke();
-        ctx.strokeStyle = '#bdb6a4';
-        ctx.lineWidth = Math.max(1.4, s * 0.34);
-        ctx.stroke();
-      } else {
-        ctx.strokeStyle = '#c9a070';
-        ctx.lineWidth = Math.max(1.2, s * 0.25);
-        ctx.setLineDash([Math.max(3, s * 0.8), Math.max(3, s * 0.6)]);
-        ctx.stroke();
-      }
+      };
+      seg(r.f, 1, Math.max(1, s * 0.15), 'rgba(201,160,112,0.55)', [Math.max(2, s * 0.5), Math.max(3, s * 0.7)]);
+      seg(r.p, r.f, Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
+      seg(r.p, r.f, Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
+      seg(0, r.p, Math.max(2.4, s * 0.5), '#6a6458');
+      seg(0, r.p, Math.max(1.4, s * 0.34), '#bdb6a4');
+      ctx.setLineDash([]);
     }
     ctx.restore();
   }
@@ -949,6 +944,60 @@ const TribeMap = (() => {
     out.square = runs.square;
     runCache.set(st.id, { sig, runs: out });
     return out;
+  }
+
+  // A stone wall at radius WR, built round as far as frac, with gates where streets reach or cross it
+  // and a tower each side of a gate.
+  function drawWall(st, pl, WR, frac, s, x, y) {
+    const wr = WR * s, gates = [];
+    const addGate = (a) => {
+      if (!gates.some((g) => Math.abs(Math.atan2(Math.sin(g - a), Math.cos(g - a))) < 0.15)) gates.push(a);
+    };
+    for (const l of pl.lines) {
+      for (const [px, py] of [l[0], l[l.length - 1]]) if (WR > pl.R && Math.hypot(px - st.x, py - st.y) >= pl.R - 0.8) addGate(Math.atan2(py - st.y, px - st.x));
+      for (let i = 0; i + 1 < l.length; i++) {
+        const d1 = Math.hypot(l[i][0] - st.x, l[i][1] - st.y) - WR, d2 = Math.hypot(l[i + 1][0] - st.x, l[i + 1][1] - st.y) - WR;
+        if (d1 * d2 > 0 || d1 === d2) continue;
+        const t = d1 / (d1 - d2), px = l[i][0] + (l[i + 1][0] - l[i][0]) * t, py = l[i][1] + (l[i + 1][1] - l[i][1]) * t;
+        addGate(Math.atan2(py - st.y, px - st.x));
+      }
+    }
+    const gap = Math.min(0.5, 1.2 / WR), n = Math.max(24, Math.ceil(WR * 8)), upTo = Math.min(1, frac) * Math.PI * 2;
+    const norm = (t) => ((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+    const wet = (t) => {
+      const wx = st.x + Math.cos(t) * WR, wy = st.y + Math.sin(t) * WR;
+      return !world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER;
+    };
+    const open = (t) => norm(t) <= upTo + 1e-6 && !wet(t) && !gates.some((g) => Math.abs(Math.atan2(Math.sin(t - g), Math.cos(t - g))) < gap);
+    const wall = () => {
+      ctx.beginPath();
+      let on = false;
+      for (let k = 0; k <= n; k++) {
+        const t = (k / n) * Math.PI * 2, px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
+        if (!open(t)) on = false;
+        else if (!on) {
+          ctx.moveTo(px, py);
+          on = true;
+        } else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    };
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#5e5a52';
+    ctx.lineWidth = Math.max(2, s * 0.7);
+    wall();
+    ctx.strokeStyle = '#8e897e';
+    ctx.lineWidth = Math.max(1, s * 0.35);
+    wall();
+    for (const g of gates)
+      for (const t of [g - gap, g + gap]) {
+        if (norm(t) > upTo || wet(t)) continue;
+        const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
+        rect(tx - z / 2 + s * 0.15, ty - z / 2 + s * 0.2, z, z, 'rgba(0,0,0,0.3)');
+        rect(tx - z / 2, ty - z / 2, z, z, '#6e6a60');
+        rect(tx - z * 0.3, ty - z * 0.3, z * 0.6, z * 0.6, '#8e897e');
+      }
+    ctx.lineCap = 'round';
   }
 
   // town plans: a square, streets out from it, rings around it, and walls round a city
@@ -1017,55 +1066,10 @@ const TribeMap = (() => {
           ctx.stroke();
         }
       }
-      if (pl.walls) {
-        // a stone wall round the city, with gates where streets reach it and a tower each side of a gate
-        const WR = pl.R + 1.6, wr = WR * s;
-        const gates = [];
-        for (const l of pl.lines) for (const [px, py] of [l[0], l[l.length - 1]]) {
-          if (Math.hypot(px - st.x, py - st.y) < pl.R - 0.8) continue;
-          const a = Math.atan2(py - st.y, px - st.x);
-          if (!gates.some((g) => Math.abs(Math.atan2(Math.sin(g - a), Math.cos(g - a))) < 0.15)) gates.push(a);
-        }
-        const gap = Math.min(0.5, 1.2 / WR);
-        const n = Math.max(24, Math.ceil(WR * 8));
-        // the wall goes up a stretch at a time
-        const upTo = Math.min(1, (st.wall || 0) / Math.round(Math.PI * 2 * WR)) * Math.PI * 2;
-        const open = (t) => {
-          if (((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) > upTo + 1e-6) return false;
-          const wx = st.x + Math.cos(t) * WR, wy = st.y + Math.sin(t) * WR;
-          if (!world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER) return false;
-          return !gates.some((g) => Math.abs(Math.atan2(Math.sin(t - g), Math.cos(t - g))) < gap);
-        };
-        const wall = () => {
-          ctx.beginPath();
-          let on = false;
-          for (let k = 0; k <= n; k++) {
-            const t = (k / n) * Math.PI * 2, px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
-            if (!open(t)) on = false;
-            else if (!on) {
-              ctx.moveTo(px, py);
-              on = true;
-            } else ctx.lineTo(px, py);
-          }
-          ctx.stroke();
-        };
-        ctx.lineCap = 'butt';
-        ctx.strokeStyle = '#5e5a52';
-        ctx.lineWidth = Math.max(2, s * 0.7);
-        wall();
-        ctx.strokeStyle = '#8e897e';
-        ctx.lineWidth = Math.max(1, s * 0.35);
-        wall();
-        for (const g of gates)
-          for (const t of [g - gap, g + gap]) {
-            if (((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) > upTo) continue;
-            const gx = Math.floor(st.x + Math.cos(t) * WR), gy = Math.floor(st.y + Math.sin(t) * WR);
-            if (!world || gx < 0 || gy < 0 || gx >= world.W || gy >= world.H || world.tiles[gy * world.W + gx] === T.WATER) continue;
-            const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
-            rect(tx - z / 2 + s * 0.15, ty - z / 2 + s * 0.2, z, z, 'rgba(0,0,0,0.3)');
-            rect(tx - z / 2, ty - z / 2, z, z, '#6e6a60');
-            rect(tx - z * 0.3, ty - z * 0.3, z * 0.6, z * 0.6, '#8e897e');
-          }
+      if (st.wall) {
+        // the wall being built (or standing), and an outgrown older wall inside it until it comes down
+        drawWall(st, pl, st.wall.r, st.wall.f, s, x, y);
+        if (st.wall.old) drawWall(st, pl, st.wall.old, 1, s, x, y);
       }
     }
     ctx.restore();

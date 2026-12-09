@@ -1302,7 +1302,7 @@ function decide(s, p) {
   // fields
   if (kx.techs.farming && !st.nomad) {
     if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
-      const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20);
+      const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
       if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
     }
   }
@@ -1696,11 +1696,16 @@ function act(s, p, task) {
       earn(p, task.stone ? 3 : 1.5);
       addKnowledge(s, 0.3, p, 'haul');
       if (task.type === 'wall') {
-        const pl = planOf(s, st);
         st.wallDone = (st.wallDone || 0) + 1;
-        if (pl && st.wallDone >= wallLen(pl) && !st.wallTold) {
+        if (st.wallR && st.wallDone >= wallLen(st.wallR) && !st.wallTold) {
           st.wallTold = true;
-          log(s, `${st.name} finished its city wall.`, 'build');
+          if (st.oldWall) {
+            // the old ring comes down and its stone goes back to the stores
+            const back = wallLen(st.oldWall);
+            st.stone = (st.stone || 0) + back;
+            st.oldWall = null;
+            log(s, `${st.name} finished its new wall and pulled down the old one for its stone.`, 'build');
+          } else log(s, `${st.name} finished its city wall.`, 'build');
         }
       } else if (task.type === 'street') {
         const lv = (st.streets || {})[task.i] || 0;
@@ -1838,6 +1843,38 @@ function planHut(s, st) {
   placeWithAccess(s, st, find, (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }));
 }
 
+// ---- farms stay outside the walls ----
+// The wall line of a town (where its wall stands or will stand) and a tile beyond it is town ground:
+// no fields there. Fields left inside when a town grows over them are given up.
+function inTown(s, x, y) {
+  for (const { st, pl } of layoutNow(s).plans) {
+    const r = Math.max(pl.R + 2.6, (st.wallR || 0) + 1, (st.oldWall || 0) + 1);
+    if (Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) < r) return st;
+  }
+  return null;
+}
+function clearTownFields(s) {
+  const told = new Set();
+  for (const { st, pl } of layoutNow(s).plans) {
+    const r = Math.ceil(Math.max(pl.R + 2.6, (st.wallR || 0) + 1, (st.oldWall || 0) + 1));
+    let n = 0;
+    for (let y = Math.floor(st.y) - r; y <= st.y + r; y++)
+      for (let x = Math.floor(st.x) - r; x <= st.x + r; x++) {
+        if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.FIELD || inTown(s, x, y) !== st) continue;
+        setTile(s, idx(x, y), T.GRASS, 0);
+        n++;
+      }
+    if (n) {
+      st.fields = Math.max(0, (st.fields || 0) - n);
+      if (!st.fieldsMoved && !told.has(st.id)) {
+        st.fieldsMoved = true;
+        told.add(st.id);
+        log(s, `${st.name} gave up the fields inside its walls; the farms move out beyond them.`, 'build');
+      }
+    }
+  }
+}
+
 // ---- streets and roads are built, not drawn ----
 // A town's plan is surveyed first; workers then lay each street tile by tile, outward from the square,
 // and pave them with cut stone once the town knows how. Roads between settlements are built the same way.
@@ -1871,17 +1908,75 @@ function streetOrder(s, st, pl) {
   todoCache.set(st.id, { key: pl.key, order });
   return order;
 }
-const wallLen = (pl) => Math.round(Math.PI * 2 * (pl.R + 1.6));
+const wallLen = (r) => Math.round(Math.PI * 2 * r);
+// The wall a city is building now. When the city outgrows it by two tiles a wider wall is started
+// outside; the old one stands until the new one is finished, then comes down and its stone is reused.
+function wallNow(s, st, pl) {
+  if (!pl || !pl.walls) return null;
+  const want = pl.R + 1.6;
+  if (st.wallR == null) st.wallR = want; // a wall from before walls were rebuilt keeps its place
+  if (want > st.wallR + 2 && (st.wallDone || 0) >= wallLen(st.wallR)) {
+    st.oldWall = st.wallR;
+    st.wallR = want;
+    st.wallDone = 0;
+    st.wallTold = false;
+    log(s, `${st.name} has outgrown its walls and is starting a wider ring.`, 'build');
+  } else if (want < st.wallR - 0.01 && !(st.wallDone > 0)) st.wallR = want; // not begun yet: follow the plan
+  return { r: st.wallR, len: wallLen(st.wallR) };
+}
 const streetLevel = (st, i) => (st.streets && st.streets[i]) || 0;
 const builtStreet = (st, x, y) => inMap(x, y) && streetLevel(st, idx(x, y)) > 0;
+// The route of the road from a settlement to the one it came from: over land only, around lakes and
+// rivers. Places with only water between them get no road. Worked out once (the water never moves).
+const routeCache = new Map();
+function roadPath(s, st) {
+  if (!st.parent) return null;
+  const p = s.settlements[st.parent - 1];
+  if (!p) return null;
+  const key = `${s.seed}|${st.x},${st.y}|${p.x},${p.y}`;
+  const hit = routeCache.get(st.id);
+  if (hit && hit.key === key) return hit.path;
+  let path = null;
+  if (regionAt(s, st.x, st.y) === regionAt(s, p.x, p.y)) {
+    const mid = findPath(s, st.x, st.y, p.x, p.y, false);
+    if (mid) {
+      path = [[st.x, st.y], ...mid.map((q) => [q.x, q.y]), [p.x, p.y]];
+      let len = 0;
+      for (let i = 0; i + 1 < path.length; i++) len += Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
+      path.len = len;
+    }
+  }
+  routeCache.set(st.id, { key, path });
+  return path;
+}
+// the point d tiles along a route
+function alongPath(path, d) {
+  for (let i = 0; i + 1 < path.length; i++) {
+    const [x1, y1] = path[i], [x2, y2] = path[i + 1], l = Math.hypot(x2 - x1, y2 - y1);
+    if (d <= l || i + 2 === path.length) {
+      const t = l ? Math.min(1, d / l) : 0;
+      return [x1 + (x2 - x1) * t, y1 + (y2 - y1) * t];
+    }
+    d -= l;
+  }
+  return path[path.length - 1];
+}
 // the road from a settlement to the one it came from
 function roadOf(s, st) {
   if (!st.parent) return null;
   const p = s.settlements[st.parent - 1];
   if (!p || !p.pop || !st.pop) return null;
-  const len = Math.max(1, Math.round(Math.hypot(p.x - st.x, p.y - st.y)));
+  const path = roadPath(s, st);
+  if (!path) return null;
+  const len = Math.max(1, Math.round(path.len));
   if (!st.road) st.road = { len, done: 0, paved: 0 };
-  st.road.len = len;
+  if (st.road.len !== len) {
+    // a road laid before roads went round the water: keep the same share of it built
+    const k = len / st.road.len;
+    st.road.done = Math.min(len, Math.round(st.road.done * k));
+    st.road.paved = Math.min(len, Math.round(st.road.paved * k));
+    st.road.len = len;
+  }
   return st.road;
 }
 function worksLeft(s, st) {
@@ -1894,7 +1989,8 @@ function worksLeft(s, st) {
   }
   const r = roadOf(s, st);
   if (r && !st.nomad) n += r.len - r.done + (c.techs.roads ? r.len - r.paved : 0);
-  const wl = pl && pl.walls ? wallLen(pl) - Math.min(wallLen(pl), st.wallDone || 0) : 0;
+  const wn = wallNow(s, st, pl);
+  const wl = wn ? wn.len - Math.min(wn.len, st.wallDone || 0) : 0;
   n += wl;
   // stone the plan still needs, so miners know to cut it
   if (c.techs.masonry) {
@@ -1924,8 +2020,9 @@ function nextWork(s, st) {
     }
   }
   // a city wall goes up a stretch at a time once the streets are down
-  if (pl && pl.walls && (st.wallDone || 0) < wallLen(pl) && (st.stone || 0) >= 2 && !streetOrder(s, st, pl).some((i) => streetLevel(st, i) === 0)) {
-    const a = ((st.wallDone || 0) / wallLen(pl)) * Math.PI * 2, wr = pl.R + 1.6;
+  const wn = wallNow(s, st, pl);
+  if (wn && (st.wallDone || 0) < wn.len && (st.stone || 0) >= 2 && !streetOrder(s, st, pl).some((i) => streetLevel(st, i) === 0)) {
+    const a = ((st.wallDone || 0) / wn.len) * Math.PI * 2, wr = wn.r;
     const tx = st.x + Math.cos(a) * wr, ty = st.y + Math.sin(a) * wr;
     const i = inMap(Math.floor(tx), Math.floor(ty)) ? idx(Math.floor(tx), Math.floor(ty)) : -1;
     if (i < 0 || s.tiles[i] === T.WATER) st.wallDone = (st.wallDone || 0) + 1; // no wall over water
@@ -1937,8 +2034,7 @@ function nextWork(s, st) {
     const paving = r.done >= r.len && c.techs.roads && r.paved < r.len && (st.stone || 0) >= 1;
     if (r.done < r.len || paving) {
       // the road is built from this end toward the parent
-      const t = (paving ? r.paved : r.done) / r.len;
-      const tx = st.x + (p.x - st.x) * t, ty = st.y + (p.y - st.y) * t;
+      const [tx, ty] = alongPath(roadPath(s, st), paving ? r.paved : r.done);
       const i = idx(Math.floor(tx), Math.floor(ty));
       if (s.tiles[i] === T.WATER) {
         // a ford: the stretch over water is simply passed
@@ -1962,7 +2058,10 @@ function grandfatherWorks(s) {
     if (pl) {
       st.streets = {};
       for (const i of streetSet(st, pl)) st.streets[i] = pl.paved ? 2 : 1;
-      if (pl.walls) st.wallDone = wallLen(pl);
+      if (pl.walls) {
+        st.wallR = pl.R + 1.6;
+        st.wallDone = wallLen(st.wallR);
+      }
     }
     const r = roadOf(s, st);
     if (r) {
@@ -2373,6 +2472,7 @@ function dailyEvents(s) {
   watchFish(s);
   rebuildHomes(s);
   replanTowns(s);
+  clearTownFields(s);
   ensureAccess(s);
   // wildlife and plants
   if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
@@ -2645,9 +2745,8 @@ function layoutNow(s) {
     if (pl) plans.push({ st, pl });
   }
   for (const st of s.settlements) {
-    if (!st.parent) continue;
-    const p = s.settlements[st.parent - 1];
-    roads.push([p.x, p.y, st.x, st.y]);
+    const path = roadPath(s, st);
+    if (path) for (let i = 0; i + 1 < path.length; i++) roads.push([path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]]);
   }
   c = { tick: s.tick, plans, roads };
   planCache.set(s, c);
@@ -3173,6 +3272,13 @@ const moodOf = (v) => (v == null ? null : v >= 75 ? 'thriving' : v >= 58 ? 'cont
 const classOf = (w) => (w >= 60 ? 'wealthy' : w >= 20 ? 'comfortable' : w >= 5 ? 'modest' : 'poor');
 
 // The economy screen: people, places and tribe groups. Built on request, not every tick.
+// a road for the map: its route, and how much of it is built and paved (from this end)
+function roadView(s, t) {
+  const path = roadPath(s, t);
+  if (!path) return null;
+  const r = t.road;
+  return { pts: path.map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]), len: +path.len.toFixed(1), f: r ? Math.min(1, r.done / r.len) : 0, p: r ? Math.min(1, r.paved / r.len) : 0 };
+}
 function economyView(s, clanId) {
   const live = livingClans(s);
   const popOf = (k) => s.settlements.reduce((n, t) => n + (t.clan === k.id ? t.pop : 0), 0);
@@ -3281,7 +3387,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallDone ? t.wallDone : 0, road: t.pop && t.road ? [+(t.road.done / t.road.len).toFixed(3), +(t.road.paved / t.road.len).toFixed(3)] : null, lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
