@@ -730,6 +730,7 @@ function workMul(s, c, p) {
   if (!p) return m;
   const st = stOf(s, p);
   if ((st.tools || 0) >= st.pop * 0.5 && st.pop) m *= 0.85; // enough good tools to go round
+  else if (fxOf(kp(s, p)).work && kp(s, p).techs.knapping && (st.tools || 0) < st.pop * 0.15) m *= 1.15; // making do with bare hands
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
     p.xp = (p.xp || 0) + 0.01;
@@ -751,14 +752,26 @@ const JOBS = {
   builder: { tasks: ['haul', 'build'], ok: (c, st) => !!c.techs.shelter && !st.nomad },
   toolmaker: { tasks: ['craft'], ok: (c) => !!c.techs.knapping },
   healer: { tasks: ['heal'], ok: (c) => !!c.techs.herbalism },
+  tailor: { tasks: ['sew'], ok: (c) => !!c.techs.hides },
+  potter: { tasks: ['pot'], ok: (c, st) => !!c.techs.pottery && !st.nomad },
+  miner: { tasks: ['mine'], ok: (c, st) => !!c.techs.mining && !st.nomad },
+};
+// what each trade uses and what it makes (shown in the side panel)
+const JOB_IO = {
+  gatherer: '→ food', hunter: '→ food, hides', fisher: '→ food', farmer: 'tools → food', herder: '→ milk, meat, wool',
+  forester: '→ wood', builder: 'wood → homes', toolmaker: 'wood (+ ore) → tools', healer: '→ health',
+  tailor: 'hides → clothes', potter: 'wood → pots', miner: '→ ore',
 };
 function jobName(job, c) {
   if (job === 'toolmaker') return c.techs.iron ? 'Smith' : c.techs.copper ? 'Coppersmith' : c.techs.woodworking ? 'Toolmaker' : 'Flint knapper';
   if (job === 'forester') return c.techs.woodworking ? 'Forester' : 'Woodcutter';
   if (job === 'healer') return c.techs.physicians ? 'Physician' : 'Healer';
+  if (job === 'tailor') return c.techs.weaving ? 'Weaver' : 'Tailor';
+  if (job === 'potter') return 'Potter';
+  if (job === 'miner') return 'Miner';
   return { gatherer: 'Gatherer', hunter: 'Hunter', fisher: 'Fisher', farmer: 'Farmer', herder: 'Herder', builder: 'Builder' }[job];
 }
-const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9 };
+const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9, tailor: 10, potter: 11, miner: 12 };
 const nearWaterSt = (s, st) => nearWater(s, Math.floor(st.x), Math.floor(st.y), 12);
 
 // how many of each trade a settlement wants today
@@ -769,7 +782,11 @@ function jobTargets(s, st, adults) {
   const can = (j) => JOBS[j].ok(c, st);
   const homesNeeded = st.homeless > 0 || s.buildings.some((b) => !b.built && b.settle === st.id);
   if (can('builder')) want.builder = homesNeeded ? Math.max(1, n * 0.15) : n * 0.05;
-  want.forester = st.wood < 20 ? n * 0.14 : n * 0.07;
+  // firewood is burned every night, so woodcutters keep pace with the hearths
+  want.forester = st.wood < Math.max(20, st.pop * 2) ? n * 0.16 : n * 0.07;
+  if (can('tailor')) want.tailor = (st.clothes || 0) < st.pop ? Math.max(1, n * 0.07) : n * 0.02;
+  if (can('potter')) want.potter = (st.pots || 0) < st.pop * 0.5 ? Math.max(1, n * 0.05) : n * 0.02;
+  if (can('miner') && c.techs.copper) want.miner = (st.ore || 0) < st.pop * 0.3 ? Math.max(1, n * 0.05) : n * 0.02;
   if (can('toolmaker')) want.toolmaker = Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
   if (can('healer')) want.healer = st.pop >= 8 ? 1 + Math.floor(st.pop / 30) : 0;
   if (can('herder')) want.herder = Math.max(1, st.pop / 10);
@@ -886,6 +903,43 @@ function foodTarget(s, p) {
   return options[0];
 }
 
+const GOODS = ['food', 'wood', 'tools', 'hides', 'clothes', 'pots', 'ore'];
+function goodsOf(s, c) {
+  const g = {};
+  for (const k of GOODS) g[k] = 0;
+  for (const st of s.settlements) if (st.clan === c.id && st.pop) for (const k of GOODS) g[k] += st[k] || 0;
+  return g;
+}
+
+// What people use up each day. Running short hurts: see the cold, spoilage and work rules.
+function useGoods(s, st, c) {
+  const winter = seasonOf(s) === 3;
+  const used = {};
+  if (c.techs.fire) {
+    const fuel = st.pop * (winter ? 0.35 : 0.12) * (st.nomad ? 0.5 : 1);
+    used.wood = Math.min(st.wood, fuel);
+    st.wood -= used.wood;
+  }
+  if (c.techs.hides) {
+    used.clothes = Math.min(st.clothes || 0, st.pop * 0.025);
+    st.clothes = (st.clothes || 0) - used.clothes;
+  }
+  if (c.techs.pottery) {
+    used.pots = (st.pots || 0) * 0.03; // breakage
+    st.pots = (st.pots || 0) - used.pots;
+  }
+  used.tools = (st.tools || 0) * 0.03 / 0.97;
+  st.used = used;
+  const short = [];
+  if (c.techs.fire && st.wood < 1) short.push('firewood');
+  if (c.techs.hides && (st.clothes || 0) < st.pop * 0.5) short.push('clothes');
+  if (c.techs.pottery && (st.pots || 0) < st.pop * 0.3) short.push('pots');
+  if (c.techs.knapping && (st.tools || 0) < st.pop * 0.15) short.push('tools');
+  // the chronicle notes when a big place starts going without
+  if (st.pop >= 10 && st.short) for (const k of short) if (!st.short.includes(k)) log(s, `${st.name} is running out of ${k}.`, 'hurt');
+  st.short = short;
+}
+
 // where a settlement's flocks graze: open grass on its own land, a little way out
 function pasture(s, st) {
   if (!st.pasture || s.tiles[idx(st.pasture.x, st.pasture.y)] !== T.GRASS) {
@@ -951,7 +1005,15 @@ function decide(s, p) {
   // trade work that only the trade does
   const job = p.job;
   if (job === 'herder') options.push({ w: 2.5, task: { type: 'herd', ...pasture(s, st), t: 40 } });
-  if (job === 'toolmaker' && (st.tools || 0) < st.pop * 1.2) options.push({ w: 2.5, task: { type: 'craft', tx: st.x + 1.2, ty: st.y + 0.6 } });
+  if (job === 'toolmaker' && (st.tools || 0) < st.pop * 1.2 && st.wood >= 1) options.push({ w: 2.5, task: { type: 'craft', tx: st.x + 1.2, ty: st.y + 0.6 } });
+  if (job === 'tailor' && (st.hides || 0) >= 2 && (st.clothes || 0) < st.pop * 1.5) options.push({ w: 2.5, task: { type: 'sew', tx: st.x - 1.2, ty: st.y + 0.8 } });
+  if (job === 'potter' && st.wood >= 1 && (st.pots || 0) < st.pop) options.push({ w: 2.5, task: { type: 'pot', tx: st.x + 0.8, ty: st.y - 1.3 } });
+  if (job === 'miner' && (st.ore || 0) < st.pop) {
+    landOf = st.id;
+    const rock = nearestTile(s, st.x + (rnd(s) - 0.5) * 16, st.y + (rnd(s) - 0.5) * 16, (i, x, y) => (s.tiles[i] === T.GRASS || s.tiles[i] === T.SAND) && Math.hypot(x - st.x, y - st.y) > 6 && hash(x >> 2, y >> 2, s.seed + 91) < 0.25 && !onRoad(s, x, y), 12);
+    landOf = 0;
+    if (rock) options.push({ w: 2.5, task: { type: 'mine', tx: rock.x + 0.5, ty: rock.y + 0.5 } });
+  }
   if (job === 'healer') {
     const hurt = s.people.find((q) => q.settle === st.id && q !== p && q.health < 80);
     if (hurt) options.push({ w: 4, task: { type: 'heal', who: hurt.id } });
@@ -1126,6 +1188,7 @@ function act(s, p, task) {
         if (rnd(s) < Math.min(0.97, chance)) {
           s.deer.splice(s.deer.indexOf(d), 1);
           p.carry = { kind: 'food', n: 10 };
+          st.hides = (st.hides || 0) + 1;
           task.stage = 'return';
         } else {
           d.tx = d.x + (rnd(s) - 0.5) * 16; // it got away
@@ -1195,6 +1258,7 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if (--task.t > 0) return false;
       st.herdCare = (st.herdCare || 0) + 1;
+      st.hides = (st.hides || 0) + 0.3; // wool and skins
       addKnowledge(s, 0.25, p, 'farm');
       return true;
     }
@@ -1202,8 +1266,41 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       task.work = (task.work || 0) + 1;
       if (task.work < 30 * workMul(s, kx, p)) return false;
-      st.tools = (st.tools || 0) + (kx.techs.irontools ? 2 : kx.techs.bronzetools ? 1.5 : 1);
+      if (st.wood < 1) return true;
+      st.wood -= 1; // hafts and handles
+      // with ore, metal tools that last far longer; without, stone and bone
+      const metal = kx.techs.copper && (st.ore || 0) >= 1;
+      if (metal) st.ore -= 1;
+      st.tools = (st.tools || 0) + (metal ? (kx.techs.irontools ? 3 : kx.techs.bronzetools ? 2.5 : 2) : 1);
       addKnowledge(s, 0.4, p, 'build');
+      return true;
+    }
+    case 'sew': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + 1;
+      if (task.work < 28 * workMul(s, kx, p)) return false;
+      if ((st.hides || 0) < 2) return true;
+      st.hides -= 2;
+      st.clothes = (st.clothes || 0) + (kx.techs.weaving ? 2 : kx.techs.sewing ? 1.5 : 1);
+      addKnowledge(s, 0.3, p, 'hunt');
+      return true;
+    }
+    case 'pot': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + 1;
+      if (task.work < 26 * workMul(s, kx, p)) return false;
+      if (st.wood < 1) return true;
+      st.wood -= 1; // firing the kiln
+      st.pots = (st.pots || 0) + (kx.techs.kiln ? 3 : 2);
+      addKnowledge(s, 0.3, p, 'build');
+      return true;
+    }
+    case 'mine': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + 1;
+      if (task.work < 34 * workMul(s, kx, p)) return false;
+      st.ore = (st.ore || 0) + (kx.techs.irontools ? 2 : kx.techs.bronzetools ? 1.5 : 1);
+      addKnowledge(s, 0.3, p, 'chop');
       return true;
     }
     case 'plant': {
@@ -1589,6 +1686,12 @@ function dailyEvents(s) {
   }
   // food that comes in without anyone walking for it: snares, and flocks if there are herders to mind them
   assignJobs(s);
+  for (const c of s.clans) {
+    // change over the last full day, for the stores panel
+    const g = goodsOf(s, c);
+    c.goodsDelta = c.goodsPrev ? Object.fromEntries(GOODS.map((k) => [k, g[k] - c.goodsPrev[k]])) : null;
+    c.goodsPrev = g;
+  }
   for (const st of s.settlements) {
     if (!st.pop) continue;
     const c = clanOfSt(s, st);
@@ -1599,6 +1702,7 @@ function dailyEvents(s) {
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care);
     st.herdCare = 0;
     st.tools = (st.tools || 0) * 0.97; // tools wear out
+    useGoods(s, st, c);
   }
   barter(s);
   for (const c of s.clans) {
@@ -2081,26 +2185,34 @@ function step(s) {
     }
   }
   // spoilage
-  for (const st of s.settlements) st.food *= 1 - (0.12 * fxOf(clanOfSt(s, st)).spoil * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
+  for (const st of s.settlements) {
+    const c = clanOfSt(s, st);
+    const potless = c.techs.pottery && (st.pots || 0) < st.pop * 0.3 ? 1.5 : 1; // nothing to keep it in
+    st.food *= 1 - (0.12 * fxOf(c).spoil * potless * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
+  }
 
   // people
   for (const p of [...s.people]) {
     const asleep = p.task && p.task.asleep;
     const kx = kp(s, p);
     const winter = seasonOf(s) === 3, harsh = wx === 'harsh';
+    const home = stOf(s, p);
+    const lit = kx.techs.fire && home.wood >= 1; // no firewood, no fire
+    // without enough clothes the warmth hide working and sewing give is lost
+    const cold = kx.techs.hides && (home.clothes || 0) < home.pop * 0.5 ? Math.min(1, fxOf(kx).cold * 2.5) : fxOf(kx).cold;
     p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1);
     // winter nights: a roof and a fire keep the cold out
-    if (asleep && winter && kx.techs.fire) {
+    if (asleep && winter && lit) {
       const a = ageYears(s, p);
-      p.health -= 0.012 * fxOf(kx).cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
+      p.health -= 0.012 * cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
       if (p.health <= 0) {
         die(s, p, 'the winter cold');
         continue;
       }
     }
     // without fire, nights are cold; clothing helps
-    if (asleep && !kx.techs.fire) {
-      p.health -= 0.03 * fxOf(kx).cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
+    if (asleep && !lit) {
+      p.health -= 0.03 * cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
       if (p.health <= 0) {
         die(s, p, 'the cold');
         continue;
@@ -2197,7 +2309,7 @@ function newPair(s) {
 const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
-  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt',
+  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
 };
 
 function personView(s, p) {
@@ -2231,13 +2343,23 @@ function snapshot(s) {
   };
   const mv = view(main);
   const adults = s.people.filter((p) => ageYears(s, p) >= 16).length;
-  // what the largest group's people do for a living
-  const jobs = {};
+  // what the largest group's people do for a living, and what it has in store
+  const jobs = {}, jobIO = {};
   for (const p of s.people) {
     if (!p.job || s.settlements[p.settle - 1].clan !== main.id) continue;
     const n = jobName(p.job, main);
     jobs[n] = (jobs[n] || 0) + 1;
+    jobIO[n] = JOB_IO[p.job];
   }
+  const g = goodsOf(s, main), delta = main.goodsDelta || {};
+  const cp = clanPop(main);
+  const shortSet = new Set();
+  if (main.techs.fire && g.wood < cp * 0.2) shortSet.add('firewood');
+  if (main.techs.hides && g.clothes < cp * 0.5) shortSet.add('clothes');
+  if (main.techs.pottery && g.pots < cp * 0.3) shortSet.add('pots');
+  if (main.techs.knapping && g.tools < cp * 0.15) shortSet.add('tools');
+  const known = { food: true, wood: true, tools: !!main.techs.knapping, hides: !!main.techs.hides || g.hides > 0, clothes: !!main.techs.hides, pots: !!main.techs.pottery, ore: !!main.techs.mining };
+  const stores = GOODS.filter((k) => known[k]).map((k) => ({ k, n: Math.floor(g[k]), d: Math.round(delta[k] || 0), short: shortSet.has(k === 'wood' ? 'firewood' : k) }));
   return {
     seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
@@ -2246,7 +2368,7 @@ function snapshot(s) {
     settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
-    jobs,
+    jobs, jobIO, stores,
     research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,
     hasFire: s.clans.some((c) => c.techs.fire),
     tech: s.clans.map(view), // one entry per tribe group
