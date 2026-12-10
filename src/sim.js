@@ -769,8 +769,16 @@ function walk(s, p, tx, ty) {
     p.path = null;
     return true;
   }
-  p.x += (dx / d) * v;
-  p.y += (dy / d) * v;
+  const nx = p.x + (dx / d) * v, ny = p.y + (dy / d) * v;
+  // a moving target can pull the straight way over water after the route was planned: plan again
+  if (!p.path.length && s.tiles[idx(Math.floor(nx), Math.floor(ny))] === T.WATER && s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] !== T.WATER && !canBoat(kp(s, p))) {
+    if (p.wetWait > s.tick) return false;
+    p.path = findPath(s, p.x, p.y, tx, ty, false) || [];
+    if (!p.path.length) p.wetWait = s.tick + 20; // no dry way there: wait a while before looking again
+    return false;
+  }
+  p.x = nx;
+  p.y = ny;
   return false;
 }
 
@@ -1043,6 +1051,27 @@ function crowdOf(s, st) {
   const pooled = c.capPop / c.cap;
   return Math.max(pooled, local * (c.techs.wheel ? 0.35 : 0.5));
 }
+// ---------- births and deaths ----------
+// The chance of dying within a year, by age, before hunger, cold, sickness and war are counted:
+// about what parish records and studies of farming and foraging peoples show before modern
+// medicine. A fifth of babies die in their first year and many more before five; adults die now and
+// then of wounds, falls and fevers; from fifty the old die more every year. Fire, hides, weaving,
+// midwives, medicine and physicians all lower it; hunger raises it, and a baby whose mother has
+// died is in great danger unless there are goats or cows to give milk.
+function hazard(a) {
+  if (a < 1) return 0.2;
+  if (a < 5) return 0.045;
+  if (a < 15) return 0.01;
+  return 0.007 + 0.00012 * Math.exp(0.095 * a);
+}
+// chance a married woman conceives in a season (a quarter of a year) when she is not nursing
+const CONCEIVE = +(process.env.CONCEIVE || 0.3);
+// Mothers nurse for years, and rarely conceive while they do. Foragers have little soft food for a
+// toddler, so children come about four years apart; porridge and animal milk let farmers wean sooner.
+const nursingYears = (c) => (c.techs.farming ? (c.techs.husbandry ? 1.4 : 1.7) : 2.6);
+// childbirth was dangerous: about one birth in a hundred killed the mother
+const birthRisk = (c, here) => 0.01 * (c.techs.midwifery ? 0.6 : 1) * (c.techs.medicine ? 0.8 : 1) * (here ? 0.8 : 1);
+
 // fewer children as the land fills up
 const crowdBirth = (k) => (k <= 0.7 ? 1 : Math.max(0.05, 1 - (k - 0.7) * 2.4));
 // a ceiling far above where the land stops most worlds, so the simulation stays quick on any PC
@@ -1831,8 +1860,10 @@ function act(s, p, task) {
     case 'follow': {
       const m = byId(s, task.who);
       if (!m) return true;
-      const ox = m.x + 0.6, oy = m.y + 0.4, dry = inMap(Math.floor(ox), Math.floor(oy)) && s.tiles[idx(Math.floor(ox), Math.floor(oy))] !== T.WATER;
-      walk(s, p, dry ? ox : m.x, dry ? oy : m.y);
+      const ox = m.x + 0.6, oy = m.y + 0.4, dryAt = (x, y) => inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER;
+      // children wait on the bank while their mother wades in to fish
+      if (dryAt(ox, oy)) walk(s, p, ox, oy);
+      else if (dryAt(m.x, m.y)) walk(s, p, m.x, m.y);
       return --task.t <= 0;
     }
     case 'wander':
@@ -2817,10 +2848,29 @@ function dailyEvents(s) {
   const pop = s.people.length;
   const fertile = s.fertilityUntil > s.tick ? 3 : 1;
   // pairing
-  const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 50);
+  // women marry from 16, men a little later once they can keep a family; widows and widowers marry again
+  const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= (p.sex === 'f' ? 16 : 18) && ageYears(s, p) < 50 && !(p.mourning > s.tick));
   for (const p of single) {
     if (p.partner || rnd(s) > 0.08) continue;
-    const match = single.find((q) => q !== p && !q.partner && q.sex !== p.sex && q.settle === p.settle && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12);
+    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12;
+    let match = single.find((q) => ok(q) && q.settle === p.settle);
+    if (!match && p.settle && rnd(s) < 0.5) {
+      // nobody suitable at home: a match from a nearby place of their own people
+      const here = stOf(s, p);
+      match = single.find((q) => ok(q) && q.settle && q.settle !== p.settle && s.settlements[q.settle - 1].clan === here.clan && !s.settlements[q.settle - 1].nomad && !here.nomad && Math.hypot(s.settlements[q.settle - 1].x - here.x, s.settlements[q.settle - 1].y - here.y) < 30 && (canBoat(clanOfSt(s, here)) || regionAt(s, s.settlements[q.settle - 1].x, s.settlements[q.settle - 1].y) === regionAt(s, here.x, here.y)));
+      if (match) {
+        // the bride goes to live in her husband's village, with any young children she has
+        const [bride, groom] = p.sex === 'f' ? [p, match] : [match, p];
+        const from = stOf(s, bride), to = stOf(s, groom);
+        for (const q of [bride, ...s.people.filter((c) => c.mother === bride.id && ageYears(s, c) < 12 && c.settle === bride.settle)]) {
+          q.settle = groom.settle;
+          q.home = null;
+          q.task = null;
+          q.path = null;
+        }
+        if (rnd(s) < 0.4) log(s, `${bride.name} of ${from.name} married ${groom.name} and went to live in ${to.name}.`, 'love');
+      }
+    }
     if (match) {
       p.partner = match.id;
       match.partner = p.id;
@@ -2863,31 +2913,40 @@ function dailyEvents(s) {
   }
   // conception
   for (const p of s.people) {
-    if (p.sex !== 'f' || !p.partner || p.pregnantUntil > 0) continue;
+    if (p.sex !== 'f' || !p.partner || p.pregnantUntil > 0 || p.nursingUntil > s.tick) continue; // nursing mothers rarely conceive
     const st = stOf(s, p);
     const foodPer = st.food / Math.max(1, st.pop);
     const a = ageYears(s, p);
-    if (a < 16 || a > 42) continue;
+    if (a < 16 || a > 45) continue;
     const kx = clanOfSt(s, st);
-    let chance = 0.055 * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(kx).birth;
-    if (foodPer < 3) chance *= 0.25;
+    let chance = CONCEIVE * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(kx).birth;
+    if (a > 40) chance *= 0.3;
+    else if (a > 35) chance *= 0.65;
+    if (foodPer < 3) chance *= 0.25; // hungry women conceive less
     else if (foodPer > 10) chance *= 1.2;
     if (kx.techs.shelter && !p.home && !st.nomad) chance *= 0.4;
-    if (p.children >= 5) chance *= 0.35;
     if (p.content != null) chance *= 0.7 + p.content / 160; // hope for the future
     if (!st.nomad) chance *= crowdBirth(crowdOf(s, st));
     chance *= roomLeft(pop);
-    if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.4);
+    if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.75); // nine months
   }
   // natural death
+  const healers = new Set(s.people.filter((p) => p.job === 'healer').map((p) => p.settle));
   for (const p of [...s.people]) {
     const a = ageYears(s, p);
     const kx = kp(s, p);
-    let q = 0.0004 * Math.exp((a - 30) / 8);
-    if (a < 5) q += 0.0015 * fxOf(kx).infant * (kx.techs.fire ? 1 : 2.5);
-    q *= fxOf(kx).death;
-    q *= Math.pow(0.85, lvl(s, 'health'));
-    if (rnd(s) < q) die(s, p, a > 50 ? 'old age' : 'illness');
+    let h = hazard(a);
+    if (a < 5) {
+      h *= (0.5 + 0.5 * fxOf(kx).infant) * (kx.techs.fire ? 1 : 1.8); // knowledge helps, but most of what killed babies stayed out of reach
+      const st = stOf(s, p);
+      if (st.food / Math.max(1, st.pop) < 3) h *= 1.6; // hungry mothers, thin milk
+      // a baby whose mother has died needs another woman's milk, or a goat's
+      if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
+      if (healers.has(p.settle)) h *= 0.9;
+    }
+    else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
+    h *= Math.pow(0.85, lvl(s, 'health'));
+    if (rnd(s) < 1 - Math.pow(1 - Math.min(0.95, h), 1 / 4)) die(s, p, a >= 55 ? 'old age' : a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever']));
   }
   // food that comes in without anyone walking for it: snares, and flocks if there are herders to mind them
   assignJobs(s);
@@ -2918,6 +2977,7 @@ function dailyEvents(s) {
   watchFish(s);
   soilDay(s);
   capacityDay(s);
+  demoDay(s);
   sicknessDay(s);
   conflictDay(s);
   rebuildHomes(s);
@@ -3349,6 +3409,16 @@ function die(s, p, cause) {
     if (lost > r.cost * 0.02) log(s, `Part of what the ${c.name} were learning about ${r.name} was lost with ${p.name}.`, 'death');
   }
   c.deathsToday = (c.deathsToday || 0) + 1;
+  tallyDeath(s, c, p, ageYears(s, p));
+  if (p.nursingUntil > s.tick) p.nursingUntil = 0;
+  const mum = a < 3 && byId(s, p.mother);
+  if (mum && mum.nursingUntil > s.tick) mum.nursingUntil = 0; // a mother who loses her baby soon conceives again
+  // the house passes to the partner, or else the eldest child living in it
+  for (const b of s.buildings) {
+    if (b.owner !== p.id) continue;
+    const heir = s.people.filter((q) => q.home === b.id && q !== p && (q.id === p.partner || q.mother === p.id || q.father === p.id)).sort((x, y) => (x.id === p.partner ? -1 : y.id === p.partner ? 1 : x.born - y.born))[0];
+    b.owner = heir ? heir.id : null;
+  }
   // what they owned passes to their partner or children
   if (p.wealth > 0) {
     const heirs = s.people.filter((q) => q.id === p.partner || q.mother === p.id || q.father === p.id);
@@ -3356,7 +3426,10 @@ function die(s, p, cause) {
   }
   if (p.partner) {
     const q = byId(s, p.partner);
-    if (q) q.partner = null;
+    if (q) {
+      q.partner = null;
+      q.mourning = s.tick + YEAR; // a year before they marry again
+    }
   }
   log(s, `${p.name} died of ${cause} at ${a}.`, 'death');
   if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
@@ -3369,7 +3442,9 @@ function die(s, p, cause) {
 function birth(s, mother) {
   mother.pregnantUntil = -1;
   const father = byId(s, mother.partner);
-  const twins = rnd(s) < 0.04 ? 2 : 1;
+  const kx = kp(s, mother);
+  mother.nursingUntil = s.tick + Math.floor(YEAR * nursingYears(kx));
+  const twins = rnd(s) < 0.015 ? 2 : 1;
   for (let k = 0; k < twins; k++) {
     const sex = rnd(s) < 0.5 ? 'f' : 'm';
     const c = addPerson(s, sex, s.tick, mother, father);
@@ -3379,6 +3454,33 @@ function birth(s, mother) {
     s.born++;
     s.generation = Math.max(s.generation, c.gen);
     log(s, `${c.name} was born to ${mother.name}${father ? ` and ${father.name}` : ''}.`, 'birth');
+    tallyBirth(s, kx);
+  }
+  if (rnd(s) < birthRisk(kx, s.people.some((p) => p.job === 'healer' && p.settle === mother.settle))) die(s, mother, 'childbirth');
+}
+// a clan's record of births and deaths over roughly the last twenty years, for the People screen
+function demoOf(c) {
+  return (c.demo = c.demo || { born: 0, infant: 0, child: 0, died: 0, ageSum: 0, mothers: 0, kids: 0 });
+}
+function tallyBirth(s, c) {
+  demoOf(c).born++;
+}
+function tallyDeath(s, c, p, a) {
+  const d = demoOf(c);
+  d.died++;
+  d.ageSum += a;
+  if (a < 1) d.infant++;
+  if (a < 15) d.child++;
+  if (p.sex === 'f' && a >= 45) {
+    d.mothers++;
+    d.kids += p.children || 0;
+  }
+}
+function demoDay(s) {
+  // older records fade, so the numbers follow how things are now (about twenty years)
+  for (const c of s.clans) {
+    const d = demoOf(c);
+    for (const k of Object.keys(d)) d[k] *= 0.9875;
   }
 }
 
@@ -3769,6 +3871,18 @@ function economyView(s, clanId) {
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
       jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), content: Math.round(v.content / v.n) })).sort((a, b) => b.wealth - a.wealth),
+      life: (() => {
+        const d = demoOf(c), all = s.people.filter((p) => ids.has(p.settle)), ages = all.map((p) => ageYears(s, p));
+        return {
+          born: Math.round(d.born), died: Math.round(d.died),
+          infant: d.born >= 3 ? Math.round((100 * d.infant) / d.born) : null,
+          reach15: d.born >= 3 ? Math.max(0, Math.round(100 - (100 * d.child) / d.born)) : null,
+          life: d.died >= 3 ? Math.round(d.ageSum / d.died) : null,
+          kids: d.mothers >= 1 ? +(d.kids / d.mothers).toFixed(1) : null,
+          children: ages.filter((a) => a < 15).length, adults: ages.filter((a) => a >= 15 && a < 60).length, old: ages.filter((a) => a >= 60).length,
+          spacing: nursingYears(c), wed: all.filter((p) => p.partner && ageYears(s, p) >= 16).length,
+        };
+      })(),
     },
     towns: sts
       .slice()

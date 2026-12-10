@@ -104,6 +104,25 @@ const Economy = (() => {
     s1.appendChild(s1a);
     s1.appendChild(el('p', 'muted small-text', `The richest tenth hold ${p.topShare}% of all savings. People earn by what they make, spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
     box.appendChild(s1);
+    const L = p.life;
+    if (L) {
+      const sl = section('Births and deaths', 'about the last twenty years');
+      const g = el('div', 'e-facts');
+      const fact = (k, val) => {
+        const d = el('div');
+        d.append(el('span', 'muted', k), el('b', '', val));
+        g.appendChild(d);
+      };
+      fact('Babies who die in their first year', L.infant == null ? '·' : `${L.infant}%`);
+      fact('Children who live to 15', L.reach15 == null ? '·' : `${L.reach15}%`);
+      fact('Average age at death', L.life == null ? '·' : `${L.life}`);
+      fact('Children a woman has', L.kids == null ? '·' : `${L.kids}`);
+      fact('Children · adults · over 60', `${L.children} · ${L.adults} · ${L.old}`);
+      fact('Years between children', `about ${Math.round(L.spacing + 1)}`);
+      sl.appendChild(g);
+      sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child.'));
+      box.appendChild(sl);
+    }
     const s2 = section('Trades', 'average savings and mood');
     s2.appendChild(table(['Trade', 'People', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
     box.appendChild(s2);
