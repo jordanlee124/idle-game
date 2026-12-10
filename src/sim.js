@@ -3044,16 +3044,9 @@ function planHut(s, st) {
   const have = new Set(s.buildings.filter((b) => b.settle === st.id).map((b) => b.type));
   const next = CIVIC.find((c) => !have.has(c.kind) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)));
   if (!next) return;
-  const pl = planOf(s, st);
-  // in a town a public building fronts a street
-  const front = pl ? (x, y) => N4.some(([a, b]) => builtStreet(st, x + a, y + b)) : null;
-  const both = (f) => (x, y) => (!front || front(x, y)) && (!f || f(x, y));
-  const find = () =>
-    next.water
-      ? nearestTile(s, st.x, st.y, free(2.5, 14, both((x, y) => nearWater(s, x, y, 1))), 14)
-      : nearestTile(s, pl ? st.x : st.x + (rnd(s) - 0.5) * 3, pl ? st.y : st.y + (rnd(s) - 0.5) * 3, free(2.5, pl ? Math.max(9, pl.R) : 9, both(null)), pl ? Math.ceil(pl.R) + 2 : 10) || // in a town, as near the square as it will go
-        (pl ? nearestTile(s, st.x, st.y, free(2.5, 9), 10) : null);
-  if (!placeWithAccess(s, st, find, (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }))) st.hutWait = s.tick + 200;
+  const b = placeWithAccess(s, st, () => civicSite(s, st, next.kind), (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }));
+  if (b) clearPlot(s, b);
+  else st.hutWait = s.tick + 200;
 }
 
 // ---- farms stay outside the walls ----
@@ -3378,9 +3371,48 @@ function grandfatherWorks(s) {
 
 // ---- road access: every building fronts a street, a road or a lane ----
 const N4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-// does this tile have a street, road or lane right beside it?
-const streetSide = (s, x, y) => N4.some(([a, b]) => onRoad(s, x + a, y + b));
-const hasAccess = (s, b) => lanesNow(s).owners.has(b.id) || streetSide(s, b.x, b.y);
+// does this tile have a street, road or lane right beside it? (a public building: beside its plot)
+const streetSide = (s, x, y, big) => (big ? N4.concat(RIM) : N4).some(([a, b]) => onRoad(s, x + a, y + b));
+const hasAccess = (s, b) => lanesNow(s).owners.has(b.id) || streetSide(s, b.x, b.y, isCivic(b));
+// A public building stands on a plot of 3 by 3 tiles (a house on one): the plot is cleared of trees,
+// kept off every street, road and lane, a tile clear of homes and clear of other public buildings' plots.
+const isCivic = (b) => !!(b.type && b.type !== 'hut');
+const FOOT = [], RIM = [];
+for (let c = -1; c <= 1; c++) for (let a = -1; a <= 1; a++) FOOT.push([a, c]);
+for (let k = -1; k <= 1; k++) RIM.push([k, -2], [k, 2], [-2, k], [2, k]);
+const civicOnRoad = (s, b) => FOOT.some(([a, c]) => onRoad(s, b.x + a, b.y + c));
+function civicFree(s, x, y, homeGap) {
+  for (const [a, c] of FOOT) {
+    if (!inMap(x + a, y + c)) return false;
+    const t = s.tiles[idx(x + a, y + c)];
+    if (t !== T.GRASS && t !== T.BUSH && t !== T.TREE) return false;
+  }
+  if (FOOT.some(([a, c]) => onRoad(s, x + a, y + c))) return false;
+  return !s.buildings.some((o) => Math.abs(o.x - x) < (isCivic(o) ? 3 : homeGap) && Math.abs(o.y - y) < (isCivic(o) ? 3 : homeGap));
+}
+// where a public building goes: in a town as near the square as it will go with a street along its plot;
+// a watermill by the water; in a village near the fire
+function civicSite(s, st, kind) {
+  const pl = planOf(s, st), water = (CIVIC.find((c) => c.kind === kind) || {}).water;
+  const rim = (x, y) => RIM.some(([a, c]) => builtStreet(st, x + a, y + c));
+  const ok = (maxD, front) => (i, x, y) => {
+    const d = Math.hypot(x - st.x, y - st.y);
+    if (d < 2.5 || d > maxD) return false;
+    if (water && !nearWater(s, x, y, 2)) return false;
+    if (front && !rim(x, y)) return false;
+    return civicFree(s, x, y, pl ? 2 : 3);
+  };
+  if (water) return nearestTile(s, st.x, st.y, ok(14, !!pl), 14) || (pl ? nearestTile(s, st.x, st.y, ok(14, false), 14) : null);
+  if (pl) return nearestTile(s, st.x, st.y, ok(pl.R + 3, true), Math.ceil(pl.R) + 4) || nearestTile(s, st.x, st.y, ok(14, false), 14);
+  return nearestTile(s, st.x + (rnd(s) - 0.5) * 3, st.y + (rnd(s) - 0.5) * 3, ok(9, false), 10) || nearestTile(s, st.x, st.y, ok(14, false), 14);
+}
+// the trees and scrub on a new public building's plot are cleared
+function clearPlot(s, b) {
+  for (const [a, c] of FOOT) {
+    const i = idx(b.x + a, b.y + c);
+    if (inMap(b.x + a, b.y + c) && (s.tiles[i] === T.TREE || s.tiles[i] === T.BUSH)) setTile(s, i, T.GRASS, 0);
+  }
+}
 
 // Try a few sites; keep the first that already fronts a street or can be joined to one by a lane.
 function placeWithAccess(s, st, find, make) {
@@ -3423,12 +3455,13 @@ function addLane(s, st, b) {
   for (const [tx, ty] of opts.slice(0, 6)) {
     const len = Math.hypot(tx - cx, ty - cy);
     if (len > 30) break;
-    if (len < 0.9) return false; // already right at the network
-    // the path leaves from the side of the house that faces where it goes
-    const ux = (tx - cx) / len, uy = (ty - cy) / len;
-    const seg = [cx + ux * 0.75, cy + uy * 0.75, tx, ty];
-    let clear = others.every((o) => segDist(o.x + 0.5, o.y + 0.5, seg) >= 0.7);
-    for (let t = 0.75; t <= len && clear; t += 0.3) {
+    // the path leaves from the side of the house that faces where it goes (from the edge of a public building's plot)
+    const ux = (tx - cx) / Math.max(len, 0.01), uy = (ty - cy) / Math.max(len, 0.01);
+    const r0 = isCivic(b) ? 2.05 / Math.max(Math.abs(ux), Math.abs(uy)) : 0.75;
+    if (len < r0 + 0.15) return false; // already right at the network
+    const seg = [cx + ux * r0, cy + uy * r0, tx, ty];
+    let clear = others.every((o) => segDist(o.x + 0.5, o.y + 0.5, seg) >= (isCivic(o) ? 2 : 0.7));
+    for (let t = r0; t <= len && clear; t += 0.3) {
       const x = Math.floor(cx + ux * t), y = Math.floor(cy + uy * t);
       if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER) clear = false;
     }
@@ -3454,7 +3487,7 @@ function ensureAccess(s) {
     if (!st.lanes) continue;
     st.lanes = st.lanes.filter((l) => {
       const b = ids.get(l.b);
-      return b && b.settle === st.id && Math.hypot(b.x + 0.5 - l.x1, b.y + 0.5 - l.y1) < 0.8;
+      return b && b.settle === st.id && Math.hypot(b.x + 0.5 - l.x1, b.y + 0.5 - l.y1) < (isCivic(b) ? 3 : 0.8);
     });
   }
   laneCache.delete(s);
@@ -3470,11 +3503,14 @@ function ensureAccess(s) {
     avoid = new Set();
     let spot = null;
     for (let k = 0; k < 4 && !spot; k++) {
-      const c = b.type && b.type !== 'hut' ? nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && !onRoad(s, x, y) && Math.hypot(x - st.x, y - st.y) > 2.5 && !s.buildings.some((o) => Math.abs(o.x - x) < 2 && Math.abs(o.y - y) < 2), 16) : homeSite(s, st, (minD, maxD) => (i, x, y) => s.tiles[i] === T.GRASS && !onRoad(s, x, y) && Math.hypot(x - st.x, y - st.y) >= minD && Math.hypot(x - st.x, y - st.y) <= maxD && !s.buildings.some((o) => Math.abs(o.x - x) < 3 && Math.abs(o.y - y) < 3));
+      const c = isCivic(b) ? civicSite(s, st, b.type) : homeSite(s, st, (minD, maxD) => (i, x, y) => s.tiles[i] === T.GRASS && !onRoad(s, x, y) && Math.hypot(x - st.x, y - st.y) >= minD && Math.hypot(x - st.x, y - st.y) <= maxD && !s.buildings.some((o) => Math.abs(o.x - x) < 3 && Math.abs(o.y - y) < 3));
       if (!c) break;
       b.x = c.x;
       b.y = c.y;
-      if (hasAccess(s, b) || addLane(s, st, b)) spot = c;
+      if (hasAccess(s, b) || addLane(s, st, b)) {
+        spot = c;
+        if (isCivic(b)) clearPlot(s, b);
+      }
       else avoid.add(idx(c.x, c.y));
     }
     avoid = null;
@@ -3511,7 +3547,7 @@ function homeSite(s, st, free) {
       const spot = nearestTile(s, b.x + (rnd(s) - 0.5) * 4, b.y + (rnd(s) - 0.5) * 4, (i, x, y) => {
         if (s.tiles[i] !== T.GRASS) return false;
         const d = Math.hypot(x - st.x, y - st.y);
-        return d > 2.5 && d < 30 && !onRoad(s, x, y) && !s.buildings.some((o) => Math.abs(o.x - x) < 2 && Math.abs(o.y - y) < 2);
+        return d > 2.5 && d < 30 && !onRoad(s, x, y) && !s.buildings.some((o) => Math.abs(o.x - x) < (isCivic(o) ? 3 : 2) && Math.abs(o.y - y) < (isCivic(o) ? 3 : 2));
       }, 4);
       if (spot) return spot;
     }
@@ -3525,8 +3561,27 @@ function replanTowns(s) {
     if (!st.pop) continue;
     const pl = planOf(s, st);
     const mine = s.buildings.filter((b) => b.settle === st.id && b.built);
-    // anything standing on a street or road is pulled down and rebuilt first
-    const blocking = mine.filter((b) => onRoad(s, b.x, b.y));
+    // anything standing on a street or road is pulled down and rebuilt first; a public building whose
+    // plot a street or road now crosses is rebuilt on a clear plot, one a day
+    const blocking = mine.filter((b) => !isCivic(b) && onRoad(s, b.x, b.y));
+    for (const civ of mine.filter((b) => isCivic(b) && !(b.moveWait > s.tick) && civicOnRoad(s, b)).slice(0, 2)) {
+      const saved = { x: civ.x, y: civ.y };
+      civ.x = -99;
+      landOf = st.id;
+      const spot = civicSite(s, st, civ.type);
+      landOf = 0;
+      civ.x = spot ? spot.x : saved.x;
+      civ.y = spot ? spot.y : saved.y;
+      if (!spot) {
+        civ.moveWait = s.tick + DAY * 4; // nowhere clear yet: look again in a while
+        continue;
+      }
+      dropLane(s, civ);
+      if (!hasAccess(s, civ)) addLane(s, st, civ);
+      clearPlot(s, civ);
+      st.wood = Math.max(0, st.wood - 6);
+      break;
+    }
     // homes inside the plan that do not front a street are rebuilt along one
     const backlot = pl ? mine.filter((b) => (!b.type || b.type === 'hut') && !blocking.includes(b) && Math.hypot(b.x + 0.5 - st.x, b.y + 0.5 - st.y) <= pl.R + 1 && !N4.some(([a, c]) => onStreet(st, pl, b.x + a, b.y + c))) : [];
     // then, in a town, homes out beyond the streets move into the blocks
@@ -4223,7 +4278,10 @@ function yardsOf(s) {
   const hit = yardCache.get(s);
   if (hit && hit.key === key) return hit.map;
   const map = new Map(), taken = new Set();
-  for (const b of s.buildings) taken.add(idx(b.x, b.y));
+  for (const b of s.buildings) {
+    if (!isCivic(b)) taken.add(idx(b.x, b.y));
+    else for (const [a, c] of FOOT) if (inMap(b.x + a, b.y + c)) taken.add(idx(b.x + a, b.y + c));
+  }
   for (const b of s.buildings) {
     if (!b.built || (b.type && b.type !== 'hut')) continue;
     const st = s.settlements[b.settle - 1];

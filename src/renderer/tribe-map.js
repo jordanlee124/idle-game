@@ -645,12 +645,12 @@ const TribeMap = (() => {
         }
         return;
       }
-      case 'mill': { // mill house with a turning water wheel
-        const w = s * 1.5;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, wall);
-        roofPitched(cx, cy, w * 0.9, w * 0.9, '#9a7a44', '#7a5e32');
-        const wx = cx + w * 0.75, wy = cy, wr = s * 0.6;
+      case 'mill': { // mill house with a turning water wheel at its side
+        const w = s * 1.3, mx = cx - s * 0.3;
+        rect(mx - w / 2 + s * 0.15, cy - w / 2 + s * 0.18, w, w, 'rgba(0,0,0,0.3)');
+        rect(mx - w / 2, cy - w / 2, w, w, wall);
+        roofPitched(mx, cy, w * 0.9, w * 0.9, '#9a7a44', '#7a5e32');
+        const wx = mx + w / 2 + s * 0.45, wy = cy, wr = s * 0.55;
         ctx.strokeStyle = '#5a4228';
         ctx.lineWidth = Math.max(1, s * 0.1);
         ctx.beginPath();
@@ -681,11 +681,14 @@ const TribeMap = (() => {
   }
 
   // Which way a town home faces: towards the nearest street or the square. Worked out once per home and plan.
+  const STREET_HW = [0.425, 0.5]; // half the drawn width of a lane and of a main street, in tiles
   const faceCache = new Map();
   function segsOf(pl) {
     if (pl._segs) return pl._segs;
     const out = [];
-    for (const l of pl.lines) for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1]]);
+    pl.lines.forEach((l, k) => {
+      for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], STREET_HW[k < (pl.wide || 0) ? 1 : 0]]);
+    });
     return (pl._segs = out);
   }
   function facing(st, pl, x, y) {
@@ -693,35 +696,393 @@ const TribeMap = (() => {
     if (d > pl.R + 1.2) return null; // outskirts keep their own look
     const key = `${x},${y}|${pl.key}`;
     if (faceCache.has(key)) return faceCache.get(key);
-    let best = d - pl.sq, fx = -dx / d, fy = -dy / d; // the square: face the centre
-    for (const [x1, y1, x2, y2] of segsOf(pl)) {
+    let best = d - pl.sq, hw = 0.2, fx = -dx / d, fy = -dy / d; // the square: face the centre
+    for (const [x1, y1, x2, y2, w] of segsOf(pl)) {
       const vx = x2 - x1, vy = y2 - y1, l = vx * vx + vy * vy;
       const t = l ? Math.max(0, Math.min(1, ((x - x1) * vx + (y - y1) * vy) / l)) : 0;
       const px = x1 + vx * t, py = y1 + vy * t, g = Math.hypot(x - px, y - py);
       if (g < best && g > 0.01) {
         best = g;
+        hw = w;
         fx = (px - x) / g;
         fy = (py - y) / g;
       }
     }
-    // too far from any street to face one; otherwise the house is drawn set back a house's depth from
-    // the street's middle, so homes on a slanting street stand in a row along it, not in steps
-    const off = Math.max(-0.3, Math.min(0.5, best - 0.95));
-    const r = best > 2.5 ? null : { r: Math.atan2(fy, fx) - Math.PI / 2, ox: fx * off, oy: fy * off };
+    // too far from any street to face one
+    const r = best > 2.5 ? null : { r: Math.atan2(fy, fx) - Math.PI / 2, fx, fy, best, hw };
     if (faceCache.size > 20000) faceCache.clear();
     faceCache.set(key, r);
     return r;
   }
+
+  // ---- every building drawn inside its own plot ----
+  // Houses are drawn bigger than a tile and turned to face their street, so left alone they would
+  // overlap each other and spill over streets and roads. Whenever the buildings, plans or roads change,
+  // each building is given its drawn place: where it would like to stand first (set back from its street
+  // in line with its neighbours), then back on its own tile, then turned square, and only then a little
+  // smaller, until it touches no street, road or other building. Big public buildings go first, then the
+  // homes nearest a street, then the rest; then the yards behind the homes, where there is room.
+  const FIT_CELL = 4;
+  const fit = { staticKey: null, snap: null, at: new Map(), yards: new Map(), sets: new Map(), oldRuns: new Map(), ver: 0, miss: 0, ms: 0, grid: new Map() };
+  const HOME_W = [0.72, 0.94, 0.98];
+  // half width, half depth and the shift of the drawn middle (all in tiles) of each public building
+  const CIVIC_BOX = {
+    well: [0.7, 0.62, 0, 0], shrine: [0.93, 0.93, 0, 0], granary: [0.76, 0.76, 0, 0], kiln: [0.7, 0.7, 0, 0],
+    forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [0.9, 0.85, 0, 0],
+    mill: [1.175, 0.68, 0.225, 0], school: [1.0, 1.0, 0, 0],
+  };
+  // a village home at full size, by how it is built (a flat-roofed mud house has its front wall below)
+  const HUT_BOX = { hide: [0.85, 0.85, 0, 0], mud: [0.7225, 0.8375, 0, 0.115], stone: [0.765, 0.7725, 0, 0.135] };
+  const FIT_K = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
+  let fitStamp = 0;
+  function obb(px, py, rot, b, k) {
+    const c = Math.cos(rot), sn = Math.sin(rot);
+    return { x: px + (b[2] * c - b[3] * sn) * k, y: py + (b[2] * sn + b[3] * c) * k, c, s: sn, hx: b[0] * k, hy: b[1] * k, q: 0 };
+  }
+  function obbHit(a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const ax = [a.c, a.s, -a.s, a.c, b.c, b.s, -b.s, b.c];
+    for (let i = 0; i < 8; i += 2) {
+      const ux = ax[i], uy = ax[i + 1];
+      const ra = a.hx * Math.abs(a.c * ux + a.s * uy) + a.hy * Math.abs(-a.s * ux + a.c * uy);
+      const rb = b.hx * Math.abs(b.c * ux + b.s * uy) + b.hy * Math.abs(-b.s * ux + b.c * uy);
+      if (Math.abs(dx * ux + dy * uy) >= ra + rb - 0.005) return false;
+    }
+    return true;
+  }
+  // how far a box is from a line (0 when the line crosses it); the box is centred at 0,0, unturned
+  function segAabb(ax, ay, bx, by, hx, hy) {
+    let t0 = 0, t1 = 1, hit = true;
+    const P = [ax - bx, bx - ax, ay - by, by - ay], Q = [ax + hx, hx - ax, ay + hy, hy - ay];
+    for (let i = 0; i < 4 && hit; i++) {
+      if (P[i] === 0) {
+        if (Q[i] < 0) hit = false;
+      } else {
+        const r = Q[i] / P[i];
+        if (P[i] < 0) {
+          if (r > t1) hit = false;
+          else if (r > t0) t0 = r;
+        } else if (r < t0) hit = false;
+        else if (r < t1) t1 = r;
+      }
+    }
+    if (hit) return 0;
+    const pb = (px, py) => Math.hypot(Math.max(Math.abs(px) - hx, 0), Math.max(Math.abs(py) - hy, 0));
+    let d = Math.min(pb(ax, ay), pb(bx, by));
+    for (const [cx, cy] of [[hx, hy], [-hx, hy], [hx, -hy], [-hx, -hy]]) d = Math.min(d, segDistXY(cx, cy, ax, ay, bx, by));
+    return d;
+  }
+  const toLocal = (o, x, y) => [(x - o.x) * o.c + (y - o.y) * o.s, -(x - o.x) * o.s + (y - o.y) * o.c];
+  function gridAdd(o, x0, y0, x1, y1) {
+    o.cells = [];
+    for (let gy = Math.floor(y0 / FIT_CELL); gy <= Math.floor(y1 / FIT_CELL); gy++)
+      for (let gx = Math.floor(x0 / FIT_CELL); gx <= Math.floor(x1 / FIT_CELL); gx++) {
+        const k = gy * 1000 + gx;
+        let a = fit.grid.get(k);
+        if (!a) fit.grid.set(k, (a = []));
+        a.push(o);
+        o.cells.push(k);
+      }
+  }
+  function gridDrop(o) {
+    for (const k of o.cells) {
+      const a = fit.grid.get(k);
+      const i = a ? a.indexOf(o) : -1;
+      if (i >= 0) a.splice(i, 1);
+    }
+  }
+  const reach = (o) => Math.hypot(o.hx, o.hy);
+  function putSeg(g) {
+    gridAdd({ seg: g, q: 0 }, Math.min(g[0], g[2]) - g[4], Math.min(g[1], g[3]) - g[4], Math.max(g[0], g[2]) + g[4], Math.max(g[1], g[3]) + g[4]);
+  }
+  function near(x, y, r, fn) {
+    const stamp = ++fitStamp;
+    for (let gy = Math.floor((y - r) / FIT_CELL); gy <= Math.floor((y + r) / FIT_CELL); gy++)
+      for (let gx = Math.floor((x - r) / FIT_CELL); gx <= Math.floor((x + r) / FIT_CELL); gx++) {
+        const a = fit.grid.get(gy * 1000 + gx);
+        if (!a) continue;
+        for (const o of a) {
+          if (o.q === stamp) continue;
+          o.q = stamp;
+          if (fn(o)) return true;
+        }
+      }
+    return false;
+  }
+  // does this box touch a street, a road, the square or a building already placed?
+  function clashes(B) {
+    return near(B.x, B.y, reach(B), (o) => {
+      if (o.seg) {
+        const g = o.seg, [ax, ay] = toLocal(B, g[0], g[1]), [bx, by] = toLocal(B, g[2], g[3]);
+        return segAabb(ax, ay, bx, by, B.hx, B.hy) < g[4] + 0.02;
+      }
+      if (o.ring) {
+        const [lx, ly] = toLocal(B, o.x, o.y);
+        return Math.hypot(Math.max(Math.abs(lx) - B.hx, 0), Math.max(Math.abs(ly) - B.hy, 0)) < o.ring + 0.02;
+      }
+      return obbHit(B, o);
+    });
+  }
+  // the way from the nearest street or road towards this point (to step a building back from it)
+  function awayFrom(x, y) {
+    let best = 2.5, dir = null;
+    near(x, y, 2.5, (o) => {
+      if (!o.seg) return false;
+      const g = o.seg, vx = g[2] - g[0], vy = g[3] - g[1], l = vx * vx + vy * vy;
+      const t = l ? Math.max(0, Math.min(1, ((x - g[0]) * vx + (y - g[1]) * vy) / l)) : 0;
+      const px = g[0] + vx * t, py = g[1] + vy * t, d = Math.hypot(x - px, y - py) - g[4];
+      if (d < best && Math.hypot(x - px, y - py) > 0.01) {
+        best = d;
+        dir = [(x - px) / Math.hypot(x - px, y - py), (y - py) / Math.hypot(x - px, y - py)];
+      }
+      return false;
+    });
+    return dir;
+  }
+  // the part of a road that has been built (and so is drawn), as segments
+  function roadSegs(r) {
+    const out = [], A = r.f * r.len;
+    let d = 0;
+    for (let i = 0; i + 1 < r.pts.length && d < A; i++) {
+      const [x1, y1] = r.pts[i], [x2, y2] = r.pts[i + 1], l = Math.hypot(x2 - x1, y2 - y1);
+      const t1 = l > 0 ? Math.min(1, (A - d) / l) : 1;
+      out.push([x1, y1, x1 + (x2 - x1) * t1, y1 + (y2 - y1) * t1, 0.25]);
+      d += l;
+    }
+    return out;
+  }
+  // streets, squares and roads change seldom; a settlement's buildings change often, and only that
+  // settlement is fitted again
+  function staticKey() {
+    let p = '';
+    for (const st of snap.settlements) {
+      const r = st.road && st.road.pts;
+      p += (st.plan && st.pop ? st.plan.key : '-') + (r ? `${r.length}:${r[0]}:${r[r.length - 1]}` : '') + ';';
+    }
+    return p;
+  }
+  function settleSig(list) {
+    let k = list.length;
+    for (const b of list) k = (Math.imul(k, 31) + b.id * 3 + b.x * 7919 + b.y * 104729 + (b.w || 0) * 17 + (b.built ? 5 : 0) + (b.yard ? b.yard[0] * 13 + b.yard[1] * 29 + 1 : 0) + (b.style === 'stone' ? 41 : b.style === 'mud' ? 83 : 0)) | 0;
+    return k;
+  }
+  function ensureFit() {
+    if (!snap || fit.snap === snap) return;
+    fit.snap = snap;
+    const t0 = performance.now();
+    const by = new Map();
+    for (const b of snap.buildings) {
+      let a = by.get(b.settle);
+      if (!a) by.set(b.settle, (a = []));
+      a.push(b);
+    }
+    const dirty = new Set();
+    const sk = staticKey();
+    if (sk !== fit.staticKey) {
+      // the streets or roads changed: everything is fitted again
+      fit.staticKey = sk;
+      fit.grid = new Map();
+      fit.at = new Map();
+      fit.yards = new Map();
+      fit.sets = new Map();
+      for (const st of snap.settlements) {
+        const pl = st.plan;
+        if (pl && st.pop) {
+          for (const g of segsOf(pl)) putSeg(g);
+          const r = pl.sq + 0.2;
+          gridAdd({ ring: r, x: st.x, y: st.y, q: 0 }, st.x - r, st.y - r, st.x + r, st.y + r);
+        }
+        // the whole route of a road, built or not: nothing is built on it
+        if (st.road && st.road.pts && st.road.len) for (const g of roadSegs({ pts: st.road.pts, len: st.road.len, f: 1 })) putSeg(g);
+      }
+      for (const id of by.keys()) dirty.add(id);
+    } else {
+      for (const [id, list] of by) if ((fit.sets.get(id) || {}).sig !== settleSig(list)) dirty.add(id);
+      for (const id of fit.sets.keys()) if (!by.has(id)) dirty.add(id);
+    }
+    if (!dirty.size) return;
+    for (const id of dirty) {
+      const old = fit.sets.get(id);
+      if (old) {
+        for (const o of old.boxes) gridDrop(o);
+        for (const bid of old.ids) {
+          fit.at.delete(bid);
+          fit.yards.delete(bid);
+        }
+      }
+      fit.sets.delete(id);
+    }
+    const tiles = new Set();
+    for (const b of snap.buildings) tiles.add(b.y * world.W + b.x);
+    for (const id of [...dirty].sort((p, q) => p - q)) if (by.has(id)) fitSettlement(id, by.get(id), tiles);
+    fitOldRoads();
+    fit.miss = 0;
+    for (const v of fit.sets.values()) fit.miss += v.miss;
+    fit.ms = performance.now() - t0;
+    fit.runs = (fit.runs || 0) + 1;
+  }
+  function fitSettlement(sid, list, tiles) {
+    const mine = { sig: settleSig(list), boxes: [], ids: list.map((b) => b.id), miss: 0, ver: ++fit.ver };
+    fit.sets.set(sid, mine);
+    const putBox = (o) => {
+      const r = reach(o);
+      gridAdd(o, o.x - r, o.y - r, o.x + r, o.y + r);
+      mine.boxes.push(o);
+    };
+    const civic = [], town = [], village = [];
+    const taken = (x, y) => tiles.has(y * world.W + x);
+    for (const b of list) {
+      const st = snap.settlements[b.settle - 1];
+      if (b.kind !== 'hut') civic.push(b);
+      else {
+        const face = st && st.plan && st.pop ? facing(st, st.plan, b.x + 0.5, b.y + 0.5) : null;
+        if (face) town.push([b, face]);
+        else village.push(b);
+      }
+    }
+    town.sort((a, b) => a[1].best - b[1].best || a[0].id - b[0].id);
+    // try each size, each shape and each place in turn; the first that touches nothing is kept
+    const place = (b, shapes, posesAt, extra) => {
+      for (const k of FIT_K)
+        for (const sh of shapes)
+          for (const p of posesAt(k, sh)) {
+            const B = obb(p[0], p[1], p[2], sh.box, k);
+            if (clashes(B)) continue;
+            B.id = b.id;
+            putBox(B);
+            fit.at.set(b.id, { x: p[0], y: p[1], r: p[2], k: k * (extra || 1), box: sh.box, kb: k, wing: !!sh.wing, town: !!sh.town, ox: p[0] - b.x - 0.5, oy: p[1] - b.y - 0.5 });
+            return;
+          }
+      // nowhere it fits (it stands on a street the town has not yet cleared): drawn small on its tile
+      mine.miss++;
+      const sh = shapes[shapes.length - 1], p = posesAt(0.5, sh)[0], k = 0.5;
+      const M = obb(b.x + 0.5, b.y + 0.5, p[2], sh.box, k);
+      M.id = b.id;
+      putBox(M);
+      fit.at.set(b.id, { x: b.x + 0.5, y: b.y + 0.5, r: p[2], k: k * (extra || 1), box: sh.box, kb: k, wing: false, town: !!sh.town, ox: 0, oy: 0, miss: true });
+    };
+    const stepped = (x, y) => {
+      const a = awayFrom(x, y);
+      return a ? [[x + a[0] * 0.25, y + a[1] * 0.25], [x + a[0] * 0.5, y + a[1] * 0.5]] : [];
+    };
+    for (const b of civic.sort((p, q) => p.id - q.id)) {
+      const x = b.x + 0.5, y = b.y + 0.5, box = CIVIC_BOX[b.kind] || HUT_BOX[b.style] || HUT_BOX.hide;
+      const poses = [[x, y, 0], ...stepped(x, y).map(([a, c]) => [a, c, 0])];
+      place(b, [{ box }], () => poses);
+    }
+    for (const [b, f] of town) {
+      const x = b.x + 0.5, y = b.y + 0.5, w = HOME_W[b.w || 0];
+      const square = Math.round(f.r / (Math.PI / 2)) * (Math.PI / 2);
+      const shapes = [];
+      if (b.style === 'hide') shapes.push({ box: [0.53, 0.53, 0, 0], town: true });
+      else {
+        // a wealthy house has a back wing, where the plot behind it is not someone else's
+        if ((b.w || 0) === 2 && !taken(b.x - Math.round(f.fx), b.y - Math.round(f.fy))) shapes.push({ box: [w / 2, w * 0.7, 0, -w * 0.2], town: true, wing: true });
+        shapes.push({ box: [w / 2, w / 2, 0, 0], town: true });
+      }
+      // set back from the street by the street's half width and half the house: a row lines up along it
+      // (not into a plot someone else has built on)
+      const ax = Math.round(f.fx), ay = Math.round(f.fy);
+      const blocked = (ax && taken(b.x + ax, b.y)) || (ay && taken(b.x, b.y + ay)) || ((ax || ay) && taken(b.x + ax, b.y + ay));
+      place(b, shapes, (k, sh) => {
+        const off = Math.max(-0.3, Math.min(blocked ? 0.05 : 0.5, f.best - (f.hw + (sh.wing ? w / 2 : sh.box[1]) * k + 0.03)));
+        return [[x + f.fx * off, y + f.fy * off, f.r], [x, y, f.r], [x, y, square]];
+      });
+    }
+    for (const b of village.sort((p, q) => p.id - q.id)) {
+      const x = b.x + 0.5, y = b.y + 0.5;
+      let packed = false;
+      for (let dy = -1; dy <= 1 && !packed; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && taken(b.x + dx, b.y + dy)) packed = true;
+      if (packed) {
+        // built wall to wall with a neighbour: drawn as a terraced house filling its own plot
+        const w = HOME_W[b.w || 0], box = b.style === 'hide' ? [0.53, 0.53, 0, 0] : [w / 2, w / 2, 0, 0];
+        const poses = [[x, y, 0], ...stepped(x, y).map(([a, c]) => [a, c, 0])];
+        place(b, [{ box, town: true }], () => poses);
+        continue;
+      }
+      const kw = [0.64, 0.82, 1.02][b.w || 0] + (h(b.id, 42) - 0.5) * 0.1;
+      const base = HUT_BOX[b.style] || HUT_BOX.hide, box = base.map((v) => v * kw);
+      const jx = (h(b.id, 40) - 0.5) * 0.5, jy = (h(b.id, 41) - 0.5) * 0.5;
+      const poses = [[x + jx, y + jy, 0], [x, y, 0], ...stepped(x, y).map(([a, c]) => [a, c, 0])];
+      place(b, [{ box }], () => poses, kw);
+    }
+    // the yards behind town homes, where there is room for one
+    for (const b of list) {
+      if (!b.yard) continue;
+      const f = fit.at.get(b.id), [yx, yy] = b.yard;
+      const rot = Math.atan2(yy - b.y, yx - b.x) - Math.PI / 2;
+      const poses = [[yx + 0.5 + (f ? f.ox : 0), yy + 0.5 + (f ? f.oy : 0), rot], [yx + 0.5, yy + 0.5, rot]];
+      const box = [0.46, 0.46, 0, 0];
+      let done = false;
+      for (const k of [1, 0.85, 0.7]) {
+        for (const p of poses) {
+          const B = obb(p[0], p[1], p[2], box, k);
+          if (clashes(B)) continue;
+          putBox(B);
+          fit.yards.set(b.id, { x: p[0], y: p[1], r: p[2], k });
+          done = true;
+          break;
+        }
+        if (done) break;
+      }
+    }
+  }
+  // an old road going to nothing is no longer kept clear: where a house has been built over it,
+  // that stretch is not drawn
+  function fitOldRoads() {
+    fit.oldRuns = new Map();
+    for (const st of snap.settlements) {
+      const r = st.oldRoad;
+      if (!r || !r.pts || !r.len) continue;
+      const runs = [], step = 0.2;
+      let from = null, d = 0;
+      for (const g of roadSegs(r)) {
+        const l = Math.hypot(g[2] - g[0], g[3] - g[1]);
+        for (let t = 0; t < l; t += step) {
+          const px = g[0] + ((g[2] - g[0]) * t) / l, py = g[1] + ((g[3] - g[1]) * t) / l;
+          const under = near(px, py, 2, (o) => {
+            if (o.seg || o.ring) return false;
+            const [lx, ly] = toLocal(o, px, py);
+            return Math.abs(lx) < o.hx + 0.3 && Math.abs(ly) < o.hy + 0.3;
+          });
+          const f = (d + t) / r.len;
+          if (under && from !== null) {
+            runs.push([from, f]);
+            from = null;
+          } else if (!under && from === null) from = f;
+        }
+        d += l;
+      }
+      if (from !== null) runs.push([from, 1]);
+      fit.oldRuns.set(st.id, runs);
+    }
+  }
+  // tiles a building or yard covers (the gardens and orchards between the streets keep off them)
+  function coveredTiles(ids) {
+    const out = [];
+    const mark = (o) => {
+      const r = Math.ceil(reach(o));
+      for (let y = Math.floor(o.y) - r; y <= o.y + r; y++)
+        for (let x = Math.floor(o.x) - r; x <= o.x + r; x++) if (obbHit(o, { x: x + 0.5, y: y + 0.5, c: 1, s: 0, hx: 0.35, hy: 0.35 })) out.push(y * world.W + x);
+    };
+    for (const id of ids) {
+      const f = fit.at.get(id);
+      if (f) mark(obb(f.x, f.y, f.r, f.box, f.kb));
+      const y = fit.yards.get(id);
+      if (y) mark(obb(y.x, y.y, y.r, [0.46, 0.46, 0, 0], y.k));
+    }
+    return out;
+  }
   // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
-  function drawTownHome(b, cx, cy, s, rot) {
+  function drawTownHome(b, cx, cy, s, rot, wing) {
     // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
     const tier = b.w || 0, w = s * [0.72, 0.94, 0.98][tier], v = Math.round((h(b.id, 43) - 0.5) * 22);
     ctx.save();
     ctx.translate(cx, cy);
     rect(-w / 2 + s * 0.12, -w / 2 + s * 0.16, w, w, 'rgba(0,0,0,0.28)');
     ctx.rotate(rot);
-    if (tier === 2 && b.style !== 'hide') {
-      const ww = w * 0.62, wd = w * 0.5;
+    if (wing) {
+      const ww = w * 0.62, wd = w * 0.4;
       rect(-ww / 2 + s * 0.1, -w / 2 - wd + s * 0.12, ww, wd, 'rgba(0,0,0,0.25)');
       rect(-ww / 2, -w / 2 - wd, ww, wd + 1, b.style === 'stone' ? `rgb(${120 + v},${64 + v / 2},48)` : `rgb(${176 + v},${136 + v},${90 + v})`);
       rect(-ww / 2, -w / 2 - wd, ww, Math.max(1, s * 0.05), 'rgba(0,0,0,0.2)');
@@ -749,16 +1110,14 @@ const TribeMap = (() => {
   // The plot behind a town home: a kitchen garden, or the household's workshop, barn or pen,
   // fenced off from its neighbours' plots. It is drawn turned the way the house faces.
   function drawYard(b, s, t) {
-    const [yx, yy, kind] = b.yard;
-    const home = snap.settlements[b.settle - 1];
-    const face = home && home.plan ? facing(home, home.plan, b.x + 0.5, b.y + 0.5) : null;
-    const cx = sx(yx + 0.5) + (face ? face.ox * s : 0), cy = sy(yy + 0.5) + (face ? face.oy * s : 0), u = s;
-    const rot = Math.atan2(yy - b.y, yx - b.x) - Math.PI / 2; // the yard's back fence is away from the house
+    const kind = b.yard[2], f = fit.yards.get(b.id);
+    if (!f) return; // no room for one between the house and its neighbours
+    const cx = sx(f.x), cy = sy(f.y), u = s;
     const r = (k) => h(b.id, 70 + k);
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(rot);
-    const w = u * 0.92;
+    ctx.rotate(f.r); // the yard's back fence is away from the house
+    const w = u * 0.92 * f.k;
     rect(-w / 2, -w / 2, w, w, kind === 'garden' ? 'rgba(96,74,44,0.55)' : 'rgba(120,104,72,0.35)');
     // a low fence round three sides
     ctx.strokeStyle = 'rgba(70,52,32,0.85)';
@@ -855,7 +1214,7 @@ const TribeMap = (() => {
   const CROFT_PX = 12;
   function croftsOf(st, pl) {
     const mine = snap.buildings.filter((b) => b.settle === st.id);
-    const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}`;
+    const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}|${(fit.sets.get(st.id) || {}).ver}`;
     const hit = croftCache.get(st.id);
     if (hit && hit.key === key) return hit;
     const R = Math.ceil(pl.R + 1), x0 = Math.floor(st.x) - R, y0 = Math.floor(st.y) - R, n = R * 2 + 1;
@@ -867,6 +1226,7 @@ const TribeMap = (() => {
       taken.add(b.y * world.W + b.x);
       if (b.yard) taken.add(b.yard[1] * world.W + b.yard[0]);
     }
+    for (const i of coveredTiles(mine.map((b) => b.id))) taken.add(i);
     const segs = [];
     pl.lines.forEach((l, k) => {
       for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.1 : 1.0]);
@@ -1029,9 +1389,13 @@ const TribeMap = (() => {
   }
 
   function drawHut(b, s, t) {
-    const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), r = s * 0.85 * (b.kind === 'hut' ? 1 : 1.2);
+    // where the fit put it: its middle, turn and size (see fitSettlement)
+    const f = fit.at.get(b.id) || { x: b.x + 0.5, y: b.y + 0.5, r: 0, k: 1, kb: 1, box: [0.5, 0.5, 0, 0] };
+    const cx = sx(f.x), cy = sy(f.y);
+    const hx = f.box[0] * f.kb * s, hy = f.box[1] * f.kb * s, ox = f.box[2] * f.kb * s, oy = f.box[3] * f.kb * s;
     if (!b.built && b.burnt && b.progress < 0.05) {
       // burnt out: blackened ground, charred posts and ash
+      const r = Math.min(hx, hy);
       circle(cx, cy, r * 1.05, 'rgba(30,24,20,0.75)');
       circle(cx + r * 0.2, cy - r * 0.1, r * 0.55, 'rgba(70,64,60,0.7)');
       ctx.strokeStyle = '#1a1410';
@@ -1047,41 +1411,40 @@ const TribeMap = (() => {
       return;
     }
     if (!b.built) {
+      // staked out on its plot, filling in as the work goes on
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(f.r);
+      ctx.translate(ox, oy);
       ctx.strokeStyle = '#a07a4a';
       ctx.lineWidth = Math.max(1, s * 0.08);
       ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
       ctx.beginPath();
-      if (b.kind === 'hut' && b.style === 'hide') ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      else ctx.rect(cx - r, cy - r, r * 2, r * 2);
+      if (b.kind === 'hut' && b.style === 'hide') ctx.arc(0, 0, Math.min(hx, hy) * 0.95, 0, Math.PI * 2);
+      else ctx.rect(-hx * 0.95, -hy * 0.95, hx * 1.9, hy * 1.9);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(160,122,74,0.5)';
       ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, r * 0.9, -Math.PI / 2, -Math.PI / 2 + b.progress * Math.PI * 2);
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, Math.min(hx, hy) * 0.85, -Math.PI / 2, -Math.PI / 2 + b.progress * Math.PI * 2);
       ctx.fill();
+      ctx.restore();
       return;
     }
-    const home = b.kind === 'hut' && snap.settlements[b.settle - 1];
-    const face = home && home.plan ? facing(home, home.plan, b.x + 0.5, b.y + 0.5) : null;
-    if (face) {
-      drawTownHome(b, cx + face.ox * s, cy + face.oy * s, s, face.r);
-      return;
-    }
-    if (b.kind === 'hut') {
-      // nudge and resize each home a little so a village does not look stamped out
-      // size follows the household's wealth (a little jitter so a village does not look stamped out)
-      const jx = (h(b.id, 40) - 0.5) * 0.5 * s, jy = (h(b.id, 41) - 0.5) * 0.5 * s, k = [0.64, 0.82, 1.02][b.w || 0] + (h(b.id, 42) - 0.5) * 0.1;
-      ctx.save();
-      ctx.translate(cx + jx, cy + jy);
-      ctx.scale(k, k);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(f.k, f.k);
+    if (f.town) drawTownHome(b, 0, 0, s, f.r, f.wing);
+    else if (b.kind === 'hut') {
+      // size follows the household's wealth (set in fitSettlement, with a little jitter so a village does not look stamped out)
       drawHome(b.style, 0, 0, s, b.id);
       roofSnow(b, 0, 0, s);
-      ctx.restore();
     } else {
-      drawCivic(b, cx, cy, s, t);
-      roofSnow(b, cx, cy, s);
+      drawCivic(b, 0, 0, s, t);
+      roofSnow(b, 0, 0, s);
     }
+    ctx.restore();
   }
 
   function drawFire(st, s, t, night) {
@@ -1235,10 +1598,10 @@ const TribeMap = (() => {
     ctx.lineCap = 'round';
     const roads = [];
     for (const st of snap.settlements) {
-      if (st.oldRoad) roads.push([st.oldRoad, st.oldRoad.a * 0.8]); // no longer kept up: fading into the grass
-      if (st.road) roads.push([st.road, 1]);
+      if (st.oldRoad) roads.push([st.oldRoad, st.oldRoad.a * 0.8, fit.snap === snap && fit.oldRuns ? fit.oldRuns.get(st.id) : null]); // no longer kept up: fading into the grass
+      if (st.road) roads.push([st.road, 1, null]);
     }
-    for (const [r, fade] of roads) {
+    for (const [r, fade, runs] of roads) {
       if (!r || !r.pts) continue; // only water between them: no road
       ctx.globalAlpha = alpha * fade;
       // the route goes round the water; built from this settlement toward its parent:
@@ -1270,10 +1633,12 @@ const TribeMap = (() => {
         ctx.stroke();
       };
       // the stretch not yet built is only drawn where feet have worn it (see drawLanes)
-      seg(r.p, r.f, Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
-      seg(r.p, r.f, Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
-      seg(0, r.p, Math.max(2.4, s * 0.5), '#6a6458');
-      seg(0, r.p, Math.max(1.4, s * 0.34), '#bdb6a4');
+      for (const [a, b] of runs || [[0, 1]]) {
+        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
+        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
+        seg(a, Math.min(b, r.p), Math.max(2.4, s * 0.5), '#6a6458');
+        seg(a, Math.min(b, r.p), Math.max(1.4, s * 0.34), '#bdb6a4');
+      }
       ctx.setLineDash([]);
     }
     ctx.restore();
@@ -1403,7 +1768,7 @@ const TribeMap = (() => {
         for (const wide of [false, true]) {
           const list = runs.filter((r) => r.lv === lv && r.wide === wide);
           if (!list.length) continue;
-          const k = wide ? 1.15 : 0.85; // streets about as wide as a house front, main streets a little more
+          const k = STREET_HW[wide ? 1 : 0] * 2; // streets about as wide as a house front, main streets a little more
           ctx.strokeStyle = LOOK[lv][0];
           ctx.lineWidth = Math.max(1.5, s * 1.0 * k);
           path(list);
@@ -1944,6 +2309,7 @@ const TribeMap = (() => {
     const mid = 1 - close;
 
     if (mid > 0) drawTerritories(s, mid);
+    if (s >= CLOSE * 0.6) ensureFit();
     drawRoads(s, 1);
     drawTrails(s);
     drawFlocks(s, t, far);
@@ -1951,6 +2317,7 @@ const TribeMap = (() => {
     drawLanes(s, 1 - far * 0.6);
     if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
+      ensureFit();
       drawCrofts(s);
       for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
@@ -2224,6 +2591,28 @@ const TribeMap = (() => {
         follow = null;
         zoomAnim = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
       }
+    },
+    // for checks: how many buildings could not be fitted, and how many yards found room
+    _fit() {
+      ensureFit();
+      const why = [];
+      for (const [id, f] of fit.at) {
+        if (!f.miss) continue;
+        const B = obb(f.x, f.y, f.r, f.box, f.kb), hits = [];
+        near(B.x, B.y, reach(B) + 1, (o) => {
+          if (o.id === id) return false;
+          if (o.seg) {
+            const g = o.seg, [ax, ay] = toLocal(B, g[0], g[1]), [bx, by] = toLocal(B, g[2], g[3]);
+            if (segAabb(ax, ay, bx, by, B.hx, B.hy) < g[4] + 0.02) hits.push(g[4] === 0.25 ? 'road' : 'street');
+          } else if (o.ring) {
+            const [lx, ly] = toLocal(B, o.x, o.y);
+            if (Math.hypot(Math.max(Math.abs(lx) - B.hx, 0), Math.max(Math.abs(ly) - B.hy, 0)) < o.ring + 0.02) hits.push('square');
+          } else if (obbHit(B, o)) hits.push('b' + o.id);
+          return false;
+        });
+        why.push([id, hits, f.town ? 1 : 0, (fit.at.get(+String(hits.find((x) => x[0] === 'b') || 'b0').slice(1)) || {}).town ? 1 : 0]);
+      }
+      return { n: fit.at.size, miss: fit.miss, yards: fit.yards.size, ms: +fit.ms.toFixed(1), runs: fit.runs, missed: why.map((w) => w[0]), why };
     },
     zoomTo(level, x, y) {
       if (!snap || !cam) return;
