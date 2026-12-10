@@ -336,7 +336,7 @@ const TribeMap = (() => {
 
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
-  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070'];
+  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
 
   function nearWater(x, y) {
@@ -354,7 +354,7 @@ const TribeMap = (() => {
 
   const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
   function drawPerson(pr, x, y, s, t) {
-    const [id, , , sex, age, carry, task, asleep, name, boat, job, sick] = pr;
+    const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
     const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
@@ -423,6 +423,30 @@ const TribeMap = (() => {
     if (sex === 'f' && age >= 12) {
       ctx.fillRect(px - r * 0.55, py - r * 0.3 + bob, r * 0.18, r * 0.6);
       ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
+    }
+    if (rank === 2) {
+      // the ruler wears a gold circlet with three points
+      ctx.fillStyle = '#e8c048';
+      const cy = py - r * 0.75 + bob, w = r * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(px - w, cy + r * 0.12);
+      ctx.lineTo(px - w, cy - r * 0.18);
+      ctx.lineTo(px - w * 0.5, cy);
+      ctx.lineTo(px, cy - r * 0.3);
+      ctx.lineTo(px + w * 0.5, cy);
+      ctx.lineTo(px + w, cy - r * 0.18);
+      ctx.lineTo(px + w, cy + r * 0.12);
+      ctx.closePath();
+      ctx.fill();
+    } else if (rank === 1) {
+      // nobles wear a gold band
+      ctx.fillStyle = '#d8b048';
+      ctx.fillRect(px - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
+    }
+    if (job === 14 && !carry) {
+      // a priest's pale stole
+      ctx.fillStyle = '#e8e0c8';
+      ctx.fillRect(px - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
     }
     if (task === 'raid') {
       // a warrior: a spear over the shoulder and a red band

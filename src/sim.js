@@ -821,12 +821,13 @@ const JOBS = {
   potter: { tasks: ['pot'], ok: (c, st) => !!c.techs.pottery && !st.nomad },
   miner: { tasks: ['mine'], ok: (c, st) => !!c.techs.mining && !st.nomad },
   trader: { tasks: ['trade'], ok: (c, st) => !!c.techs.barter && !st.nomad },
+  priest: { tasks: ['pray'], ok: (c, st) => !!c.techs.burial && !st.nomad },
 };
 // what each trade uses and what it makes (shown in the side panel)
 const JOB_IO = {
   gatherer: '→ food', hunter: '→ food, hides', fisher: '→ food', farmer: 'tools → food', herder: '→ milk, meat, wool',
   forester: '→ wood', builder: 'wood → homes', toolmaker: 'wood (+ ore) → tools', healer: '→ health',
-  tailor: 'hides → clothes', potter: 'wood → pots', miner: '→ ore', trader: 'surplus here → shortage there',
+  tailor: 'hides → clothes', potter: 'wood → pots', miner: '→ ore', trader: 'surplus here → shortage there', priest: '→ belief, festivals',
 };
 function jobName(job, c) {
   if (job === 'toolmaker') return c.techs.iron ? 'Smith' : c.techs.copper ? 'Coppersmith' : c.techs.woodworking ? 'Toolmaker' : 'Flint knapper';
@@ -836,9 +837,10 @@ function jobName(job, c) {
   if (job === 'potter') return 'Potter';
   if (job === 'miner') return 'Miner';
   if (job === 'trader') return c.techs.coinage ? 'Merchant' : c.techs.wheel ? 'Carter' : 'Trader';
+  if (job === 'priest') return c.techs.temples ? 'Priest' : 'Shaman';
   return { gatherer: 'Gatherer', hunter: 'Hunter', fisher: 'Fisher', farmer: 'Farmer', herder: 'Herder', builder: 'Builder' }[job];
 }
-const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9, tailor: 10, potter: 11, miner: 12, trader: 13 };
+const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9, tailor: 10, potter: 11, miner: 12, trader: 13, priest: 14 };
 const nearWaterSt = (s, st) => nearWater(s, Math.floor(st.x), Math.floor(st.y), 12);
 
 // how many of each trade a settlement wants today
@@ -861,6 +863,7 @@ function jobTargets(s, st, adults) {
   if (can('toolmaker')) want.toolmaker = Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
   if (can('healer')) want.healer = st.pop >= 8 ? 1 + Math.floor(st.pop / 30) : 0;
   if (can('herder')) want.herder = Math.max(1, st.pop / 10);
+  if (can('priest') && st.pop >= 15 && (hasCivic(s, st, 'shrine') || hasCivic(s, st, 'temple'))) want.priest = 1 + Math.floor(st.pop / 60);
   if (can('trader') && st.orders && st.orders.length) want.trader = Math.min(4, 1 + st.orders.length / 4 + st.pop / 50);
   let rest = n - Object.values(want).reduce((a, b) => a + b, 0);
   // the rest feed everyone, split by what this place offers
@@ -1142,6 +1145,155 @@ function erodeDay(s) {
   }
 }
 
+// ---------- rulers, ranks and belief ----------
+// Every tribe group has someone it listens to. Before Chiefdoms it is the most respected elder,
+// chosen afresh when one dies. With Chiefdoms leadership becomes hereditary: the chief's eldest
+// son (or daughter, if there is no son) takes over, the chief's family becomes a noble house that
+// takes a share of everyone's savings as tribute, and a chief with no grown heir leaves a quarrel
+// behind in which a far-off settlement may break away. A large group with Codes of law crowns a king
+// or queen. Each ruler has a character that shapes the group: bold rulers raid, cautious ones keep the
+// peace, wise ones favour learning, greedy ones take more tribute, pious ones build up belief and
+// just ones make people content.
+const TRAITS = ['bold', 'cautious', 'wise', 'greedy', 'pious', 'just'];
+const traitOf = (s, p) => TRAITS[Math.floor(hash(p.id, 733, s.seed) * TRAITS.length)];
+const rulerOf = (s, c) => (c.ruler ? byId(s, c.ruler) : null);
+const trait = (s, c) => (c.ruler ? c.rulerTrait : null);
+function titleOf(s, c, p) {
+  const pop = s.settlements.reduce((n, t) => n + (t.clan === c.id ? t.pop : 0), 0);
+  if (c.techs.law && pop >= 150) return p.sex === 'f' ? 'Queen' : 'King';
+  if (c.techs.chiefdom) return 'Chief';
+  return 'Elder';
+}
+const inClan = (s, c, p) => p.settle && s.settlements[p.settle - 1] && s.settlements[p.settle - 1].clan === c.id;
+function respect(s, p) {
+  const a = ageYears(s, p);
+  const kin = s.people.filter((q) => q.mother === p.id || q.father === p.id || q.id === p.partner).length;
+  return a + (p.lore || 0) * 0.05 + kin * 3 + (p.wealth || 0) * 0.01 + (p.xp || 0) * 0.1;
+}
+function rulersDay(s) {
+  for (const c of livingClans(s)) {
+    let r = rulerOf(s, c);
+    if (r && !inClan(s, c, r)) r = null; // gone to another people
+    if (!r) {
+      const prev = c.ruler;
+      const adults = s.people.filter((p) => inClan(s, c, p) && ageYears(s, p) >= (c.techs.chiefdom ? 16 : 35));
+      if (!adults.length) continue;
+      let heir = null, how = '';
+      if (c.techs.chiefdom && prev) {
+        const kids = adults.filter((p) => (p.father === prev || p.mother === prev)).sort((a, b) => a.born - b.born);
+        heir = kids.find((p) => p.sex === 'm') || kids[0] || null;
+        if (heir) how = 'inherit';
+      }
+      if (!heir) {
+        heir = adults.reduce((a, b) => (respect(s, b) > respect(s, a) ? b : a));
+        how = c.techs.chiefdom && prev ? 'quarrel' : 'chosen';
+      }
+      c.ruler = heir.id;
+      c.rulerSince = s.tick;
+      c.rulerTrait = traitOf(s, heir);
+      const title = titleOf(s, c, heir);
+      c.rulerTitle = title;
+      if (how === 'inherit') log(s, `${heir.name} succeeded as ${title.toLowerCase()} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
+      else {
+        c.house = c.techs.chiefdom ? heir.name : null;
+        c.reign = 1;
+        log(s, how === 'quarrel' ? `With no grown heir, the ${c.name} quarrelled over who should lead. ${heir.name} won and became ${title.toLowerCase()}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.` : `The ${c.name} now look to ${heir.name} as their ${title.toLowerCase()}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
+        if (how === 'quarrel') breakAway(s, c, heir);
+      }
+    } else {
+      // an elder's people grow into chiefdoms and kingdoms around them
+      const title = titleOf(s, c, r);
+      if (title !== c.rulerTitle) {
+        if (title === 'Chief' && !c.house) {
+          c.house = r.name;
+          c.reign = 1;
+        }
+        log(s, title === 'Chief' ? `${r.name} is now chief of the ${c.name}, and the house of ${r.name} will rule after ${r.sex === 'f' ? 'her' : 'him'}.` : `${r.name} was crowned ${title.toLowerCase()} of the ${c.name}.`, 'rule');
+        c.rulerTitle = title;
+      }
+    }
+    // the ruling house takes tribute from everyone's savings
+    if (c.techs.chiefdom && c.ruler) {
+      const ruler = rulerOf(s, c);
+      if (!ruler) continue;
+      const house = s.people.filter((p) => inClan(s, c, p) && (p === ruler || p.id === ruler.partner || p.mother === ruler.id || p.father === ruler.id || (ruler.mother && p.mother === ruler.mother)));
+      const rate = (c.rulerTrait === 'greedy' ? 0.02 : 0.01) * (c.techs.law ? 0.8 : 1);
+      let take = 0;
+      for (const p of s.people) {
+        if (!inClan(s, c, p) || house.includes(p) || !(p.wealth > 0)) continue;
+        const t = p.wealth * rate;
+        p.wealth -= t;
+        take += t;
+      }
+      for (const p of house) p.wealth = (p.wealth || 0) + take / house.length;
+      c.tribute = Math.round(take);
+      c.nobles = house.map((p) => p.id);
+    } else c.nobles = [];
+  }
+}
+const ordinal = (n) => (n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : n === 4 ? 'fourth' : n === 5 ? 'fifth' : `${n}th`);
+// in a quarrel over the succession, the settlement furthest from the ruler may go its own way
+function breakAway(s, c, ruler) {
+  const sts = s.settlements.filter((t) => t.clan === c.id && t.pop >= 8 && !t.nomad);
+  if (sts.length < 3 || rnd(s) > 0.4) return;
+  const seat = stOf(s, ruler);
+  const far = sts.filter((t) => t !== seat).sort((a, b) => Math.hypot(b.x - seat.x, b.y - seat.y) - Math.hypot(a.x - seat.x, a.y - seat.y))[0];
+  if (!far || Math.hypot(far.x - seat.x, far.y - seat.y) < 25) return;
+  const n = newClan(s, c.id);
+  n.god = c.god;
+  far.clan = n.id;
+  s.rel = s.rel || {};
+  s.rel[relKey(c, n)] = { t: 0.5, truce: 0, raids: 0, taken: 0 };
+  log(s, `${far.name} would not accept ${ruler.name} and broke away. Its people now call themselves the ${n.name}.`, 'rule');
+}
+
+// Belief. Each group worships its own god. People's devotion grows with shrines, temples and
+// priests, and in hard times (sickness, hunger, raids), and fades a little with philosophy. Devout
+// people are a little more content, and the spirit's faith comes from them. Once a year, after the
+// harvest, every place with a shrine holds a festival: everyone gathers at the square to feast.
+const GODS = ['the Sky Mother', 'the Old Bear', 'the Sun Father', 'the River Woman', 'the Horned One', 'the Grey Wolf', 'the Moon Sisters', 'the Thunderer', 'the Green Man', 'the Deep Mother', 'the Raven', 'the Hearth Keeper'];
+const godOf = (s, c) => (c.god = c.god || (c.parent && s.clans[c.parent - 1] && s.clans[c.parent - 1].god) || GODS[Math.floor(hash(c.id, 909, s.seed) * GODS.length)]);
+const hasCivic = (s, st, kind) => s.buildings.some((b) => b.built && b.settle === st.id && b.type === kind);
+function beliefDay(s) {
+  let sum = 0, n = 0;
+  const priests = {};
+  for (const p of s.people) if (p.job === 'priest') priests[p.settle] = (priests[p.settle] || 0) + 1;
+  const autumn = seasonOf(s) === 2; // autumn is one day long
+  const feasts = {};
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const c = clanOfSt(s, st);
+    godOf(s, c);
+    let aim = 35 + (c.techs.burial ? 8 : 0) + (hasCivic(s, st, 'shrine') ? 8 : 0) + (hasCivic(s, st, 'temple') ? 12 : 0) + Math.min(15, (priests[st.id] || 0) * 6);
+    if (st.outbreak) aim += 15; // the frightened pray
+    if (st.food / st.pop < 3) aim += 10;
+    if (st.raided && s.tick - st.raided < DAY * 3) aim += 8;
+    if (trait(s, c) === 'pious') aim += 8;
+    if (c.techs.philosophy) aim -= 10;
+    st.pietyAim = aim;
+    if (autumn && st.pop >= 10 && hasCivic(s, st, 'shrine') && !st.nomad) {
+      st.feastUntil = s.tick + DAY;
+      const feast = Math.min(st.food * 0.2, st.pop * 0.5);
+      st.food -= feast;
+      feasts[c.id] = (feasts[c.id] || []).concat(st.name);
+    }
+  }
+  for (const [id, places] of Object.entries(feasts)) {
+    const c = s.clans[id - 1];
+    log(s, places.length === 1 ? `The people of ${places[0]} held a harvest festival for ${c.god}.` : `The ${c.name} held harvest festivals for ${c.god} in ${places.length} places.`, 'info');
+  }
+  for (const p of s.people) {
+    const st = stOf(s, p);
+    if (!st || !st.pop) continue;
+    if (p.piety == null) p.piety = 40 + rnd(s) * 30;
+    const aim = (st.pietyAim || 45) + (hash(p.id, 911, s.seed) - 0.5) * 30; // some are more devout than others
+    p.piety = +(p.piety + (aim - p.piety) * 0.05).toFixed(1);
+    sum += p.piety;
+    n++;
+  }
+  s.piety = n ? sum / n : 50;
+}
+
 // ---------- what the land can feed ----------
 // Each place works the land within a walk of home (further with ploughs and oxen). Land held by
 // another group doesn't count, and land two of a group's own places could both reach goes to the
@@ -1247,6 +1399,8 @@ const roomLeft = (pop) => Math.max(0, Math.min(1, (SAFE_POP - pop) / 100));
 // bigger group that wins decisively takes the place over. Every raid is followed by an uneasy truce.
 const relKey = (a, b) => (a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`);
 const temper = (s, c) => 0.6 + hash(c.id, 401, s.seed) * 0.9; // some peoples are bolder than others
+// a bold ruler makes a bolder people, a cautious one a quieter one
+const rulerTemper = (s, c) => temper(s, c) * (trait(s, c) === 'bold' ? 1.35 : trait(s, c) === 'cautious' ? 0.7 : 1);
 function arms(c) {
   return c.techs.iron ? 2 : c.techs.bronze ? 1.6 : c.techs.archery ? 1.25 : c.techs.spears ? 1 : 0.6;
 }
@@ -1271,13 +1425,13 @@ function conflictDay(s) {
       const pa = s.settlements.reduce((n, t) => n + (t.clan === a.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === b.id ? t.pop : 0), 0);
       const trading = (a.partnersToday || []).includes(b.name) || (a.econ && a.econ.partners.includes(b.name));
       let dt = 0.03 + (hungry(A) || hungry(B) ? 0.05 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
-      dt *= (temper(s, a) + temper(s, b)) / 2;
+      dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
       rel.t = Math.max(0, Math.min(1, rel.t + dt));
       if (rel.t < 0.6 || s.tick < rel.truce || rnd(s) > 0.3) continue;
       if (!a.techs.canoes && !b.techs.canoes && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
       // the bolder, stronger side strikes first
-      const score = (c, n) => n * arms(c) * temper(s, c);
+      const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
       launchRaid(s, atk, from, to, rel);
     }
@@ -1587,11 +1741,17 @@ function economyDay(s) {
     if (st.outbreak) base -= 12; // fear of the sickness
     if (st.raided && s.tick - st.raided < DAY * 2) base -= 12; // and of raiders
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
+    if (st.feastUntil > s.tick - DAY * 2) base += 5; // still talking about the festival
+    if (c.techs.chiefdom && trait(s, c) === 'greedy') base -= 3;
+    if (trait(s, c) === 'just') base += 3;
+    const nobles = new Set(c.nobles || []);
     let sum = 0;
     for (const p of adults) {
       let t = base + (p.lux || 0) * st.luxMet * 24 + (p.health < 50 ? -10 : 0);
       if (c.techs.shelter && !st.nomad) t += p.home ? 6 : -12;
       if (p.hunger < 25) t -= 10;
+      t += ((p.piety ?? 50) - 50) * 0.08; // the devout find comfort
+      if (nobles.has(p.id)) t += 6;
       t = Math.max(0, Math.min(100, t));
       p.content = p.content == null ? t : p.content + (t - p.content) * 0.3;
       sum += p.content;
@@ -1868,6 +2028,8 @@ function decide(s, p) {
     const f = foodTarget(s, p);
     if (f && f.type === 'forage') return { ...f, selfFeed: true };
   }
+  // everyone gathers in the square on a festival day
+  if (st.feastUntil > s.tick && age >= 6 && rnd(s) < 0.6) return { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 5, ty: st.y + (rnd(s) - 0.5) * 5, t: 60 };
   if (age < 6) {
     const m = byId(s, p.mother);
     if (m) return { type: 'follow', who: m.id, t: 40 };
@@ -1926,6 +2088,10 @@ function decide(s, p) {
     landOf = 0;
     if (rock) options.push({ w: 2.5, task: { type: 'mine', tx: rock.x + 0.5, ty: rock.y + 0.5 } });
   }
+  if (job === 'priest') {
+    const holy = s.buildings.find((b) => b.built && b.settle === st.id && b.type === 'temple') || s.buildings.find((b) => b.built && b.settle === st.id && b.type === 'shrine');
+    if (holy) options.push({ w: 3, task: { type: 'pray', tx: holy.x + 0.5, ty: holy.y + 1.3, t: 60 } });
+  }
   if (job === 'healer') {
     const hurt = s.people.find((q) => q.settle === st.id && q !== p && q.health < 80);
     if (hurt) options.push({ w: 4, task: { type: 'heal', who: hurt.id } });
@@ -1967,7 +2133,7 @@ function decide(s, p) {
 // Work also gives ideas toward technologies related to it: hunters toward Archery, fishers toward Canoes.
 function addKnowledge(s, n, p, kind) {
   const c = kp(s, p);
-  const k = n * fxOf(c).know * Math.pow(1.2, lvl(s, 'wisdom')) * KNOW_BOOST;
+  const k = n * fxOf(c).know * Math.pow(1.2, lvl(s, 'wisdom')) * KNOW_BOOST * (c.rulerTrait === 'wise' && c.ruler ? 1.1 : 1);
   s.knowledge += k;
   c.knowledge += k;
   if (c.research) c.research.progress += k;
@@ -2030,6 +2196,11 @@ function act(s, p, task) {
       else if (dryAt(m.x, m.y)) walk(s, p, m.x, m.y);
       return --task.t <= 0;
     }
+    case 'pray':
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if (--task.t > 0) return false;
+      addKnowledge(s, 0.3, p, 'socialize');
+      return true;
     case 'wander':
     case 'play':
     case 'socialize':
@@ -3149,6 +3320,8 @@ function dailyEvents(s) {
   demoDay(s);
   sicknessDay(s);
   conflictDay(s);
+  rulersDay(s);
+  beliefDay(s);
   rebuildHomes(s);
   replanTowns(s);
   clearTownFields(s);
@@ -3951,7 +4124,7 @@ function step(s) {
   }
 
   // faith from believers
-  const f = 0.008 * Math.sqrt(s.people.length) * (1 + 0.2 * lvl(s, 'devotion'));
+  const f = 0.008 * Math.sqrt(s.people.length) * (1 + 0.2 * lvl(s, 'devotion')) * (0.7 + 0.006 * (s.piety ?? 50)); // faith comes from the devout
   s.faith += f;
   s.faithEarned += f;
 }
@@ -3999,6 +4172,7 @@ function newPair(s) {
 
 // ---------- views ----------
 const TASK_LABEL = {
+  pray: 'Tending the shrine',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
@@ -4049,6 +4223,19 @@ function economyView(s, clanId) {
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
       jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), content: Math.round(v.content / v.n) })).sort((a, b) => b.wealth - a.wealth),
+      rule: (() => {
+        const r = rulerOf(s, c);
+        const pi = s.people.filter((p) => ids.has(p.settle) && p.piety != null);
+        const piety = pi.length ? pi.reduce((n, p) => n + p.piety, 0) / pi.length : null;
+        return {
+          title: r ? c.rulerTitle || 'Elder' : null, name: r ? r.name : null, trait: r ? c.rulerTrait : null,
+          years: r ? Math.floor((s.tick - (c.rulerSince || 0)) / YEAR) : 0, age: r ? Math.floor(ageYears(s, r)) : 0,
+          house: c.house || null, reign: c.reign || 0, tribute: c.techs.chiefdom ? c.tribute || 0 : null, nobles: (c.nobles || []).length,
+          god: godOf(s, c), piety: piety == null ? null : Math.round(piety),
+          priests: s.people.filter((p) => ids.has(p.settle) && p.job === 'priest').length,
+          shrines: s.buildings.filter((b) => b.built && ids.has(b.settle) && (b.type === 'shrine' || b.type === 'temple')).length,
+        };
+      })(),
       life: (() => {
         const d = demoOf(c), all = s.people.filter((p) => ids.has(p.settle)), ages = all.map((p) => ageYears(s, p));
         return {
@@ -4097,10 +4284,19 @@ function personView(s, p) {
     sick: p.sick ? DISEASES[p.sick.k].name : null,
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
     job: p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? 'Too young to work' : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
+    rank: (() => {
+      const c = kp(s, p);
+      if (c.ruler === p.id) return `${c.rulerTitle || 'Elder'} of the ${c.name} (${c.rulerTrait})`;
+      if ((c.nobles || []).includes(p.id)) return `Of the house of ${c.house}`;
+      return null;
+    })(),
+    piety: p.piety == null ? null : p.piety >= 70 ? 'devout' : p.piety >= 45 ? 'faithful' : p.piety >= 25 ? 'lukewarm' : 'doubting',
   };
 }
 
 function snapshot(s) {
+  const rulers = new Set(s.clans.filter((c) => c.techs.chiefdom).map((c) => c.ruler).filter(Boolean)); // elders wear no crown
+  const nobleSet = new Set(s.clans.flatMap((c) => c.nobles || []));
   // the side panel follows the largest tribe group; the tech screen can show any of them
   const clanPop = (c) => s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0);
   const live = livingClans(s);
@@ -4167,7 +4363,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0, p.sick ? 1 : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
     buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),

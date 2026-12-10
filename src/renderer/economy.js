@@ -104,6 +104,26 @@ const Economy = (() => {
     s1.appendChild(s1a);
     s1.appendChild(el('p', 'muted small-text', `The richest tenth hold ${p.topShare}% of all savings. People earn by what they make, spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
     box.appendChild(s1);
+    const R = p.rule;
+    if (R) {
+      const sr = section('Rule and belief');
+      const g = el('div', 'e-facts');
+      const fact = (k, val) => {
+        const d = el('div');
+        d.append(el('span', 'muted', k), el('b', '', val));
+        g.appendChild(d);
+      };
+      fact('Ruled by', R.name ? `${R.title} ${R.name}, ${R.age}` : 'nobody yet');
+      if (R.name) fact('Known as', `${R.trait} · ${R.years ? `${R.years} years` : 'this year'}`);
+      if (R.house) fact('Ruling house', `the house of ${R.house}${R.reign > 1 ? ` · ${R.reign} rulers` : ''}`);
+      if (R.tribute != null) fact('Tribute a day', `${R.tribute.toLocaleString()} to ${R.nobles} nobles`);
+      fact('They worship', R.god);
+      fact('Devotion', R.piety == null ? '·' : `${R.piety} · ${R.piety >= 70 ? 'devout' : R.piety >= 45 ? 'faithful' : R.piety >= 25 ? 'lukewarm' : 'doubting'}`);
+      fact('Shrines and temples', `${R.shrines} · ${R.priests} ${R.priests === 1 ? 'priest' : 'priests'}`);
+      sr.appendChild(g);
+      sr.appendChild(el('p', 'muted small-text', "Before Chiefdoms a group listens to its most respected elder. With Chiefdoms the chief's eldest child inherits, the chief's family becomes a noble house living on tribute from everyone's savings, and a chief who dies without a grown heir leaves a quarrel in which a far settlement may break away. A large group with Codes of law crowns a king or queen. Bold rulers raid more, cautious ones less; wise ones speed learning, greedy ones take double tribute, pious ones deepen belief and just ones make people content. Shrines, temples, priests and hard times make people devout; the spirit's faith comes from them, and each autumn every place with a shrine holds a harvest festival."));
+      box.appendChild(sr);
+    }
     const L = p.life;
     if (L) {
       const sl = section('Births and deaths', 'about the last twenty years');

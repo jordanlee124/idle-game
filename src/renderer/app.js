@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', info: '·' };
+const KIND_ICON = { birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', rule: '♛', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -105,7 +105,7 @@ function render(snap) {
 }
 
 // ---------- professions ----------
-const JOB_COLOR = { Tailor: '#d88a6a', Weaver: '#d88a6a', Potter: '#a8643a', Miner: '#6a6a72', Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8', Trader: '#e0c070', Carter: '#e0c070', Merchant: '#e0c070' };
+const JOB_COLOR = { Tailor: '#d88a6a', Weaver: '#d88a6a', Potter: '#a8643a', Miner: '#6a6a72', Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8', Trader: '#e0c070', Carter: '#e0c070', Merchant: '#e0c070', Shaman: '#6a4a9a', Priest: '#6a4a9a' };
 let jobsKey = '';
 const STORE_NAME = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone' };
 let storesKey = '';
@@ -169,8 +169,8 @@ async function refreshPerson() {
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
-  $('pJob').textContent = (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : '');
-  $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth})${p.mood ? ' · ' + p.mood : ''}` : p.mood ? `Feels ${p.mood}` : '';
+  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : '');
+  $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth})${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
   $('pHealth').classList.toggle('low', p.health < 40);
