@@ -868,6 +868,8 @@ function jobTargets(s, st, adults) {
   if (can('herder')) want.herder = Math.max(1, st.pop / 10);
   if (can('priest') && st.pop >= 15 && (hasCivic(s, st, 'shrine') || hasCivic(s, st, 'temple'))) want.priest = 1 + Math.floor(st.pop / 60);
   if (can('trader') && st.orders && st.orders.length) want.trader = Math.min(4, 1 + st.orders.length / 4 + st.pop / 50);
+  // when the stores run low, craftsmen put down their tools and go to the fields
+  if (st.food < keepOf(st, 'food') * 0.5) for (const j of Object.keys(want)) if (j !== 'healer') want[j] *= 0.4;
   let rest = n - Object.values(want).reduce((a, b) => a + b, 0);
   // the rest feed everyone, split by what this place offers
   const fw = {
@@ -1382,9 +1384,14 @@ function supplyDay(s) {
       if (!h || !want.get(h.id)) continue;
       const { loss, how } = haulLoss(s, c, v, h);
       if (loss >= 0.7) continue; // too far to be worth carrying
+      // dues are owed whatever the year: a tithe of the harvest, and more when there is plenty to spare.
+      // Villagers keep enough to eat a few days and their seed corn; in a bad year the countryside goes hungry first
       const spare = v.food - keepOf(v, 'food') * 1.5;
-      if (spare <= 2) continue;
-      const send = Math.min(spare * (c.techs.chiefdom ? 0.4 : 0.3), want.get(h.id) / (1 - loss));
+      // only villages owe a tithe of their harvest; towns and cities pass on just what they can spare
+      const tithe = rank.get(v.id) === 0 ? ((v.made || {}).food || 0) * (c.techs.chiefdom ? 0.2 : 0.12) : 0;
+      const canGive = v.food - keepOf(v, 'food') * 0.5;
+      const send = Math.min(canGive, Math.max(tithe, spare * (c.techs.chiefdom ? 0.4 : 0.3)), want.get(h.id) / (1 - loss));
+      if (send <= 2) continue;
       const arrive = send * (1 - loss);
       v.food -= send;
       h.food += arrive;
@@ -1971,6 +1978,29 @@ function migrate(s, people) {
     st.left = (st.left || 0) + fam.length;
     log(s, `${head.name}'s family left ${st.name} for ${to.name}, hoping for a better life.`, 'move');
   }
+  // famine: families flee a starving place for anywhere nearby with food, even another people's
+  for (const st of s.settlements) {
+    if (!st.pop || st.pop < 6 || st.nomad || st.food > st.pop * 1.5 || rnd(s) > 0.6) continue;
+    const c = clanOfSt(s, st);
+    const to = s.settlements
+      .filter((t) => t !== st && t.pop && !t.nomad && t.food > keepOf(t, 'food') && Math.hypot(t.x - st.x, t.y - st.y) < 45 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, st.x, st.y)))
+      .sort((a, b) => Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
+    if (!to) continue;
+    const res = (people.get(st.id) || []).filter((p) => p.settle === st.id && ageYears(s, p) >= 16);
+    for (let k = 0; k < Math.min(3, Math.ceil(st.pop / 25)); k++) {
+      const head = res.length && pick(s, res);
+      if (!head || head.settle !== st.id) continue;
+      const fam = familyOf(s, head).filter((q) => q.settle === st.id);
+      for (const q of fam) {
+        q.settle = to.id;
+        q.home = null;
+        q.task = null;
+        q.path = null;
+      }
+      st.left = (st.left || 0) + fam.length;
+      if (k === 0 && rnd(s) < 0.5) log(s, `Hunger drove ${head.name}'s family from ${st.name} to ${to.name}${to.clan !== st.clan ? `, among the ${clanOfSt(s, to).name}` : ''}.`, 'move');
+    }
+  }
   // young people with no land to farm at home go where there is some, or to a town to find work
   for (const st of s.settlements) {
     if (!st.pop || st.pop < 8 || st.nomad || !st.cap || st.pop / st.cap < 1.1 || st.tierName === 'town' || st.tierName === 'city' || rnd(s) > 0.4) continue;
@@ -2297,10 +2327,16 @@ function act(s, p, task) {
       return false;
     case 'eat':
       if (!walk(s, p, task.tx, task.ty)) return false;
-      while (p.hunger < 90 && st.food >= 1) {
-        st.food -= 1;
-        tally(st, 'us', 'food', 1);
-        p.hunger += 12 * fxOf(kx).meal * (kx.techs.fire ? 1 : 0.8);
+      {
+        // when the stores run low everyone goes on short rations: thin gruel stretches the grain,
+        // and people grow thin and weak instead of starving outright
+        const lean = st.food < st.pop * 3 && !st.nomad;
+        if (lean) p.lean = s.tick;
+        while (p.hunger < (lean ? 70 : 90) && st.food >= 1) {
+          st.food -= 1;
+          tally(st, 'us', 'food', 1);
+          p.hunger += 12 * fxOf(kx).meal * (kx.techs.fire ? 1 : 0.8) * (lean ? 1.5 : 1);
+        }
       }
       return true;
     case 'follow': {
@@ -2457,7 +2493,7 @@ function act(s, p, task) {
         if (++task.work < 12 * workMul(s, kx, p)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) };
+          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1) };
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
           f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10));
           erodeField(s, kx, task.i);
@@ -3232,6 +3268,17 @@ function seasonWeather(s) {
   if (se === 3 && !s.sawWinter) {
     s.sawWinter = true;
     log(s, 'Winter came. Nothing grows until spring, and the people live on what they stored.', 'season');
+  }
+  // every year's harvest is different: a kind spring or a poor one, and now and then a blight
+  if (se === 0 && s.yieldYear !== Math.floor(s.tick / YEAR)) {
+    s.yieldYear = Math.floor(s.tick / YEAR);
+    s.yearYield = +(0.8 + rnd(s) * 0.35).toFixed(2);
+    if (s.clans.some((c) => c.techs.farming) && s.yearYield >= 1.15) log(s, 'A kind spring. The crops stand thick and it will be a good harvest.', 'farm');
+  }
+  if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 && !(s.blightYear === Math.floor(s.tick / YEAR))) {
+    s.blightYear = Math.floor(s.tick / YEAR);
+    s.yearYield = +((s.yearYield ?? 1) * 0.55).toFixed(2);
+    log(s, 'Blight. A rust spread through the fields and much of this year\'s grain is lost.', 'farm');
   }
   if (se === 1 && rnd(s) < 0.14) {
     s.weather = { kind: 'drought', until: s.tick + Math.floor(DAY * 1.5) };
@@ -4245,7 +4292,7 @@ function step(s) {
     if (p.hunger <= 0) {
       p.hunger = 0;
       p.health -= 0.35;
-    } else if (p.hunger > 30 && p.health < 100 && !(p.sick && p.sick.fatal)) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
+    } else if (p.hunger > 30 && p.health < 100 && !(p.sick && p.sick.fatal) && !(p.lean > s.tick - DAY)) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
     if (p.health <= 0) {
       die(s, p, 'hunger');
       continue;

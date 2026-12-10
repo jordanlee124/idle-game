@@ -99,7 +99,7 @@ const TECHS = [
   { id: 'wheel', learnBy: ['haul', 'build'], spark: 'rolled a heavy log over smaller logs and it moved easily.', era: 3, name: 'The wheel', cost: 1000, req: ['woodworking', 'pottery'], need: 'craft',
     desc: 'First the potter\'s wheel, then the wheel on an axle. Hauling is faster.', fx: { walk: 1.08 } },
   { id: 'plough', learnBy: ['till'], spark: 'yoked an ox to a forked branch and it tore the earth open.', era: 3, name: 'Ox plough', cost: 1300, req: ['husbandry', 'woodworking'], need: 'food',
-    desc: 'Oxen pull a plough. Fields are cleared quickly and yield more.', fx: { till: 0.5, harvest: 3 } },
+    desc: 'Oxen pull a plough. Fields are cleared quickly and yield more.', fx: { till: 0.5, harvest: 2 } },
   { id: 'chiefdom', learnBy: ['socialize'], spark: 'settled a bitter quarrel, and people began to come to them with others.', era: 3, name: 'Chiefdoms', cost: 1300, req: ['barter', 'burial'], need: 'home',
     desc: 'A chief settles quarrels. Settlements hold together at much larger sizes.', fx: { split: 10 } },
   { id: 'bronze', learnBy: ['build', 'haul'], spark: 'melted a strange grey stone from traders into the copper and it came out hard.', era: 3, name: 'Bronze', cost: 1700, req: ['copper', 'barter'], need: 'craft',
@@ -153,7 +153,7 @@ const ADD = new Set(['carry', 'hutWood', 'hutCap', 'gatherYield', 'harvest', 'pa
 const BASE = {
   work: 1, forage: 1, chop: 1, till: 1, walk: 1, // time and speed multipliers (lower work = faster)
   carry: 4, gatherYield: 0, hutWood: 8, hutCap: 5,
-  meal: 1, spoil: 1, regrow: 1, crop: 1, harvest: 9, fieldsPer: 1, fish: 1, passive: 0,
+  meal: 1, spoil: 1, regrow: 1, crop: 1, harvest: 8, fieldsPer: 1, fish: 1, passive: 0,
   hunt: 0, huntRange: 0, huntRisk: 1,
   heal: 1, death: 1, infant: 1, birth: 1, cold: 1,
   know: 1, faith: 1, split: 0, reach: 0,
