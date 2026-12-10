@@ -162,6 +162,23 @@ const Economy = (() => {
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
     s.appendChild(g);
     s.appendChild(goodsTable(c));
+    if (c.relations && c.relations.length) {
+      const r = section('Neighbours', 'how things stand with the other tribe groups');
+      const STATE_COL = { hostile: '#e06a5a', wary: '#e0a060', trading: '#8fc47a', 'at peace': '#9d9282' };
+      r.appendChild(table(['Tribe group', 'Relations', 'Tension', 'Raids between them', 'Places taken'], c.relations.map((k) => {
+        const name = el('span', 'e-cell');
+        const d = el('i', 'dot');
+        d.style.background = k.color;
+        d.style.width = d.style.height = '8px';
+        d.style.borderRadius = '50%';
+        d.style.display = 'inline-block';
+        name.append(d, document.createTextNode(k.name));
+        const st = el('span', '', k.state);
+        st.style.color = STATE_COL[k.state];
+        return [name, st, (() => { const w = el('div', 'e-cell'); w.append(meter(k.tension, STATE_COL[k.state]), el('span', 'muted', k.tension)); return w; })(), k.raids, k.taken];
+      })));
+      s.appendChild(r);
+    }
     s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Groups that both know Barter and live close enough swap what each has spare for what the other lacks; roads and sails let them reach further.'));
     box.appendChild(s);
   }

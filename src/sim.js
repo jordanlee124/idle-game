@@ -923,6 +923,121 @@ function goodsOf(s, c) {
   return g;
 }
 
+// ---------- conflict ----------
+// Tribe groups whose lands touch grow wary of each other, faster when they are hungry or crowded or one
+// is much stronger, slower when they trade or live under law. Past a point the bolder side sends a raid:
+// its warriors walk to the other place and fight. Raiders who win carry off food and goods; a much
+// bigger group that wins decisively takes the place over. Every raid is followed by an uneasy truce.
+const relKey = (a, b) => (a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`);
+const temper = (s, c) => 0.6 + hash(c.id, 401, s.seed) * 0.9; // some peoples are bolder than others
+function arms(c) {
+  return c.techs.iron ? 2 : c.techs.bronze ? 1.6 : c.techs.archery ? 1.25 : c.techs.spears ? 1 : 0.6;
+}
+const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50);
+function conflictDay(s) {
+  s.rel = s.rel || {};
+  s.raids = (s.raids || []).filter((r) => s.tick - r.at < DAY * 2); // a raid that never arrived is called off
+  const live = livingClans(s);
+  for (let i = 0; i < live.length; i++)
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      const rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      const pair = closestPair(s, a, b);
+      if (!pair) continue;
+      const [A, B] = pair.st;
+      const touching = pair.d < terrRadius(A) + terrRadius(B) + 8;
+      if (!touching) {
+        rel.t *= 0.9;
+        continue;
+      }
+      const hungry = (st) => st.food / Math.max(1, st.pop) < 4;
+      const pa = s.settlements.reduce((n, t) => n + (t.clan === a.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === b.id ? t.pop : 0), 0);
+      const trading = (a.partnersToday || []).includes(b.name) || (a.econ && a.econ.partners.includes(b.name));
+      let dt = 0.03 + (hungry(A) || hungry(B) ? 0.05 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
+      dt *= (temper(s, a) + temper(s, b)) / 2;
+      if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
+      rel.t = Math.max(0, Math.min(1, rel.t + dt));
+      if (rel.t < 0.6 || s.tick < rel.truce || rnd(s) > 0.3) continue;
+      if (!a.techs.canoes && !b.techs.canoes && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
+      // the bolder, stronger side strikes first
+      const score = (c, n) => n * arms(c) * temper(s, c);
+      const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
+      launchRaid(s, atk, from, to, rel);
+    }
+}
+function launchRaid(s, c, from, to, rel) {
+  const men = fighters(s, from);
+  const n = Math.min(men.length, Math.max(2, Math.round(from.pop * 0.12)));
+  if (n < 2) return;
+  const party = men.sort((p, q) => (q.health || 0) - (p.health || 0)).slice(0, n);
+  const id = (s.nextRaid = (s.nextRaid || 0) + 1);
+  for (const p of party) {
+    p.task = { type: 'raid', raid: id, tx: to.x + (rnd(s) - 0.5) * 3, ty: to.y + (rnd(s) - 0.5) * 3 };
+    p.path = null;
+  }
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false });
+  rel.truce = s.tick + DAY; // no second raid while this one is under way
+  log(s, `${n} warriors of ${from.name} set out to raid ${to.name}.`, 'war');
+}
+function resolveRaid(s, r) {
+  r.done = true;
+  const from = s.settlements[r.from - 1], to = s.settlements[r.to - 1];
+  if (!to.pop || to.clan === r.clan) return;
+  const ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+  const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  const atk = r.party.map((id) => byId(s, id)).filter(Boolean);
+  const def = fighters(s, to);
+  if (!atk.length) return;
+  const wall = to.wallR ? Math.min(1, (to.wallDone || 0) / wallLen(to.wallR)) : 0;
+  const sa = atk.length * arms(ca), sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 0.9);
+  const won = rnd(s) < sa / (sa + sd);
+  const kill = (list, share, cause) => {
+    let k = 0;
+    for (const p of list) if (rnd(s) < share) {
+      die(s, p, cause);
+      k++;
+    }
+    return k;
+  };
+  const lostA = kill(atk, won ? 0.08 : 0.3, `wounds from the raid on ${to.name}`);
+  const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`);
+  rel.raids++;
+  to.raided = s.tick;
+  if (won) {
+    // they carry off what they can
+    const food = Math.min(to.food * 0.35, atk.length * 15);
+    to.food -= food;
+    from.food += food;
+    let goods = '';
+    for (const g of ['tools', 'clothes', 'pots', 'ore', 'stone']) {
+      const n = Math.min((to[g] || 0) * 0.3, atk.length * 2);
+      if (n >= 1) {
+        to[g] -= n;
+        from[g] = (from[g] || 0) + n;
+        goods = goods || g;
+      }
+    }
+    const pa = s.settlements.reduce((n, t) => n + (t.clan === ca.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === cb.id ? t.pop : 0), 0);
+    if (sa > sd * 1.8 && pa >= pb * 2 && to.pop >= 3) {
+      // a much bigger people takes the place over: its families now belong to the winners
+      to.clan = ca.id;
+      to.outbreak = to.outbreak || null;
+      rel.taken++;
+      rel.t = 0.2;
+      rel.truce = s.tick + DAY * 6;
+      log(s, `${to.name} fell to the ${ca.name}. Its people now live under them.`, 'war');
+    } else {
+      rel.t = Math.max(0, rel.t - 0.35);
+      rel.truce = s.tick + DAY * 3;
+      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}.${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
+    }
+  } else {
+    rel.t = Math.max(0, rel.t - 0.25);
+    rel.truce = s.tick + DAY * 3;
+    log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}`, 'war');
+  }
+}
+
 // ---------- sickness ----------
 // Diseases need crowds. Bands rarely catch anything; towns do, and dirty water makes the flux worse.
 // An outbreak runs through a settlement, can travel along roads and with traders to its neighbours,
@@ -1153,6 +1268,7 @@ function economyDay(s) {
     if (winter && (st.short || []).some((k) => k === 'firewood' || k === 'clothes')) base -= 10;
     if (s.weather && s.weather.until > s.tick) base -= 4;
     if (st.outbreak) base -= 12; // fear of the sickness
+    if (st.raided && s.tick - st.raided < DAY * 2) base -= 12; // and of raiders
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
     let sum = 0;
     for (const p of adults) {
@@ -1830,6 +1946,13 @@ function act(s, p, task) {
         st.firstTrip = true;
         log(s, `${p.name} carried ${kind} from ${st.name} to ${to.name}: the first trade run between them.`, 'trade');
       }
+      return true;
+    }
+    case 'raid': {
+      const r = (s.raids || []).find((q) => q.id === task.raid);
+      if (!r || r.done) return true; // over: they go home
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      resolveRaid(s, r);
       return true;
     }
     case 'street':
@@ -2629,6 +2752,7 @@ function dailyEvents(s) {
   watchFish(s);
   soilDay(s);
   sicknessDay(s);
+  conflictDay(s);
   rebuildHomes(s);
   replanTowns(s);
   clearTownFields(s);
@@ -3346,7 +3470,7 @@ function step(s) {
     }
     if (p.pregnantUntil > 0 && s.tick >= p.pregnantUntil) birth(s, p);
     if (p.task && p.task.type === 'sleep' && !isNight(s)) p.task = null;
-    if (p.task && p.task.type !== 'sleep' && isNight(s) && !p.carry) cancel(p);
+    if (p.task && p.task.type !== 'sleep' && p.task.type !== 'raid' && isNight(s) && !p.carry) cancel(p);
     if (!p.task) {
       reach = canBoat(kx) ? null : regionAt(s, p.x, p.y);
       landClan = kx.id; // never work or gather on another group's land
@@ -3428,7 +3552,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
+  raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -3489,7 +3613,12 @@ function economyView(s, clanId) {
         outbreak: t.outbreak ? { name: DISEASES[t.outbreak.k].name, ill: s.people.filter((p) => p.settle === t.id && p.sick).length, dead: t.outbreak.dead } : null,
       })),
     country: c.econ
-      ? { made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)) }
+      ? { relations: live.filter((k) => k !== c).map((k) => {
+          const r = (s.rel || {})[relKey(c, k)] || { t: 0, raids: 0, taken: 0 };
+          const trade = c.econ.partners.includes(k.name);
+          return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
+        }),
+        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)) }
       : null,
     goods: GOODS,
   };
@@ -3553,7 +3682,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -3605,7 +3734,8 @@ function takeDirty(s) {
 
 function serialize(s) {
   const out = { ...s, dirty: [] };
-  out.people = s.people.map((p) => ({ ...p, task: null, path: null, pathKey: null }));
+  // a raid under way is kept; every other task is picked afresh after loading
+  out.people = s.people.map((p) => ({ ...p, task: p.task && p.task.type === 'raid' ? { ...p.task } : null, path: null, pathKey: null }));
   out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty }));
   return out;
 }
@@ -3613,7 +3743,7 @@ function serialize(s) {
 function restore(raw, now = Date.now()) {
   if (!raw || raw.version !== 3 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
   const s = { ...raw, dirty: [] };
-  s.people = (raw.people || []).map((p) => ({ ...p, task: null }));
+  s.people = (raw.people || []).map((p) => ({ ...p, task: p.task && p.task.type === 'raid' ? p.task : null }));
   for (const p of s.people) {
     // goods a trader was carrying go back to their home stores
     if (p.carry && p.carry.kind !== 'food' && p.carry.kind !== 'wood') {

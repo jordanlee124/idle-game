@@ -424,6 +424,21 @@ const TribeMap = (() => {
       ctx.fillRect(px - r * 0.55, py - r * 0.3 + bob, r * 0.18, r * 0.6);
       ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
     }
+    if (task === 'raid') {
+      // a warrior: a spear over the shoulder and a red band
+      ctx.strokeStyle = '#6e5236';
+      ctx.lineWidth = Math.max(1, r * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(px - r * 0.9, py + r * 0.9 + bob);
+      ctx.lineTo(px + r * 1.1, py - r * 1.4 + bob);
+      ctx.stroke();
+      ctx.fillStyle = '#c8c4b8';
+      ctx.beginPath();
+      ctx.arc(px + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c0302a';
+      ctx.fillRect(px - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
+    }
     if (carry) {
       const c = CARRY_COL[carry] || '#d8434e';
       if (job === 13) {
@@ -1312,9 +1327,10 @@ const TribeMap = (() => {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
-        if (st.sick) {
+        const warn = [st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
+        if (warn) {
           ctx.fillStyle = '#e8a070';
-          ctx.fillText(`⚠ ${st.sick}`, x, y + size + 25);
+          ctx.fillText(warn, x, y + size + 25);
         }
       }
     }
