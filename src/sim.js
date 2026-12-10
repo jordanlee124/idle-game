@@ -971,7 +971,9 @@ function foodTarget(s, p) {
       const dd = Math.hypot(d.x - p.x, d.y - p.y);
       if (!best || dd < best.d) best = { deer: d, d: dd };
     }
-    if (best && best.d < range) options.push({ type: 'hunt', deer: best.deer, d: best.d * 0.7 });
+    // a tiny band cannot afford to lose a hunter to a stag: with only spears they hunt less
+    const few = stOf(s, p).pop < 8 && !kx.techs.archery;
+    if (best && best.d < range) options.push({ type: 'hunt', deer: best.deer, d: best.d * (few ? 2 : 0.7) });
   }
   if (kx.techs.fishing) {
     // a shore where the water in front still has fish
@@ -3341,6 +3343,29 @@ function dailyEvents(s) {
       log(s, `${p.name} and ${match.name} became partners.`, 'love');
     }
   }
+  // a band left without a grown woman or a grown man cannot go on: a family from another band
+  // that has broken up joins them, as small bands really did
+  if (s.people.length && s.people.length < 10 && !(s.lastRescue > s.tick - DAY * 2)) {
+    const adult = (sex, lo, hi) => s.people.some((p) => p.sex === sex && ageYears(s, p) >= lo && ageYears(s, p) <= hi);
+    if (!adult('f', 16, 40) || !adult('m', 16, 50)) {
+      const st = s.settlements.filter((t) => t.pop).reduce((a, b) => (b.pop > a.pop ? b : a));
+      const ma = 20 + Math.floor(rnd(s) * 10), fa = 18 + Math.floor(rnd(s) * 10);
+      const man = addPerson(s, 'm', s.tick - ma * YEAR, null, null, st.id), wife = addPerson(s, 'f', s.tick - fa * YEAR, null, null, st.id);
+      man.partner = wife.id;
+      wife.partner = man.id;
+      const kids = rnd(s) < 0.6 ? 1 + Math.floor(rnd(s) * 2) : 0;
+      for (let k = 0; k < kids; k++) {
+        const c = addPerson(s, rnd(s) < 0.5 ? 'f' : 'm', s.tick - (1 + Math.floor(rnd(s) * 7)) * YEAR, wife, man, st.id);
+        wife.children++;
+        man.children++;
+        c.gen = 1;
+      }
+      man.gen = wife.gen = 1;
+      s.joined = (s.joined || 0) + 2 + kids;
+      s.lastRescue = s.tick;
+      log(s, `${man.name} and ${wife.name}, whose own band had broken up, joined ${st.name}${kids ? ` with ${kids === 1 ? 'a child' : 'two children'}` : ''}.`, 'join');
+    }
+  }
   // wanderers: lonely adults with no possible partner attract newcomers; well-fed tribes attract more
   for (const st of s.settlements) {
     if (!st.pop) continue;
@@ -3351,6 +3376,8 @@ function dailyEvents(s) {
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
     const k = st.nomad ? 0 : crowdOf(s, st);
     joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(pop);
+    // a tiny people is part of a wider web of bands that trade members; the fewer they are, the more often someone comes
+    if (pop < 12) joinChance += 0.05 * (12 - pop) / 12;
     if (rnd(s) >= joinChance) continue;
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
     const age = 17 + Math.floor(rnd(s) * 12);
