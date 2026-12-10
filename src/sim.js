@@ -954,6 +954,25 @@ function jobTargets(s, st, adults) {
   return want;
 }
 function assignJobs(s) {
+  // what each person earned yesterday, smoothed over a few days, and what each trade pays group-wide
+  const wide = new Map();
+  for (const p of s.people) {
+    p.income = +((p.income || 0) * 0.7 + (p.incToday || 0) * 0.3).toFixed(2);
+    p.incToday = 0;
+    if (!p.job || ageYears(s, p) < 16) continue;
+    const st = s.settlements[p.settle - 1];
+    if (!st) continue;
+    const k = st.clan + '|' + p.job, e = wide.get(k) || [0, 0];
+    e[0] += p.income;
+    e[1]++;
+    wide.set(k, e);
+  }
+  for (const c of s.clans) c.payWide = {};
+  for (const [k, [sum, n]] of wide) {
+    const [cl, j] = k.split('|');
+    const c = s.clans[cl - 1];
+    if (c) c.payWide[j] = sum / n;
+  }
   // a world from before professions takes them up quietly; after that each new trade is news
   const fresh = new Set(s.clans.filter((c) => !c.firstJob).map((c) => c.id));
   for (const st of s.settlements) {
@@ -988,6 +1007,10 @@ function assignJobs(s) {
         if (j !== 'gatherer' && !quiet) log(s, `${p.name} became the ${c.name}'s first ${jobName(j, c).toLowerCase()}.`, 'work');
       }
     };
+    if (marketOf(s, st)) {
+      marketJobs(s, st, c, adults, want, have, give);
+      continue;
+    }
     // newcomers to adulthood: a parent's trade if it is wanted, otherwise whatever is most needed
     for (const p of adults) {
       if (p.job) continue;
@@ -1004,6 +1027,100 @@ function assignJobs(s) {
       if (!spare) break;
       give(spare, j);
     }
+  }
+}
+
+// ---- in a market, people follow the pay ----
+// Each trade's pay is what its people have earned over the last few days. Young people take up a
+// parent's trade unless something else pays far better; each day a few of the worst paid move to the
+// best paid trade they can enter. Skilled crafts take apprentices only as fast as their masters can
+// teach (one a day for every three), so they stay scarce and earn more. A few needs are not left to pay: everyone turns to the
+// fields when the stores run low, a place with people to house always has a builder, and the number
+// of priests and healers is set by the shrines and the sick.
+const CRAFT = new Set(['toolmaker', 'tailor', 'potter', 'healer', 'miner']);
+const GOOD_OF = { gatherer: 'food', hunter: 'food', fisher: 'food', farmer: 'food', herder: 'food', forester: 'wood', toolmaker: 'tools', tailor: 'clothes', potter: 'pots', miner: 'ore' };
+function payOf(s, st, c, adults) {
+  const sum = {}, n = {};
+  for (const p of adults) if (p.job) {
+    sum[p.job] = (sum[p.job] || 0) + (p.income || 0);
+    n[p.job] = (n[p.job] || 0) + 1;
+  }
+  // a trade with few or no people here is judged by what it pays in the group's other places
+  const wide = c.payWide || {};
+  const all = Object.keys(sum).map((j) => sum[j] / n[j]).sort((a, b) => a - b);
+  const mid = all.length ? all[Math.floor(all.length / 2)] : 1;
+  const pay = {};
+  for (const j of Object.keys(JOBS)) {
+    if (!JOBS[j].ok(c, st)) continue;
+    const here = n[j] || 0, w = wide[j];
+    if (here >= 3 || (here && w == null)) pay[j] = sum[j] / here;
+    else if (w != null) pay[j] = ((here ? sum[j] : 0) + w) / (here + 1); // the group-wide pay counts as one more voice
+    else {
+      // nobody does it anywhere: judge by how dear its goods are here
+      const g = GOOD_OF[j];
+      pay[j] = g ? mid * Math.min(2, priceOf(st, g) / BASE_PRICE[g]) : mid * 0.6;
+    }
+  }
+  return pay;
+}
+function marketJobs(s, st, c, adults, want, have, give) {
+  const pay = payOf(s, st, c, adults);
+  const open = (j) => pay[j] != null;
+  // places in the trades that are not set by pay
+  const cap = { priest: Math.ceil(want.priest || 0), healer: Math.ceil(want.healer || 0), trader: Math.ceil((want.trader || 0) * 1.5), builder: Math.max(1, Math.ceil(want.builder || 0)) };
+  const room = (j) => cap[j] == null || (have[j] || 0) < cap[j];
+  // a craft takes on one apprentice a day for every three masters (at least one)
+  const taken = {};
+  const canEnter = (j) => open(j) && room(j) && (!CRAFT.has(j) || (taken[j] || 0) < Math.max(1, Math.floor((have[j] || 0) / 3)));
+  const best = (except) => {
+    let b = null;
+    for (const j of Object.keys(pay)) if (j !== except && canEnter(j) && (!b || pay[j] > pay[b])) b = j;
+    return b;
+  };
+  const enter = (p, j) => {
+    taken[j] = (taken[j] || 0) + 1;
+    give(p, j);
+  };
+  // newcomers: a parent's trade unless another pays far better
+  for (const p of adults) {
+    if (p.job) continue;
+    const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
+    const b = best() || 'gatherer';
+    const pj = par && par.job && open(par.job) && room(par.job) ? par.job : null;
+    enter(p, pj && pay[pj] >= pay[b] * 0.75 ? pj : b);
+  }
+  // the stores are running low: people leave other work for the fields
+  const foodJobs = ['farmer', 'gatherer', 'fisher', 'hunter', 'herder'].filter(open);
+  if (st.food < keepOf(st, 'food') * 0.4 && foodJobs.length) {
+    const f = foodJobs.filter((j) => j !== 'herder').sort((a, b) => pay[b] - pay[a])[0] || foodJobs[0];
+    const off = adults.filter((p) => p.job && !JOBS[p.job].food && p.job !== 'healer').sort((a, b) => (a.income || 0) - (b.income || 0));
+    for (const p of off.slice(0, Math.ceil(adults.length * 0.12))) enter(p, f);
+  }
+  // a place with people to house always has a builder
+  if (open('builder') && !(have.builder > 0) && (st.homeless > 0 || s.buildings.some((b) => !b.built && b.settle === st.id))) {
+    const p = adults.filter((q) => q.job !== 'healer' && q.job !== 'priest').sort((a, b) => (a.income || 0) - (b.income || 0))[0];
+    if (p) enter(p, 'builder');
+  }
+  // priests and healers beyond what the shrines and the sick need go back to other work
+  for (const j of ['priest', 'healer', 'trader', 'builder']) {
+    while ((have[j] || 0) > (cap[j] || 0) + 0.5) {
+      const p = adults.filter((q) => q.job === j).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
+      const b = best(j);
+      if (!p || !b) break;
+      enter(p, b);
+    }
+  }
+  // each day a few of the worst paid move to the best paid trade they can enter
+  let moves = Math.max(1, Math.round(adults.length * 0.06));
+  const poorest = adults.filter((p) => p.job).sort((a, b) => (a.income || 0) - (b.income || 0));
+  for (const p of poorest) {
+    if (moves <= 0) break;
+    const b = best(p.job);
+    if (!b) break;
+    // it must pay clearly more than the trade they know (skill counts for something)
+    if (pay[b] < (pay[p.job] || 0) * 1.35 + 0.5) continue;
+    enter(p, b);
+    moves--;
   }
 }
 
@@ -1995,7 +2112,7 @@ function made(s, st, p, g, n, inputs = 0) {
   st[g] = (st[g] || 0) + n;
   tally(st, 'mk', g, n);
   if (!p) return;
-  if (marketOf(s, st)) addClaim(st, g, p.id, n);
+  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n); // a child's work is its family's
   else earn(p, n * priceOf(st, g) - inputs);
 }
 function addClaim(st, g, id, n) {
@@ -2013,6 +2130,7 @@ function earn(p, v) {
     v -= r;
   }
   p.wealth = (p.wealth || 0) + v;
+  p.incToday = (p.incToday || 0) + v;
 }
 let earnS = null; // the world, for repaying debts to a town chest
 // who pays for someone: a grown person pays for themselves, a child's parent pays for them
@@ -2031,8 +2149,15 @@ function payerOf(s, p) {
 function buy(s, st, p, g, n, how) {
   if (!(n > 0) || !marketOf(s, st)) return 1;
   const cost = n * priceOf(st, g), who = how === 'chest' ? null : payerOf(s, p);
-  const own = who ? Math.min(cost, Math.max(0, who.wealth || 0)) : 0;
+  let own = who ? Math.min(cost, Math.max(0, who.wealth || 0)) : 0;
   if (who) who.wealth -= own;
+  // a household shares one purse for its bread and keep: husband or wife makes up what the other lacks
+  const mate = who && how !== 'own' && own < cost && who.partner ? byId(s, who.partner) : null;
+  if (mate && mate.settle === who.settle && mate.wealth > 0) {
+    const m = Math.min(cost - own, mate.wealth);
+    mate.wealth -= m;
+    own += m;
+  }
   const help = how === 'own' ? 0 : Math.min(cost - own, Math.max(0, st.chest || 0)); // nobody gets comforts on charity
   st.chest = (st.chest || 0) - help;
   if (help > 0 && how === 'credit' && who) {
@@ -2175,8 +2300,16 @@ function economyDay(s) {
     // households spend part of what they have on comforts out of the stores
     let lux = 0;
     const want = new Map();
+    // in a market a household first keeps back a few days' bread for everyone it feeds
+    const feeds = new Map(), bread = mk ? ((st.use.food || 0) / Math.max(1, st.pop)) * priceOf(st, 'food') * 3 : 0;
+    if (mk) for (const q of res) {
+      const w = payerOf(s, q);
+      if (w) feeds.set(w, (feeds.get(w) || 0) + 1);
+    }
     for (const p of adults) {
-      const spend = (p.wealth || 0) * 0.2;
+      const m = p.partner && byId(s, p.partner), wed = m && m.settle === p.settle;
+      const keep = wed ? ((feeds.get(p) || 1) + (feeds.get(m) || 1)) / 2 : feeds.get(p) || 1;
+      const spend = Math.max(0, (p.wealth || 0) - bread * keep) * 0.2;
       if (!mk) p.wealth = (p.wealth || 0) - spend; // before markets, spending is simply gone
       p.lux = Math.min(1, spend / 5);
       want.set(p, spend);
@@ -2212,6 +2345,18 @@ function economyDay(s) {
       if (priests.length) for (const p of priests) earn(p, gift / priests.length);
       else st.chest = (st.chest || 0) + gift;
       settleMarket(s, st);
+      // a chest that holds more than the town needs in hand is spent: the town pays those who
+      // serve it (builders, priests, healers), or failing them gives a little to its poorest
+      const spare = (st.chest || 0) - (10 + st.pop * 2);
+      st.pubPay = 0;
+      if (spare > 1 && adults.length) {
+        const pay = spare * 0.25;
+        let to = adults.filter((p) => p.job === 'builder' || p.job === 'priest' || p.job === 'healer');
+        if (!to.length) to = adults.slice().sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(adults.length / 3));
+        st.chest -= pay;
+        st.pubPay = +pay.toFixed(1);
+        for (const p of to) earn(p, pay / to.length);
+      }
     }
     // contentment
     const foodDays = st.food / Math.max(1, st.pop * 5);
@@ -4056,15 +4201,21 @@ function dailyEvents(s) {
   for (const st of s.settlements) {
     if (!st.pop) continue;
     const c = clanOfSt(s, st);
-    const herders = s.people.filter((p) => p.settle === st.id && p.job === 'herder').length;
+    const here = s.people.filter((p) => p.settle === st.id);
+    const herders = here.filter((p) => p.job === 'herder').length;
     const herdPart = c.techs.husbandry ? 0.6 : 0;
     const care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
     st.herd = herdPart ? Math.round(Math.min(40, 4 + herders * 7 * (0.5 + care))) : 0;
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care);
-    // in a market the milk and meat belong to those who minded the flocks (the snares' catch to the chest)
-    if (marketOf(s, st) && st.herdBy) {
-      const flock = st.pop * 0.7 * herdPart * care, by = Object.entries(st.herdBy), n = by.reduce((a, [, k]) => a + k, 0);
-      for (const [id, k] of by) addClaim(st, 'food', id, (flock * k) / Math.max(1, n));
+    // in a market the milk and meat belong to those who minded the flocks, and each household's
+    // snares and kitchen plot feed it: the catch is theirs, shared among the grown people
+    if (marketOf(s, st)) {
+      if (st.herdBy) {
+        const flock = st.pop * 0.7 * herdPart * care, by = Object.entries(st.herdBy), n = by.reduce((a, [, k]) => a + k, 0);
+        for (const [id, k] of by) addClaim(st, 'food', id, (flock * k) / Math.max(1, n));
+      }
+      const snare = st.pop * 0.7 * (fxOf(c).passive - herdPart), grown = here.filter((p) => ageYears(s, p) >= 16);
+      if (snare > 0 && grown.length) for (const p of grown) addClaim(st, 'food', p.id, snare / grown.length);
     }
     st.herdBy = {};
     st.herdCare = 0;
@@ -5037,7 +5188,9 @@ function step(s) {
     const lit = kx.techs.fire && home.wood >= 1; // no firewood, no fire
     // without enough clothes the warmth hide working and sewing give is lost
     const cold = kx.techs.hides && (home.clothes || 0) < home.pop * 0.5 ? Math.min(1, fxOf(kx).cold * 2.5) : fxOf(kx).cold;
-    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1) * K;
+    // small children eat less: about half at two, a grown share from ten
+    const small = s.tick - p.born < YEAR * 10 ? 0.45 + 0.055 * ageYears(s, p) : 1;
+    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1) * K * small;
     // winter nights: a roof and a fire keep the cold out
     if (asleep && winter && lit) {
       const a = ageYears(s, p);
@@ -5186,9 +5339,10 @@ function economyView(s, clanId) {
     if (p.alms > s.tick - DAY) charity++;
     if (p.content != null) moods[moodOf(p.content)]++;
     const j = p.job ? jobName(p.job, c) : 'None';
-    byJob[j] = byJob[j] || { n: 0, wealth: 0, content: 0 };
+    byJob[j] = byJob[j] || { n: 0, wealth: 0, content: 0, income: 0 };
     byJob[j].n++;
     byJob[j].wealth += p.wealth || 0;
+    byJob[j].income += p.income || 0;
     byJob[j].content += p.content == null ? 50 : p.content;
   }
   const sorted = adults.slice().sort((a, b) => (b.wealth || 0) - (a.wealth || 0));
@@ -5201,7 +5355,7 @@ function economyView(s, clanId) {
       n: adults.length, classes, moods, charity, market: sts.some((t) => marketOf(s, t)),
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
-      jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), content: Math.round(v.content / v.n) })).sort((a, b) => b.wealth - a.wealth),
+      jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
       rule: (() => {
         const r = rulerOf(s, c);
         const pi = s.people.filter((p) => ids.has(p.settle) && p.piety != null);
@@ -5233,7 +5387,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), alms: Math.round(t.alms || 0), market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
