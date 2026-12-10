@@ -359,3 +359,9 @@ body.widget {
 .e-facts div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; display: flex; flex-direction: column; font-size: 11px; }
 .e-facts b { font-size: 13px; margin-top: 2px; }
 .stores { cursor: pointer; }
+
+/* catching up: a banner over the map while the time away plays out as a time-lapse */
+.catchup { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); z-index: 30; background: rgba(24, 20, 16, 0.92); border: 1px solid var(--line, #3a3228); border-radius: 10px; padding: 10px 16px; min-width: 340px; font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,0.4); pointer-events: none; }
+.catchup.hidden { display: none; }
+.catchup span { color: var(--muted, #a89a86); margin-left: 6px; }
+.catchup .progress { margin-top: 8px; }

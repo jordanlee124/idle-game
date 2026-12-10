@@ -248,11 +248,11 @@ async function load() {
     TribeMap.setWorld(world);
     worldLoaded = true;
   }
+  render(snap);
   if (catchup) {
-    $('catchup').classList.remove('hidden');
+    showCatchup(catchup);
     return;
   }
-  render(snap);
   showAway(away);
 }
 
@@ -280,11 +280,18 @@ TribeMap.onPhase((ph) => {
   for (const b of $('zoom').querySelectorAll('button')) b.classList.toggle('on', b.dataset.z === ph);
 });
 window.tribe.onState(render);
+// While the time away is lived out, the map plays it as a time-lapse with a banner on top.
+function showCatchup(c) {
+  $('catchup').classList.remove('hidden');
+  $('catchBar').style.width = (c.done / c.total) * 100 + '%';
+  if (c.leftMs != null) {
+    const m = Math.round(c.leftMs / 60000);
+    $('catchLeft').textContent = m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m of it still to go` : `${Math.max(1, m)}m of it still to go`;
+  }
+}
 window.tribe.onCatchup(async (c) => {
-  if (c) {
-    $('catchup').classList.remove('hidden');
-    $('catchBar').style.width = (c.done / c.total) * 100 + '%';
-  } else {
+  if (c) showCatchup(c);
+  else {
     $('catchup').classList.add('hidden');
     worldLoaded = false;
     load();

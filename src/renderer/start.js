@@ -152,7 +152,7 @@ const Start = (() => {
 
   $('stContinue').addEventListener('click', () => {
     if (!$('stWorld').classList.contains('hidden')) {
-      if (!catching) hide();
+      hide(); // while catching up, the map plays the time away as a time-lapse
     } else mode('main');
   });
   $('stNew').addEventListener('click', () => mode('new'));
@@ -169,7 +169,7 @@ const Start = (() => {
     if (e.key === 'Enter') {
       e.preventDefault();
       if (!$('stNewPanel').classList.contains('hidden')) begin();
-      else if (!catching && opts.hadSave) hide();
+      else if (opts.hadSave) hide();
     } else if (e.key === 'Escape' && !$('stNewPanel').classList.contains('hidden') && opts.hadSave) {
       e.stopPropagation();
       opts.fromGame ? hide() : mode('main');
@@ -178,12 +178,11 @@ const Start = (() => {
 
   window.tribe.onState((s) => {
     snap = s;
-    if (visible() && s.tick % 8 === 0) summary();
+    if (visible() && (s.tick % 8 === 0 || catching)) summary();
   });
   window.tribe.onCatchup((c) => {
     catching = !!c;
     $('stCatch').classList.toggle('hidden', !c);
-    $('stContinue').disabled = !!c;
     if (c) $('stCatchBar').style.width = (c.done / c.total) * 100 + '%';
   });
   window.tribe.get().then((r) => {
@@ -194,7 +193,6 @@ const Start = (() => {
     if (r.catchup) {
       catching = true;
       $('stCatch').classList.remove('hidden');
-      $('stContinue').disabled = true;
     }
   });
 

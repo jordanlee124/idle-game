@@ -734,6 +734,22 @@ function findPath(s, x0, y0, x1, y1, boat, worn) {
   return out;
 }
 
+// Many people walk the same ways round the same lakes: routes from tile to tile are remembered.
+const walkRoutes = new Map();
+let walkRoutesOf = null;
+function routeAround(s, x0, y0, x1, y1, boat) {
+  if (walkRoutesOf !== s || walkRoutes.size > 4000) {
+    walkRoutes.clear();
+    walkRoutesOf = s;
+  }
+  const key = (idx(Math.floor(x0), Math.floor(y0)) * W * H + idx(Math.floor(x1), Math.floor(y1))) * 2 + (boat ? 1 : 0);
+  let r = walkRoutes.get(key);
+  if (r === undefined) {
+    r = findPath(s, x0, y0, x1, y1, boat) || [];
+    walkRoutes.set(key, r);
+  }
+  return r.slice();
+}
 function walk(s, p, tx, ty) {
   // without boats, a spot in the water means the nearest dry ground to it
   if (inMap(Math.floor(tx), Math.floor(ty)) && s.tiles[idx(Math.floor(tx), Math.floor(ty))] === T.WATER && !canBoat(kp(s, p))) {
@@ -758,7 +774,7 @@ function walk(s, p, tx, ty) {
   const key = Math.floor(tx / 2) * 1000 + Math.floor(ty / 2);
   if (p.pathKey !== key || !p.path) {
     p.pathKey = key;
-    p.path = lineWet(s, p.x, p.y, tx, ty) ? findPath(s, p.x, p.y, tx, ty, canBoat(kp(s, p))) || [] : [];
+    p.path = lineWet(s, p.x, p.y, tx, ty) ? routeAround(s, p.x, p.y, tx, ty, canBoat(kp(s, p))) : [];
   }
   let gx = tx, gy = ty;
   if (p.path.length) {
@@ -780,7 +796,17 @@ function walk(s, p, tx, ty) {
   }
   let ux = dx / d, uy = dy / d;
   const w = wearOf(s), here = idx(Math.floor(p.x), Math.floor(p.y));
-  if (!p.path.length && d > 2.5 && s.tiles[here] !== T.WATER) {
+  if (p.steerI === here && p.steerK === key) {
+    // same tile, same goal: keep the way chosen on entering it
+    if (p.steer) {
+      const a = Math.atan2(uy, ux) + p.steer;
+      ux = Math.cos(a);
+      uy = Math.sin(a);
+    }
+  } else if (!p.path.length && d > 2.5 && s.tiles[here] !== T.WATER) {
+    p.steerI = here;
+    p.steerK = key;
+    p.steer = 0;
     // look a little ahead: straight on, and a bit to either side. A track that runs roughly the
     // right way pulls the walker onto it, as long as it doesn't take them far off course.
     const a0 = Math.atan2(uy, ux);
@@ -799,6 +825,7 @@ function walk(s, p, tx, ty) {
       }
     }
     if (best) {
+      p.steer = best * 0.6;
       const a = a0 + best * 0.6;
       ux = Math.cos(a);
       uy = Math.sin(a);
@@ -982,45 +1009,55 @@ function homeSpot(s, p) {
   return { x: st.x, y: st.y };
 }
 
+const foodMiss = new Map();
 function foodTarget(s, p) {
+  if (foodMiss.size > 5000) foodMiss.clear();
   const kx = kp(s, p);
-  // berries
   const fb = foodBlocks(s);
-  blocks = fb.bush;
-  const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 30);
-  const options = [];
-  if (bush) options.push({ type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i, d: Math.hypot(bush.x - p.x, bush.y - p.y) });
-  if (kx.techs.farming) {
-    blocks = fb.field;
-    const field = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i), 20);
-    if (field) options.push({ type: 'farm', tx: field.x + 0.5, ty: field.y + 0.5, i: field.i, d: Math.hypot(field.x - p.x, field.y - p.y) * 0.5 });
-  }
+  const mine = p.job && JOBS[p.job] ? JOBS[p.job].tasks : [];
+  const mul = (type) => (mine.includes(type) ? 0.25 : 1); // a fisher goes fishing even if berries are closer
+  // the nearest food, weighed by kind: hunting first (no search needed), then each search only
+  // as far out as could still beat the best found so far
+  let best = null;
   if (canHunt(kx) && s.deer.length) {
     const range = (kx.techs.archery ? 34 : 20) + fxOf(kx).huntRange;
-    let best = null;
+    let near = null;
     const own = landOwner(s);
     for (const d of s.deer) {
       if (d.hunted || Math.abs(d.x - p.x) > range || Math.abs(d.y - p.y) > range || (reach !== null && regionAt(s, d.x, d.y) !== reach)) continue;
       const lo = own[idx(Math.floor(d.x), Math.floor(d.y))];
       if (lo && s.settlements[lo - 1].clan !== kx.id) continue; // another group's game
       const dd = Math.hypot(d.x - p.x, d.y - p.y);
-      if (!best || dd < best.d) best = { deer: d, d: dd };
+      if (!near || dd < near.d) near = { deer: d, d: dd };
     }
     // a tiny band cannot afford to lose a hunter to a stag: with only spears they hunt less
     const few = stOf(s, p).pop < 8 && !kx.techs.archery;
-    if (best && best.d < range) options.push({ type: 'hunt', deer: best.deer, d: best.d * (few ? 2 : 0.7) });
+    if (near && near.d < range) best = { type: 'hunt', deer: near.deer, d: near.d * (few ? 2 : 0.7) * mul('hunt') };
   }
-  if (kx.techs.fishing) {
-    // a shore where the water in front still has fish
-    blocks = fb.shore;
-    const shore = nearestTile(s, p.x, p.y, (i) => fb.fishy[i] === 1 && !claimed.has(i), 30);
-    if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, i: shore.i, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
+  const searches = [{ type: 'forage', w: 1, r: 30, blk: fb.bush, ok: (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i) }];
+  if (kx.techs.farming) searches.push({ type: 'farm', w: 0.5, r: 20, blk: fb.field, ok: (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i) });
+  // a shore where the water in front still has fish
+  if (kx.techs.fishing) searches.push({ type: 'fish', w: 0.9, r: 30, blk: fb.shore, ok: (i) => fb.fishy[i] === 1 && !claimed.has(i) });
+  for (const q of searches) q.w *= mul(q.type);
+  searches.sort((a, b) => a.w - b.w);
+  const from = (Math.floor(p.y) >> 2) * 100 + (Math.floor(p.x) >> 2);
+  for (const q of searches) {
+    const r = best ? Math.min(q.r, Math.ceil(best.d / q.w) + 1) : q.r;
+    if (r < 0) continue;
+    // nothing of this kind was found from round here a moment ago: don't search again yet
+    const fk = `${q.type}|${from}|${r}|${reach}|${kx.id}`;
+    if (foodMiss.get(fk) > s.tick) continue;
+    blocks = q.blk;
+    const t = nearestTile(s, p.x, p.y, q.ok, r);
+    blocks = null;
+    if (!t) {
+      foodMiss.set(fk, s.tick + 20);
+      continue;
+    }
+    const d = Math.hypot(t.x - p.x, t.y - p.y) * q.w;
+    if (!best || d < best.d) best = { type: q.type, tx: t.x + 0.5, ty: t.y + 0.5, i: t.i, d };
   }
-  if (!options.length) return null;
-  const mine = p.job && JOBS[p.job] ? JOBS[p.job].tasks : [];
-  for (const o of options) if (mine.includes(o.type)) o.d *= 0.25; // a fisher goes fishing even if berries are closer
-  options.sort((a, b) => a.d - b.d);
-  return options[0];
+  return best;
 }
 
 const GOODS = ['food', 'wood', 'tools', 'hides', 'clothes', 'pots', 'ore', 'stone'];
@@ -2848,6 +2885,7 @@ const nearWater = (s, x, y, r) => {
 
 function planHut(s, st) {
   if (st.nomad) return; // a wandering band builds nothing
+  if (st.hutWait > s.tick) return; // found nowhere to build lately: look again in a while
   const kx = clanOfSt(s, st);
   if (s.buildings.some((b) => !b.built && b.settle === st.id)) return;
   const free = (minD, maxD, extra) => (i, x, y) => {
@@ -2859,7 +2897,7 @@ function planHut(s, st) {
     return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
   };
   if (kx.techs.shelter && st.homeless) {
-    placeWithAccess(s, st, () => homeSite(s, st, free), (spot) => ({ id: s.nextId++, type: 'hut', style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null }));
+    if (!placeWithAccess(s, st, () => homeSite(s, st, free), (spot) => ({ id: s.nextId++, type: 'hut', style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null }))) st.hutWait = s.tick + 200;
     return;
   }
   // everyone housed: put up the next public building, close to the fire
@@ -2876,7 +2914,7 @@ function planHut(s, st) {
       ? nearestTile(s, st.x, st.y, free(2.5, 14, both((x, y) => nearWater(s, x, y, 1))), 14)
       : nearestTile(s, st.x + (rnd(s) - 0.5) * 3, st.y + (rnd(s) - 0.5) * 3, free(2.5, pl ? Math.max(9, pl.R) : 9, both(null)), pl ? Math.ceil(pl.R) + 2 : 10) ||
         (pl ? nearestTile(s, st.x, st.y, free(2.5, 9), 10) : null);
-  placeWithAccess(s, st, find, (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }));
+  if (!placeWithAccess(s, st, find, (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }))) st.hutWait = s.tick + 200;
 }
 
 // ---- farms stay outside the walls ----
@@ -2979,7 +3017,7 @@ function roadPath(s, st) {
     return path;
   }
   // until then the planned route follows whatever tracks people have worn between the two places
-  const key = `${s.seed}|${st.x},${st.y}|${p.x},${p.y}|${Math.floor(s.tick / DAY)}`;
+  const key = `${s.seed}|${st.x},${st.y}|${p.x},${p.y}|${Math.floor((s.tick + st.id * 97) / (DAY * 2))}`; // looked at again every half year
   const hit = routeCache.get(st.id);
   if (hit && hit.key === key) return hit.path;
   const pts = routeOf(s, st, p, true);
@@ -3710,7 +3748,16 @@ function dailyEvents(s) {
 
 // Before the Bronze age people live in camps and villages. From Bronze on, big villages become
 // planned towns and then cities.
-const clanEra = (c) => Object.keys(c.techs).reduce((n, id) => Math.max(n, BY_ID[id] ? BY_ID[id].era : 0), 0);
+// worked out at most once per tick per group (it is asked for constantly)
+let eraTick = 0;
+const eraMemo = new WeakMap();
+function clanEra(c) {
+  const m = eraMemo.get(c);
+  if (m && m.t === eraTick) return m.e;
+  const e = Object.keys(c.techs).reduce((n, id) => Math.max(n, BY_ID[id] ? BY_ID[id].era : 0), 0);
+  eraMemo.set(c, { t: eraTick, e });
+  return e;
+}
 const urban = (c) => clanEra(c) >= 3;
 function tierOf(s, st) {
   const pop = st.pop;
@@ -4385,6 +4432,7 @@ function ownerGrid(s) {
 // ---------- tick ----------
 function step(s) {
   s.tick++;
+  eraTick++;
   const tod = s.tick % DAY;
   if (tod === 0) dailyEvents(s);
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);

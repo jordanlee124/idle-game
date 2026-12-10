@@ -7,7 +7,7 @@ const { autoUpdater } = require('electron-updater');
 const SAVE_EVERY_MS = 10_000;
 const PUSH_EVERY_MS = 250;
 const CATCHUP_CAP_MS = 4 * 3600 * 1000; // at most 4 hours of missed time is simulated
-const CATCHUP_CHUNK = 1500; // ticks per slice, so the app stays responsive while catching up
+const CATCHUP_SLICE_MS = 150; // work this long, then show the world and let the app breathe
 
 let state;
 let mainWin = null;
@@ -70,11 +70,26 @@ function catchUp(now) {
   const before = { born: state.born, died: state.died, joined: state.joined || 0, logLen: state.log.length, tick: state.tick, pop: state.people.length };
   catchup = { done: 0, total };
   const target = now;
+  // the missed time plays out as a time-lapse on the map: a slice of ticks, then a picture
   const slice = () => {
-    const n = sim.advance(state, target, CATCHUP_CHUNK);
+    const t0 = Date.now();
+    let n = 0, k;
+    do {
+      k = sim.advance(state, target, 40);
+      n += k;
+    } while (k > 0 && Date.now() - t0 < CATCHUP_SLICE_MS);
     catchup.done += n;
-    if (mainWin) mainWin.webContents.send('catchup', catchup);
-    if (n > 0 && catchup.done < total) return setImmediate(slice);
+    const d = sim.takeDirty(state);
+    if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);
+    if (mainWin) mainWin.webContents.send('catchup', { ...catchup, leftMs: (catchup.total - catchup.done) * sim.TICK_MS });
+    if (n > 0 && catchup.done < total) {
+      // a picture every half second or so: enough for a time-lapse, without swamping the window
+      if (Date.now() - (catchup.shown || 0) > 450) {
+        catchup.shown = Date.now();
+        push(true);
+      }
+      return setTimeout(slice, 15);
+    }
     const events = state.log.filter((e) => e.tick > before.tick);
     if (missed >= 120000) awaySummary = {
       ms: missed,
@@ -297,15 +312,16 @@ function tick() {
 }
 
 let sentWearV = -1; // which version of the worn tracks the window has
-function push() {
-  if (catchup) return null;
+function push(during) {
+  if (catchup && !during) return null;
   const snap = sim.snapshot(state);
   snap.speed = settings.speed;
   const mainVisible = mainWin && mainWin.isVisible() && !mainWin.isMinimized();
   if (mainVisible) {
     snap.tileChanges = pendingTiles.size ? [...pendingTiles.values()] : null;
     pendingTiles.clear();
-    if (state.wearV !== sentWearV) {
+    if (state.wearV !== sentWearV && (!catchup || Date.now() - (catchup.wearAt || 0) > 3000)) {
+      if (catchup) catchup.wearAt = Date.now();
       sentWearV = state.wearV;
       snap.wear = sim.wearView(state);
     }
@@ -318,7 +334,7 @@ function push() {
 function wireIpc() {
   ipcMain.handle('game:get', () => {
     pendingTiles.clear();
-    return { snap: catchup ? null : { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state), tree: sim.techTree(), away: awaySummary, catchup };
+    return { snap: { ...sim.snapshot(state), speed: settings.speed }, world: sim.worldView(state), tree: sim.techTree(), away: awaySummary, catchup };
   });
   ipcMain.on('game:awaySeen', () => {
     awaySummary = null;
