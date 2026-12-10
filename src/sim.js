@@ -929,11 +929,12 @@ function jobTargets(s, st, adults) {
   if (can('builder') && works) want.builder += Math.min(4, 1 + works / 40);
   // firewood is burned every night, so woodcutters keep pace with the hearths
   want.forester = st.wood < Math.max(20, st.pop * 2) ? n * 0.16 : n * 0.07;
-  if (can('tailor')) want.tailor = (st.clothes || 0) < st.pop ? Math.max(1, n * 0.07) : n * 0.02;
-  if (can('potter')) want.potter = (st.pots || 0) < st.pop * 0.5 ? Math.max(1, n * 0.05) : n * 0.02;
-  if (can('miner') && c.techs.copper) want.miner = (st.ore || 0) < st.pop * 0.3 ? Math.max(1, n * 0.05) : n * 0.02;
+  // with the storerooms overflowing, a trade takes no one on until stocks come down
+  if (can('tailor')) want.tailor = (st.clothes || 0) < st.pop ? Math.max(1, n * 0.07) : glutted(st, 'clothes') ? 0 : n * 0.02;
+  if (can('potter')) want.potter = (st.pots || 0) < st.pop * 0.5 ? Math.max(1, n * 0.05) : glutted(st, 'pots') ? 0 : n * 0.02;
+  if (can('miner') && c.techs.copper) want.miner = (st.ore || 0) < st.pop * 0.3 ? Math.max(1, n * 0.05) : glutted(st, 'ore') ? 0 : n * 0.02;
   if (can('miner') && c.techs.masonry && (st.stone || 0) < (st.stoneWant || 0)) want.miner = (want.miner || 0) + Math.min(3, 1 + (st.stoneWant || 0) / 40);
-  if (can('toolmaker')) want.toolmaker = Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
+  if (can('toolmaker')) want.toolmaker = glutted(st, 'tools') ? 0 : Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
   if (can('healer')) want.healer = st.pop >= 8 ? 1 + Math.floor(st.pop / 30) : 0;
   if (can('herder')) want.herder = Math.max(1, st.pop / 10);
   if (can('priest') && st.pop >= 15 && (hasCivic(s, st, 'shrine') || hasCivic(s, st, 'temple'))) want.priest = 1 + Math.floor(st.pop / 60);
@@ -1949,6 +1950,12 @@ function earn(p, v) {
   if (v > 0) p.wealth = (p.wealth || 0) + v;
 }
 // how much a settlement wants to keep of each good before it has any to spare
+// the stock a place's makers work toward; prices are fair around it
+function stockAim(st, g) {
+  const n = st.pop;
+  return { food: n * 6, wood: Math.max(20, n * 2), tools: n * 1.2, hides: n * 0.3, clothes: n, pots: n * 0.5, ore: n * 0.3, stone: st.stoneWant || n * 0.2 }[g];
+}
+const glutted = (st, g) => (st[g] || 0) > Math.max(stockAim(st, g), 2) * 3;
 function keepOf(st, g) {
   const n = st.pop;
   return { food: n * 6, wood: Math.max(20, n * 2), tools: n * 0.6, hides: n * 0.3, clothes: n, pots: n * 0.5, ore: n * 0.3, stone: st.stoneWant || n * 0.2 }[g];
@@ -1981,11 +1988,11 @@ function economyDay(s) {
     st.us = {};
     st.im = {};
     st.ex = {};
-    // prices: dear when stocks are low against what is used, cheap when they pile up
+    // prices: fair around the stock the town aims to keep (or four days' use), dear below it, cheap above
     st.price = st.price || {};
     for (const g of GOODS) {
-      const need = Math.max(keepOf(st, g) * 0.25, st.use[g] || 0, 0.5);
-      const want = BASE_PRICE[g] * Math.max(0.4, Math.min(3, (need * 3 + 1) / ((st[g] || 0) + 1)));
+      const aim = Math.max(stockAim(st, g), (st.use[g] || 0) * 4, 1);
+      const want = BASE_PRICE[g] * Math.max(0.4, Math.min(3, Math.pow((aim + 1) / ((st[g] || 0) + 1), 0.8)));
       st.price[g] = +((st.price[g] || want) * 0.7 + want * 0.3).toFixed(2);
     }
     const res = people.get(st.id) || [];
@@ -2304,6 +2311,11 @@ function useGoods(s, st, c) {
   used.tools = (st.tools || 0) * 0.03 / 0.97;
   tally(st, 'us', 'tools', used.tools);
   st.used = used;
+  // far more than a place can use: raw hides rot, and spare goods are lost, broken or given away
+  for (const [g, rate] of [['hides', 0.08], ['clothes', 0.03], ['pots', 0.03], ['tools', 0.03]]) {
+    const over = (st[g] || 0) - Math.max(stockAim(st, g), 2) * 3;
+    if (over > 0) st[g] -= over * rate;
+  }
   const short = [];
   if (c.techs.fire && st.wood < 1) short.push('firewood');
   if (c.techs.hides && (st.clothes || 0) < st.pop * 0.5) short.push('clothes');
