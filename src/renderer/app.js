@@ -65,9 +65,17 @@ function render(snap) {
   if (key !== powersKey) {
     powersKey = key;
     $('powers').innerHTML = '';
+    let headed = false;
     for (const u of snap.upgrades) {
+      if (u.great && !headed) {
+        headed = true;
+        const hd = document.createElement('div');
+        hd.className = 'pw-head';
+        hd.textContent = 'Great blessings · for a grown world';
+        $('powers').appendChild(hd);
+      }
       const b = document.createElement('button');
-      b.className = 'power';
+      b.className = u.great ? 'power great' : 'power';
       b.dataset.id = u.id;
       b.innerHTML = '<div class="pw-top"><span class="pw-name"></span><span class="pw-lvl"></span></div><div class="pw-desc"></div><div class="pw-cost"></div>';
       b.querySelector('.pw-name').textContent = u.name;
@@ -80,7 +88,8 @@ function render(snap) {
     b.disabled = !u.ok;
     b.querySelector('.pw-lvl').textContent = u.level >= u.max ? 'MAX' : `${u.level}/${u.max}`;
     b.querySelector('.pw-desc').textContent = u.next ? `Next: ${u.next}` : u.now;
-    b.querySelector('.pw-cost').textContent = u.cost === null ? '' : `${u.cost} faith`;
+    b.querySelector('.pw-cost').textContent = u.lock || (u.cost === null ? '' : `${u.cost.toLocaleString()} faith`);
+    b.classList.toggle('locked', !!u.lock);
     b.title = `Now: ${u.now}`;
   }
 

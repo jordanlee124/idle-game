@@ -365,3 +365,9 @@ body.widget {
 .catchup.hidden { display: none; }
 .catchup span { color: var(--muted, #a89a86); margin-left: 6px; }
 .catchup .progress { margin-top: 8px; }
+
+/* great blessings: dear, gold-edged, and shut until their age */
+.pw-head { grid-column: 1 / -1; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #e8c068; margin: 8px 0 2px; }
+.power.great { border-color: rgba(232, 192, 104, 0.45); }
+.power.great .pw-name { color: #f2d38a; }
+.power.locked { opacity: 0.55; }
