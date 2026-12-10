@@ -376,3 +376,26 @@ body.loading .season-badge, body.loading .person { visibility: hidden; }
 .power.great { border-color: rgba(232, 192, 104, 0.45); }
 .power.great .pw-name { color: #f2d38a; }
 .power.locked { opacity: 0.55; }
+
+/* ---------- history screen ---------- */
+.hist-card .tree-head #histClose { margin-left: auto; }
+.hist-card .tree-head .era-tabs { flex: 0 1 auto; }
+.h-charts { position: relative; }
+.h-charts h3, .h-ev-head { font-size: 13px; margin: 14px 0 6px; color: var(--accent); font-weight: 600; }
+.h-ev-head span { font-weight: 400; font-size: 12px; }
+.h-pop { display: block; width: 100%; height: 300px; cursor: crosshair; }
+.h-death { display: block; width: 100%; height: 130px; cursor: crosshair; }
+.h-deaths-head { display: flex; align-items: baseline; gap: 16px; }
+.h-deaths-head .e-key { margin: 0; }
+.h-tip { position: absolute; top: 40px; width: 240px; background: rgba(20,16,12,0.96); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+.h-tip.hidden { display: none; }
+.h-tip div { display: flex; justify-content: space-between; gap: 10px; padding: 1px 0; }
+.h-tip span { color: var(--muted); }
+.h-tip .h-tip-mark { display: block; color: var(--text); border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.h-empty { position: absolute; top: 140px; left: 0; right: 0; text-align: center; color: var(--muted); font-size: 13px; }
+.h-empty.hidden { display: none; }
+.h-events { font-size: 12px; }
+.h-events div { display: grid; grid-template-columns: 80px 20px 1fr; gap: 6px; padding: 3px 0; border-bottom: 1px solid rgba(58,50,40,0.5); }
+.h-events span { color: var(--muted); }
+.h-events i { font-style: normal; text-align: center; }
+.h-events b { font-weight: 400; }

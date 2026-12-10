@@ -31,6 +31,7 @@
         <button data-z="settlements">Settlements</button>
         <button data-z="world">World</button>
       </div>
+      <button id="histBtn" class="ghost" title="How the world got here: people over time, ages, wars, plagues and rulers">⌇ History</button>
       <button id="landBtn" class="ghost" title="Show how valuable the land is to live on">▦ Land</button>
       <button id="centre" class="ghost" title="Back to the first fire">◎ Home</button>
       <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner">↘ Corner</button>
@@ -168,6 +169,29 @@
     </div>
   </div>
 
+  <div id="hist" class="modal hidden">
+    <div class="econ-card hist-card">
+      <div class="tree-head">
+        <h2>History</h2>
+        <div id="hRange" class="era-tabs"><button class="era-tab on" data-r="0">All</button><button class="era-tab" data-r="100">Last 100 days</button><button class="era-tab" data-r="20">Last 20 days</button></div>
+        <span id="hSince" class="muted small-text"></span>
+        <button id="histClose" class="ghost small" title="Close (Esc)">✕</button>
+      </div>
+      <div class="econ-body">
+        <div id="hCharts" class="h-charts">
+          <h3>People alive each day</h3>
+          <canvas id="hPop" class="h-pop"></canvas>
+          <div class="h-deaths-head"><h3 id="hDeathNote">Deaths a day</h3><div id="hKey" class="e-key"></div></div>
+          <canvas id="hDeath" class="h-death"></canvas>
+          <div id="hTip" class="h-tip hidden"></div>
+          <div id="hEmpty" class="h-empty hidden">History is kept from now on. Come back after a few days of play to see the graph fill in.</div>
+        </div>
+        <h3 class="h-ev-head">Turning points <span class="muted">· ✦ new age · ⚔ conquest · ☣ plague · ⚠ famine · ♛ rulers and peoples · ⚑ settling</span></h3>
+        <div id="hEvents" class="h-events"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="catchup" class="catchup hidden">
     <div class="ld-title">Loading your world</div>
     <div id="catchAway" class="ld-line"></div>
@@ -189,6 +213,7 @@
   <script src="tech-tree.js"></script>
   <script src="start.js"></script>
   <script src="economy.js"></script>
+  <script src="history.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

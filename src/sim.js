@@ -1336,6 +1336,7 @@ function driftDay(s) {
     s.rel = s.rel || {};
     s.rel[relKey(c, n)] = { t: 0.2, truce: 0, raids: 0, taken: 0 };
     log(s, `The settlements around ${core.name}, far from ${seat.name}, have drifted apart and become a people of their own: the ${n.name}.`, 'rule');
+    histMark(s, 'rule', `The ${n.name} became a people of their own`);
   }
 }
 function rulersDay(s) {
@@ -1377,6 +1378,11 @@ function rulersDay(s) {
           c.reign = 1;
         }
         log(s, title === 'Chief' ? `${r.name} is now chief of the ${c.name}, and the house of ${r.name} will rule after ${r.sex === 'f' ? 'her' : 'him'}.` : `${r.name} was crowned ${title.toLowerCase()} of the ${c.name}.`, 'rule');
+        const rank = title === 'Chief' ? 'chief' : title === 'Elder' ? '' : 'king';
+        if (rank && !(c.marked || (c.marked = {}))[rank]) {
+          c.marked[rank] = 1;
+          histMark(s, 'rule', rank === 'chief' ? `The ${c.name} gained a chief` : `${r.name} was crowned ${title.toLowerCase()} of the ${c.name}`);
+        }
         c.rulerTitle = title;
       }
     }
@@ -1413,6 +1419,7 @@ function breakAway(s, c, ruler) {
   s.rel = s.rel || {};
   s.rel[relKey(c, n)] = { t: 0.5, truce: 0, raids: 0, taken: 0 };
   log(s, `${far.name} would not accept ${ruler.name} and broke away. Its people now call themselves the ${n.name}.`, 'rule');
+  histMark(s, 'rule', `${far.name} broke away as the ${n.name}`);
 }
 
 // Belief. Each group worships its own god. People's devotion grows with shrines, temples and
@@ -1691,6 +1698,7 @@ function launchRaid(s, c, from, to, rel) {
   s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false });
   rel.truce = s.tick + DAY; // no second raid while this one is under way
   log(s, `${n} warriors of ${from.name} set out to raid ${to.name}.`, 'war');
+  histCount(s, 'raids');
 }
 function startBattle(s, r, x, y) {
   const to = s.settlements[r.to - 1];
@@ -1769,6 +1777,7 @@ function resolveRaid(s, r) {
       rel.truce = s.tick + DAY * 6;
       to.conquered = { by: ca.id, at: s.tick };
       log(s, `${to.name} fell to the ${ca.name}. Its people now live under them.`, 'war');
+      histMark(s, 'war', `${to.name} fell to the ${ca.name}`);
     } else {
       rel.t = Math.max(0, rel.t - 0.35);
       rel.truce = s.tick + DAY * 3;
@@ -1793,6 +1802,7 @@ const DISEASES = {
   cough: { name: 'the coughing sickness', spread: 0.08, lethal: 0.02, days: 0.8, season: 3 },
   pox: { name: 'the spotted plague', spread: 0.1, lethal: 0.18, days: 1, trade: true },
 };
+const SICK_NAMES = new Set(Object.values(DISEASES).map((d) => d.name));
 function sanitation(s, st, c) {
   // how much dirty water and crowding there is: lower is better
   let w = 1;
@@ -1855,6 +1865,7 @@ function sicknessDay(s) {
       if (rnd(s) < q) {
         st.outbreak = { k, cases: 0, dead: 0, day: dayOf(s) };
         log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} broke out in ${st.name}.`, 'hurt');
+        if (d.trade) histMark(s, 'plague', `${d.name[0].toUpperCase() + d.name.slice(1)} broke out in ${st.name}`);
         break;
       }
     }
@@ -3591,6 +3602,7 @@ function moveBands(s) {
       st.nomad = false;
       st.founded = s.tick;
       log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
+      histMark(s, 'found', `The band settled at ${st.name}`);
       continue;
     }
     const days = (s.tick - (st.lastMove || 0)) / DAY;
@@ -4251,6 +4263,10 @@ function die(s, p, cause) {
   s.people.splice(s.people.indexOf(p), 1);
   peopleIndex.delete(s.people);
   s.died++;
+  histCount(s, 'died');
+  if (/raid|defending/.test(cause)) histCount(s, 'war');
+  else if (cause === 'hunger' || /cold/.test(cause)) histCount(s, 'hunger');
+  else if (SICK_NAMES.has(cause)) histCount(s, 'sick');
   // before writing, what the old knew dies with them
   const c = kp(s, p);
   const r = c.research && BY_ID[c.research.id];
@@ -4303,6 +4319,7 @@ function birth(s, mother) {
     mother.children++;
     if (father) father.children++;
     s.born++;
+    histCount(s, 'born');
     s.generation = Math.max(s.generation, c.gen);
     log(s, `${c.name} was born to ${mother.name}${father ? ` and ${father.name}` : ''}.`, 'birth');
     tallyBirth(s, kx);
@@ -4503,12 +4520,55 @@ function ownerGrid(s) {
   return o;
 }
 
+// ---------- history: one line a day for the history graph ----------
+const HIST_MAX = 3000; // older days are merged in pairs past this, so a very long game still fits
+const histOf = (s) => s.hist || (s.hist = { days: [], marks: [], since: dayOf(s) });
+function histCount(s, k, n = 1) {
+  const h = s.histNow || (s.histNow = {});
+  h[k] = (h[k] || 0) + n;
+}
+function histMark(s, kind, text) {
+  const h = histOf(s);
+  h.marks.push([dayOf(s), kind, text]);
+  if (h.marks.length > 600) h.marks.splice(0, h.marks.length - 600);
+}
+// a day's line: [day, people, places, groups, age, born, died, war deaths, sickness deaths, hunger and cold deaths, raids, faith]
+function histDay(s) {
+  const h = histOf(s), n = s.histNow || {};
+  const era = worldEra(s);
+  if (h.era == null) h.era = era;
+  else if (era > h.era) {
+    h.era = era;
+    histMark(s, 'age', `The ${ERAS[era]} age began`);
+  }
+  const pop = s.people.length;
+  if ((n.sick || 0) >= Math.max(6, pop * 0.02)) histMark(s, 'plague', `${n.sick} died of sickness in a day`);
+  if ((n.hunger || 0) >= Math.max(5, pop * 0.015)) histMark(s, 'famine', `${n.hunger} died of hunger and cold in a day`);
+  h.days.push([dayOf(s) - 1, pop, s.settlements.filter((st) => st.pop).length, livingClans(s).length, era, n.born || 0, n.died || 0, n.war || 0, n.sick || 0, n.hunger || 0, n.raids || 0, Math.floor(s.faith || 0)]);
+  if (h.days.length > HIST_MAX) {
+    const half = Math.floor(h.days.length / 2) & ~1, merged = [];
+    for (let i = 0; i < half; i += 2) {
+      const a = h.days[i], b = h.days[i + 1];
+      merged.push(b.map((v, k) => (k >= 5 && k <= 10 ? v + a[k] : v)));
+    }
+    h.days = merged.concat(h.days.slice(half));
+  }
+  s.histNow = {};
+}
+function historyView(s) {
+  const h = histOf(s);
+  return { days: h.days, marks: h.marks, since: h.since, eras: ERAS, today: dayOf(s) };
+}
+
 // ---------- tick ----------
 function step(s) {
   s.tick++;
   eraTick++;
   const tod = s.tick % DAY;
-  if (tod === 0) dailyEvents(s);
+  if (tod === 0) {
+    dailyEvents(s);
+    histDay(s);
+  }
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
     fireDay(s);
@@ -4963,7 +5023,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
-  newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };
