@@ -163,6 +163,12 @@ body.widget {
 .w-unit { color: var(--muted); font-size: 12px; }
 .w-faith { color: var(--faith); font-size: 13px; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .w-event { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w-event.w-alert { color: var(--text); font-weight: 600; }
+.w-event.w-war, .w-event.w-famine { color: #f0a08a; }
+.w-event.w-plague { color: #9cc7f2; }
+.w-event.w-age, .w-event.w-rule { color: #f2d38a; }
+body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
+@keyframes wflash { 0%, 100% { border-color: var(--accent-dim); box-shadow: none; } 50% { border-color: #f2d38a; box-shadow: inset 0 0 18px rgba(242, 211, 138, 0.35); } }
 .w-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; align-self: center; }
 .w-dot.on { background: var(--faith); box-shadow: 0 0 8px var(--faith); }
 .w-open { -webkit-app-region: no-drag; padding: 6px 10px; font-size: 12px; }

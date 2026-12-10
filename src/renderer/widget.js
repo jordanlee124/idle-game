@@ -1,13 +1,41 @@
 const $ = (id) => document.getElementById(id);
 
+// Big moments (a new age, a plague, a famine, a conquest, a new ruler or people) flash the widget
+// and stay on its second line for a minute and a half; a battle under way shows while it lasts.
+const ICON = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑' };
+const SHOW_MS = 90000;
+let seenTick = null, alertAt = 0, alertNow = null;
+function alertLine(snap) {
+  const a = snap.alert;
+  const t = a ? a[3] || 0 : 0; // marks kept before v0.49 have no tick
+  if (a && seenTick === null) seenTick = t; // what happened before the widget opened is old news
+  if (a && t > seenTick) {
+    seenTick = t;
+    alertNow = { kind: a[1], text: `${ICON[a[1]] || '·'} ${a[2]}` };
+    alertAt = Date.now();
+    document.body.classList.remove('w-flash');
+    void document.body.offsetWidth; // restart the animation
+    document.body.classList.add('w-flash');
+  }
+  return alertNow && Date.now() - alertAt < SHOW_MS ? alertNow : null;
+}
+function battleLine(snap) {
+  const r = (snap.raids || []).find((x) => x[2]);
+  if (!r) return null;
+  const name = (id) => (snap.settlements.find((t) => t.id === id) || {}).name || 'a village';
+  return { kind: 'war', text: `⚔ Raiders from ${name(r[0])} are fighting at ${name(r[1])}` };
+}
+
 function render(snap) {
   if (!snap) return;
   $('pop').textContent = snap.pop;
   $('faith').textContent = Math.floor(snap.faith);
   $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok));
   const e = snap.log[snap.log.length - 1];
-  $('event').textContent = e ? e.text : '';
-  $('event').title = e ? e.text : '';
+  const line = alertLine(snap) || battleLine(snap);
+  $('event').textContent = line ? line.text : e ? e.text : '';
+  $('event').title = $('event').textContent;
+  $('event').className = 'w-event' + (line ? ` w-alert w-${line.kind}` : '');
   $('fire').classList.toggle('night', snap.night);
   $('wspeed').textContent = snap.speed === 0 ? 'paused' : snap.speed > 1 ? `${snap.speed}×` : '';
 }
