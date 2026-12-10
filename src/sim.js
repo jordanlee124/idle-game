@@ -634,7 +634,7 @@ function lineWet(s, x0, y0, x1, y1) {
 // A* over tiles. Without boats water is closed; with canoes it is open but costs 3x, so people
 // still walk round a lake unless rowing across saves a long way.
 let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0;
-function findPath(s, x0, y0, x1, y1, boat) {
+function findPath(s, x0, y0, x1, y1, boat, worn) {
   if (!pfG) {
     pfG = new Float32Array(W * H);
     pfFrom = new Int32Array(W * H);
@@ -699,7 +699,8 @@ function findPath(s, x0, y0, x1, y1, boat) {
         if (wet && !boat) continue;
         // no cutting corners past water on foot
         if (dx && dy && !boat && (s.tiles[idx(x + dx, y)] === T.WATER || s.tiles[idx(x, y + dy)] === T.WATER)) continue;
-        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (wet ? 3 : 1);
+        // a road's route keeps to the tracks people have already worn, where there are any
+        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (wet ? 3 : 1) * (worn && worn[j] >= WEAR_SEEN ? 0.5 : 1);
         if (pfStamp[j] === pfRun && pfG[j] <= g) continue;
         pfStamp[j] = pfRun;
         pfG[j] = g;
@@ -711,6 +712,7 @@ function findPath(s, x0, y0, x1, y1, boat) {
   const tiles = [];
   for (let i = goal; i !== -1 && i !== start; i = pfFrom[i]) tiles.push(i);
   tiles.reverse();
+  if (worn) return tiles.map((i) => ({ x: (i % W) + 0.5, y: ((i / W) | 0) + 0.5 }));
   // straighten: skip ahead to the furthest point still in a dry straight line
   const pts = tiles.map((i) => ({ x: (i % W) + 0.5, y: ((i / W) | 0) + 0.5 }));
   const out = [];
@@ -776,7 +778,38 @@ function walk(s, p, tx, ty) {
     p.path = null;
     return true;
   }
-  const nx = p.x + (dx / d) * v, ny = p.y + (dy / d) * v;
+  let ux = dx / d, uy = dy / d;
+  const w = wearOf(s), here = idx(Math.floor(p.x), Math.floor(p.y));
+  if (!p.path.length && d > 2.5 && s.tiles[here] !== T.WATER) {
+    // look a little ahead: straight on, and a bit to either side. A track that runs roughly the
+    // right way pulls the walker onto it, as long as it doesn't take them far off course.
+    const a0 = Math.atan2(uy, ux);
+    let best = 0, bs = -1;
+    for (const off of [0, 0.4, -0.4, 0.8, -0.8]) {
+      const r = Math.min(d, off > 0.5 || off < -0.5 ? 1.6 : 2.4);
+      const lx = Math.floor(p.x + Math.cos(a0 + off) * r), ly = Math.floor(p.y + Math.sin(a0 + off) * r);
+      if (!inMap(lx, ly)) continue;
+      const i = idx(lx, ly), t = s.tiles[i];
+      if (t === T.WATER) continue;
+      const k = w[i];
+      const sc = k / (k + 12) - Math.abs(off) * 0.25 - (t === T.TREE ? 0.15 : 0) - (t === T.FIELD ? 0.1 : 0);
+      if (sc > bs) {
+        bs = sc;
+        best = off;
+      }
+    }
+    if (best) {
+      const a = a0 + best * 0.6;
+      ux = Math.cos(a);
+      uy = Math.sin(a);
+    }
+  }
+  const nx = p.x + ux * v, ny = p.y + uy * v;
+  // trampling: wild ground, grass and scrub take the wear; fields and streets don't keep it
+  {
+    const t = s.tiles[here];
+    if (t !== T.WATER && t !== T.FIELD && w[here] < 120) w[here] += v * (ageYears(s, p) < 5 ? 0.4 : 1);
+  }
   // a moving target can pull the straight way over water after the route was planned: plan again
   if (!p.path.length && s.tiles[idx(Math.floor(nx), Math.floor(ny))] === T.WATER && s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] !== T.WATER && !canBoat(kp(s, p))) {
     if (p.wetWait > s.tick) return false;
@@ -1113,6 +1146,36 @@ function erodeField(s, c, i) {
   e[i] = Math.min(100, +(e[i] + loss).toFixed(1));
 }
 // the soil a tile has left: its natural richness less what has washed away
+// ---- foot traffic ----
+// Every step wears the ground a little. Where people keep walking the grass dies back to a bare
+// track; where they stop, it grows over again within a year or two. Walkers drift onto tracks that
+// already lie roughly their way, so the busiest routes deepen and side tracks merge into them.
+const WEAR_SEEN = 6; // below this the grass hides it
+function wearOf(s) {
+  if (!s.wear || s.wear.length !== W * H) s.wear = new Array(W * H).fill(0);
+  return s.wear;
+}
+function wearDay(s) {
+  const w = wearOf(s);
+  for (let i = 0; i < w.length; i++) {
+    if (!w[i]) continue;
+    // grass grows back over ground that is only now and then walked on; only a way trodden
+    // day after day stays bare, and a deep, bare track takes longest to grow over
+    w[i] = w[i] * (w[i] > 40 ? 0.88 : 0.82) - 1.8;
+    if (w[i] < 0.2 || s.tiles[i] === T.WATER || s.tiles[i] === T.FIELD) w[i] = 0;
+  }
+  s.wearV = (s.wearV || 0) + 1;
+}
+// the worn tiles the map shows: [tile, level 1-4, ...]
+function wearView(s) {
+  const w = wearOf(s), out = [];
+  for (let i = 0; i < w.length; i++) {
+    const v = w[i];
+    if (v < WEAR_SEEN) continue;
+    out.push(i, v < 12 ? 1 : v < 28 ? 2 : v < 60 ? 3 : 4);
+  }
+  return out;
+}
 const soilLeft = (s, soil, i) => soil[i] * (1 - (s.erode ? s.erode[i] || 0 : 0) * 0.008);
 function erodeDay(s) {
   const e = erodeOf(s);
@@ -2906,21 +2969,56 @@ function roadPath(s, st) {
   if (!st.parent) return null;
   const p = s.settlements[st.parent - 1];
   if (!p) return null;
-  const key = `${s.seed}|${st.x},${st.y}|${p.x},${p.y}`;
+  const r = st.road;
+  // once building has begun the route is fixed (and saved)
+  if (r && !r.route && r.done > 0) r.route = routeOf(s, st, p, false); // laid before roads kept to the tracks
+  if (r && r.route) {
+    const hit = routeCache.get(st.id);
+    if (hit && hit.key === r.route) return hit.path;
+    const path = r.route.length ? withLen(r.route.map((q) => q.slice())) : null;
+    routeCache.set(st.id, { key: r.route, path });
+    return path;
+  }
+  // until then the planned route follows whatever tracks people have worn between the two places
+  const key = `${s.seed}|${st.x},${st.y}|${p.x},${p.y}|${Math.floor(s.tick / DAY)}`;
   const hit = routeCache.get(st.id);
   if (hit && hit.key === key) return hit.path;
-  let path = null;
-  if (regionAt(s, st.x, st.y) === regionAt(s, p.x, p.y)) {
-    const mid = findPath(s, st.x, st.y, p.x, p.y, false);
-    if (mid) {
-      path = [[st.x, st.y], ...mid.map((q) => [q.x, q.y]), [p.x, p.y]];
-      let len = 0;
-      for (let i = 0; i + 1 < path.length; i++) len += Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
-      path.len = len;
-    }
-  }
+  const pts = routeOf(s, st, p, true);
+  const path = pts.length ? withLen(pts) : null;
   routeCache.set(st.id, { key, path });
   return path;
+}
+function withLen(path) {
+  let len = 0;
+  for (let i = 0; i + 1 < path.length; i++) len += Math.hypot(path[i + 1][0] - path[i][0], path[i + 1][1] - path[i][1]);
+  path.len = len;
+  return path;
+}
+// the route between two places over land, as points (empty when only water joins them)
+function routeOf(s, st, p, worn) {
+  if (regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) return [];
+  const mid = findPath(s, st.x, st.y, p.x, p.y, false, worn ? wearOf(s) : null);
+  if (!mid) return [];
+  let pts = mid.map((q) => [q.x, q.y]);
+  if (worn) {
+    // smooth the tile steps into a gently curving line, keeping every point dry
+    const sm = pts.map(([x, y], k) => {
+      let ax = 0, ay = 0, n = 0;
+      for (let j = Math.max(0, k - 2); j <= Math.min(pts.length - 1, k + 2); j++) {
+        ax += pts[j][0];
+        ay += pts[j][1];
+        n++;
+      }
+      const q = [+(ax / n).toFixed(1), +(ay / n).toFixed(1)];
+      return s.tiles[idx(Math.floor(q[0]), Math.floor(q[1]))] === T.WATER ? [x, y] : q;
+    });
+    const sub = sm.filter((q, k) => k % 3 === 2 || k === sm.length - 1);
+    const all = [[st.x, st.y], ...sub, [p.x, p.y]];
+    let dry = true;
+    for (let k = 0; k + 1 < all.length && dry; k++) if (lineWet(s, all[k][0], all[k][1], all[k + 1][0], all[k + 1][1])) dry = false;
+    pts = dry ? sub : pts;
+  }
+  return [[st.x, st.y], ...pts, [p.x, p.y]];
 }
 // the point d tiles along a route
 function alongPath(path, d) {
@@ -2939,6 +3037,9 @@ function roadOf(s, st) {
   if (!st.parent) return null;
   const p = s.settlements[st.parent - 1];
   if (!p || !p.pop || !st.pop) return null;
+  // nobody builds a road to a new place straight away: first a track wears in between them,
+  // and the road is laid along it
+  if (!st.road && s.tick - (st.founded || 0) < DAY * 3) return null;
   const path = roadPath(s, st);
   if (!path) return null;
   const len = Math.max(1, Math.round(path.len));
@@ -3006,6 +3107,11 @@ function nextWork(s, st) {
     const p = s.settlements[st.parent - 1];
     const paving = r.done >= r.len && c.techs.roads && r.paved < r.len && (st.stone || 0) >= 1;
     if (r.done < r.len || paving) {
+      if (!r.route) {
+        const path = roadPath(s, st);
+        r.route = path ? path.map((q) => [+q[0].toFixed(1), +q[1].toFixed(1)]) : [];
+        routeCache.delete(st.id);
+      }
       // the road is built from this end toward the parent
       const [tx, ty] = alongPath(roadPath(s, st), paving ? r.paved : r.done);
       const i = idx(Math.floor(tx), Math.floor(ty));
@@ -3515,6 +3621,7 @@ function dailyEvents(s) {
   watchFish(s);
   gameDay(s);
   erodeDay(s);
+  wearDay(s);
   soilDay(s);
   capacityDay(s);
   demoDay(s);
@@ -3545,7 +3652,7 @@ function dailyEvents(s) {
     const i = idx(x, y);
     if (s.tiles[i] !== T.GRASS || s.settlements.some((st) => Math.hypot(x - st.x, y - st.y) < 10)) continue;
     const near = (kind) => NB4.some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === kind);
-    if (s.buildings.some((b) => b.x === x && b.y === y) || onRoad(s, x, y)) continue;
+    if (s.buildings.some((b) => b.x === x && b.y === y) || onRoad(s, x, y) || wearOf(s)[i] > WEAR_SEEN) continue;
     // abandoned ground goes back to scrub and then to woods: berry thickets first, trees after
     if (near(T.TREE)) setTile(s, i, T.TREE, 3);
     else if (near(T.BUSH)) setTile(s, i, T.BUSH, 1);
@@ -3795,6 +3902,21 @@ function streetSet(st, pl) {
 }
 const onStreet = (st, pl, x, y) => inMap(x, y) && streetSet(st, pl).has(idx(x, y));
 
+// tiles a road between settlements runs over, redone only when a route changes
+let roadGridC = { paths: [], grid: null };
+function roadGrid(s, L) {
+  if (L.roadGrid) return L.roadGrid;
+  const paths = L.roadPaths;
+  if (roadGridC.grid && roadGridC.s === s && paths.length === roadGridC.paths.length && paths.every((q, k) => q === roadGridC.paths[k])) return (L.roadGrid = roadGridC.grid);
+  const grid = new Uint8Array(W * H);
+  for (const g of L.roads)
+    for (let y = Math.floor(Math.min(g[1], g[3]) - 1); y <= Math.max(g[1], g[3]) + 1; y++)
+      for (let x = Math.floor(Math.min(g[0], g[2]) - 1); x <= Math.max(g[0], g[2]) + 1; x++)
+        if (inMap(x, y) && segDist(x + 0.5, y + 0.5, g) < 0.9) grid[idx(x, y)] = 1;
+  roadGridC = { s, paths, grid };
+  L.roadGrid = grid;
+  return grid;
+}
 // the plans of every town, and the roads between settlements, worked out once per tick
 const planCache = new WeakMap();
 function layoutNow(s) {
@@ -3807,11 +3929,13 @@ function layoutNow(s) {
     const pl = planOf(s, st);
     if (pl) plans.push({ st, pl });
   }
+  const roadPaths = [];
   for (const st of s.settlements) {
     const path = roadPath(s, st);
+    roadPaths.push(path);
     if (path) for (let i = 0; i + 1 < path.length; i++) roads.push([path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]]);
   }
-  c = { tick: s.tick, plans, roads };
+  c = { tick: s.tick, plans, roads, roadPaths };
   planCache.set(s, c);
   return c;
 }
@@ -3841,7 +3965,7 @@ function lanesNow(s) {
 }
 function onRoad(s, x, y) {
   const L = layoutNow(s), cx = x + 0.5, cy = y + 0.5;
-  for (const r of L.roads) if (segDist(cx, cy, r) < 0.9) return true;
+  if (inMap(x, y) && roadGrid(s, L)[idx(x, y)]) return true;
   if (inMap(x, y) && lanesNow(s).grid[idx(x, y)]) return true;
   for (const { st, pl } of L.plans) {
     if (Math.abs(cx - st.x) > pl.R + 3 || Math.abs(cy - st.y) > pl.R + 3) continue;
@@ -4226,6 +4350,7 @@ function step(s) {
     }
   }
   if (s.tick % 40 === 0) checkTech(s);
+  if (s.tick % 60 === 0) s.wearV = (s.wearV || 0) + 1; // the map redraws its tracks now and then
 
   claimed.clear();
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
@@ -4547,7 +4672,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t) })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -4587,7 +4712,7 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y } };
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0 };
 }
 
 function takeDirty(s) {
@@ -4602,6 +4727,7 @@ function serialize(s) {
   // a raid under way is kept; every other task is picked afresh after loading
   out.people = s.people.map((p) => ({ ...p, task: p.task && p.task.type === 'raid' ? { ...p.task } : null, path: null, pathKey: null }));
   out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty }));
+  if (s.wear) out.wear = s.wear.map((v) => (v ? Math.round(v * 10) / 10 : 0));
   return out;
 }
 
@@ -4647,7 +4773,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
-  newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, wearView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };

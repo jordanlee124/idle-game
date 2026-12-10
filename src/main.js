@@ -296,6 +296,7 @@ function tick() {
   if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);
 }
 
+let sentWearV = -1; // which version of the worn tracks the window has
 function push() {
   if (catchup) return null;
   const snap = sim.snapshot(state);
@@ -304,9 +305,13 @@ function push() {
   if (mainVisible) {
     snap.tileChanges = pendingTiles.size ? [...pendingTiles.values()] : null;
     pendingTiles.clear();
+    if (state.wearV !== sentWearV) {
+      sentWearV = state.wearV;
+      snap.wear = sim.wearView(state);
+    }
     mainWin.webContents.send('state', snap);
   }
-  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null });
+  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null, wear: null });
   return snap;
 }
 

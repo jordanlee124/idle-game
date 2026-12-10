@@ -946,7 +946,7 @@ const TribeMap = (() => {
         along(a, b);
         ctx.stroke();
       };
-      seg(r.f, 1, Math.max(1, s * 0.15), 'rgba(201,160,112,0.55)', [Math.max(2, s * 0.5), Math.max(3, s * 0.7)]);
+      // the stretch not yet built is only drawn where feet have worn it (see drawLanes)
       seg(r.p, r.f, Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
       seg(r.p, r.f, Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
       seg(0, r.p, Math.max(2.4, s * 0.5), '#6a6458');
@@ -1131,8 +1131,8 @@ const TribeMap = (() => {
       const r = (3 + Math.sqrt(st.pop) * 1.3) * s, x = sx(st.x), y = sy(st.y);
       if (x < -r || y < -r || x > W + r || y > H + r) continue;
       const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
-      g.addColorStop(0, 'rgba(128,104,70,0.42)');
-      g.addColorStop(0.6, 'rgba(128,104,70,0.22)');
+      g.addColorStop(0, 'rgba(128,104,70,0.22)');
+      g.addColorStop(0.6, 'rgba(128,104,70,0.1)');
       g.addColorStop(1, 'rgba(128,104,70,0)');
       ctx.fillStyle = g;
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
@@ -1150,26 +1150,108 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // footpaths: worn earth from each building's door to the nearest path, street or the fire
-  function drawLanes(s) {
-    ctx.save();
-    ctx.lineCap = 'round';
-    const pass = (col, w) => {
-      ctx.strokeStyle = col;
-      ctx.lineWidth = w;
-      ctx.beginPath();
-      for (const st of snap.settlements) {
-        if (!st.lanes || !st.lanes.length) continue;
-        if (sx(st.x) < -s * 40 || sy(st.y) < -s * 40 || sx(st.x) > W + s * 40 || sy(st.y) > H + s * 40) continue;
-        for (const [x1, y1, x2, y2] of st.lanes) {
-          ctx.moveTo(sx(x1), sy(y1));
-          ctx.lineTo(sx(x2), sy(y2));
+  // footpaths: worn into the ground by people walking the same way again and again.
+  // The sim sends each worn tile with a level 1-4; neighbouring worn tiles join into a track,
+  // wider and barer the more it is used. Built once per update as world-space paths.
+  let wearLvl = null, wearPaths = null, wearPads = null;
+  function setWear(list) {
+    if (!world) return;
+    const WW = world.W, HH = world.H;
+    wearLvl = new Uint8Array(WW * HH);
+    for (let k = 0; k < list.length; k += 2) wearLvl[list[k]] = list[k + 1];
+    const lv = (x, y) => (x < 0 || y < 0 || x >= WW || y >= HH ? 0 : wearLvl[y * WW + x]);
+    // which worn tiles a track runs between: side by side, or corner to corner where it doesn't
+    // already turn through a side tile
+    const n = list.length / 2, at = new Map(), nb = [], pts = [];
+    for (let k = 0; k < n; k++) at.set(list[k * 2], k);
+    for (let k = 0; k < n; k++) {
+      const i = list[k * 2], x = i % WW, y = Math.floor(i / WW), out = [];
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+        if (!lv(x + dx, y + dy)) continue;
+        if (dx && dy && (lv(x + dx, y) || lv(x, y + dy))) continue;
+        out.push(at.get((y + dy) * WW + x + dx));
+      }
+      nb.push(out);
+      pts.push([x + 0.5, y + 0.5]);
+    }
+    // smooth the track points toward their neighbours, so a track crossing the grid at a slant
+    // runs straight instead of in steps, then let each wander a touch
+    let cur = pts;
+    for (let it = 0; it < 3; it++) {
+      cur = cur.map(([px, py], k) => {
+        if (nb[k].length > 2 || !nb[k].length) return [px, py];
+        let ax = px, ay = py;
+        for (const j of nb[k]) {
+          ax += cur[j][0];
+          ay += cur[j][1];
+        }
+        return [ax / (nb[k].length + 1), ay / (nb[k].length + 1)];
+      });
+    }
+    cur = cur.map(([px, py], k) => [px + (h(list[k * 2], 91) - 0.5) * 0.3, py + (h(list[k * 2], 92) - 0.5) * 0.3]);
+    const paths = [null, new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+    const pads = new Path2D(); // trampled patches
+    // ground worn on most sides is a trampled patch, not a track
+    const pad = list.filter((_, k) => k % 2 === 0).map((i) => {
+      const x = i % WW, y = Math.floor(i / WW);
+      let around = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && lv(x + dx, y + dy)) around++;
+      return around >= 5;
+    });
+    for (let k = 0; k < n; k++) {
+      const a = list[k * 2 + 1];
+      const [px, py] = cur[k];
+      if (pad[k]) {
+        // overlapping rounds merge into one patch of bare earth
+        const r = 0.74 + 0.04 * a;
+        pads.moveTo(px + r, py);
+        pads.arc(px, py, r, 0, Math.PI * 2);
+      }
+      const ns = nb[k].filter((j) => !(pad[k] && pad[j])), mid = (j) => [(px + cur[j][0]) / 2, (py + cur[j][1]) / 2];
+      const L = (j) => Math.min(a, list[j * 2 + 1]);
+      if (!ns.length) {
+        if (pad[k]) continue;
+        paths[a].moveTo(px, py);
+        paths[a].lineTo(px + 0.01, py);
+      } else if (ns.length === 2) {
+        // a bend: a smooth curve from one half-way point to the other
+        const [m1, m2] = [mid(ns[0]), mid(ns[1])], p = paths[Math.min(L(ns[0]), L(ns[1]))];
+        p.moveTo(m1[0], m1[1]);
+        p.quadraticCurveTo(px, py, m2[0], m2[1]);
+      } else {
+        // a track's end, or a junction
+        for (const j of ns) {
+          const m = mid(j), p = paths[L(j)];
+          p.moveTo(px, py);
+          p.lineTo(m[0], m[1]);
         }
       }
-      ctx.stroke();
-    };
-    pass('rgba(112,88,56,0.45)', Math.max(1.5, s * 0.55));
-    pass('rgba(176,146,100,0.55)', Math.max(1, s * 0.3));
+    }
+    wearPaths = paths;
+    wearPads = pads;
+  }
+  const WEAR_W = [0, 0.2, 0.32, 0.48, 0.66]; // track width in tiles by level
+  const WEAR_A = [0, 0.3, 0.45, 0.6, 0.7];
+  function drawLanes(s, fade) {
+    if (!wearPaths || fade <= 0) return;
+    ctx.save();
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const min = 1.2 / s; // never thinner than a pixel or so on screen
+    ctx.fillStyle = `rgba(132,108,72,${0.34 * fade})`;
+    ctx.fill(wearPads);
+    for (let l = 1; l <= 4; l++) {
+      ctx.strokeStyle = `rgba(104,82,52,${WEAR_A[l] * 0.6 * fade})`;
+      ctx.lineWidth = Math.max(min, WEAR_W[l] * 1.35);
+      ctx.stroke(wearPaths[l]);
+    }
+    for (let l = 1; l <= 4; l++) {
+      ctx.strokeStyle = `rgba(168,140,98,${WEAR_A[l] * fade})`;
+      ctx.lineWidth = Math.max(min * 0.7, WEAR_W[l]);
+      ctx.stroke(wearPaths[l]);
+    }
     ctx.restore();
   }
 
@@ -1411,7 +1493,7 @@ const TribeMap = (() => {
       cam.s += (zoomAnim.s - cam.s) * k;
       cam.x += (zoomAnim.x - cam.x) * k;
       cam.y += (zoomAnim.y - cam.y) * k;
-      if (Math.abs(zoomAnim.s - cam.s) < 0.02 * zoomAnim.s) zoomAnim = null;
+      if (Math.abs(zoomAnim.s - cam.s) < 0.02 * zoomAnim.s && Math.hypot(zoomAnim.x - cam.x, zoomAnim.y - cam.y) < 0.5) zoomAnim = null;
     }
     cam.s = Math.max(minS, cam.s);
     buildFog();
@@ -1439,10 +1521,8 @@ const TribeMap = (() => {
     drawRoads(s, 1);
     drawTrails(s);
     drawFlocks(s, t, far);
-    if (s >= CLOSE * 0.6) {
-      drawGround(s);
-      drawLanes(s);
-    }
+    if (s >= CLOSE * 0.6) drawGround(s);
+    drawLanes(s, 1 - far * 0.6);
     if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
       for (const b of snap.buildings) drawHut(b, s, t);
@@ -1663,6 +1743,8 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null };
       buildTerrain();
+      wearPaths = null;
+      if (w.wear) setWear(w.wear);
       over = null;
       terr = null;
       prevPos.clear();
@@ -1678,6 +1760,7 @@ const TribeMap = (() => {
           paintTile(i);
         }
       }
+      if (s.wear) setWear(s.wear);
       prevPos = curPos;
       curPos = new Map();
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
@@ -1702,11 +1785,11 @@ const TribeMap = (() => {
         zoomAnim = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
       }
     },
-    zoomTo(level) {
+    zoomTo(level, x, y) {
       if (!snap || !cam) return;
       follow = null;
       if (level === 'world') zoomAnim = { x: world.W / 2, y: world.H / 2, s: Math.min(W / world.W, H / world.H) };
-      else zoomAnim = { x: cam.x, y: cam.y, s: ZOOM_TARGETS[level] };
+      else zoomAnim = { x: x ?? cam.x, y: y ?? cam.y, s: ZOOM_TARGETS[level] };
     },
     onPhase(fn) {
       phaseCb = fn;
