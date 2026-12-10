@@ -312,6 +312,7 @@ function tick() {
 }
 
 let sentWearV = -1; // which version of the worn tracks the window has
+let sentErodeV = -1; // and of the worn-out land
 function push(during) {
   if (catchup && !during) return null;
   const snap = sim.snapshot(state);
@@ -325,9 +326,13 @@ function push(during) {
       sentWearV = state.wearV;
       snap.wear = sim.wearView(state);
     }
+    if (state.erodeV !== sentErodeV) {
+      sentErodeV = state.erodeV;
+      snap.erode = sim.erodeView(state);
+    }
     mainWin.webContents.send('state', snap);
   }
-  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null, wear: null });
+  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null, wear: null, erode: null });
   return snap;
 }
 

@@ -1203,6 +1203,13 @@ function wearDay(s) {
   }
   s.wearV = (s.wearV || 0) + 1;
 }
+// land that has lost much of its soil, for the map: [tile, level 1-3, ...]
+function erodeView(s) {
+  const e = s.erode, out = [];
+  if (!e) return out;
+  for (let i = 0; i < e.length; i++) if (e[i] >= 15) out.push(i, e[i] < 35 ? 1 : e[i] < 60 ? 2 : 3);
+  return out;
+}
 // the worn tiles the map shows: [tile, level 1-4, ...]
 function wearView(s) {
   const w = wearOf(s), out = [];
@@ -1216,6 +1223,7 @@ function wearView(s) {
 const soilLeft = (s, soil, i) => soil[i] * (1 - (s.erode ? s.erode[i] || 0 : 0) * 0.008);
 function erodeDay(s) {
   const e = erodeOf(s);
+  s.erodeV = (s.erodeV || 0) + 1;
   // big flocks graze the land bare around their pasture
   for (const st of s.settlements) {
     if (!st.pop || !st.pasture || (st.herd || 0) < 20) continue;
@@ -2194,6 +2202,9 @@ function countryDay(s) {
       b.impToday = b.impToday || {};
       move(A, B, ab.g, a, b);
       move(B, A, ba.g, b, a);
+      // for the map: who traded with whom, and what went each way
+      s.trades = (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && !(t[0] === A.id && t[1] === B.id));
+      s.trades.push([A.id, B.id, ab.g, ba.g, s.tick]);
       (a.partnersToday = a.partnersToday || []).push(b.name);
       (b.partnersToday = b.partnersToday || []).push(a.name);
       a.tradeWith = a.tradeWith || {};
@@ -4723,7 +4734,18 @@ function personView(s, p) {
   };
 }
 
+// where each crowned ruler lives: settlement id -> title
+function seatsOf(s) {
+  const seats = {};
+  for (const c of s.clans) {
+    if (!c.ruler || !c.techs.chiefdom) continue;
+    const r = byId(s, c.ruler);
+    if (r && r.settle) seats[r.settle] = c.rulerTitle || 'Chief';
+  }
+  return seats;
+}
 function snapshot(s) {
+  const seats = seatsOf(s);
   const rulers = new Set(s.clans.filter((c) => c.techs.chiefdom).map((c) => c.ruler).filter(Boolean)); // elders wear no crown
   const nobleSet = new Set(s.clans.flatMap((c) => c.nobles || []));
   // the side panel follows the largest tribe group; the tech screen can show any of them
@@ -4769,7 +4791,8 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t) })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null })),
+    trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -4809,7 +4832,7 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0 };
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s) };
 }
 
 function takeDirty(s) {
@@ -4871,7 +4894,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
-  newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, wearView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, economyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };

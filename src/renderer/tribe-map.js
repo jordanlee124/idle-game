@@ -438,6 +438,8 @@ const TribeMap = (() => {
       ctx.lineTo(px + w, cy + r * 0.12);
       ctx.closePath();
       ctx.fill();
+      // and is easy to pick out in a crowd: a crown floats over their head
+      drawCrown(px, py - r * 1.6 + bob, Math.max(4, r * 0.55));
     } else if (rank === 1) {
       // nobles wear a gold band
       ctx.fillStyle = '#d8b048';
@@ -1235,6 +1237,82 @@ const TribeMap = (() => {
     wearPaths = paths;
     wearPads = pads;
   }
+  // land that has lost its soil: washed-out, pale and stony, laid over the terrain
+  let erodeCanvas = null;
+  function setErode(list) {
+    if (!world) return;
+    const c = document.createElement('canvas');
+    c.width = world.W;
+    c.height = world.H;
+    const g = c.getContext('2d');
+    const img = g.createImageData(world.W, world.H);
+    const A = [0, 150, 200, 235];
+    for (let k = 0; k < list.length; k += 2) {
+      const i = list[k], l = list[k + 1];
+      img.data.set([170, 106, 62, A[l]], i * 4); // raw, reddish subsoil showing through
+    }
+    g.putImageData(img, 0, 0);
+    erodeCanvas = list.length ? c : null;
+  }
+  function drawErosion(s) {
+    if (!erodeCanvas) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
+    ctx.restore();
+  }
+
+  // trade between tribe groups: a dashed caravan route between the two places that traded,
+  // with pack trains moving along it and what went each way written beside it
+  function drawTrade(s, t, alpha) {
+    if (!snap.trades || !snap.trades.length || alpha <= 0) return;
+    const byId = new Map(snap.settlements.map((st) => [st.id, st]));
+    ctx.save();
+    for (const [a, b, ga, gb, age] of snap.trades) {
+      const A = byId.get(a), B = byId.get(b);
+      if (!A || !B || !A.pop || !B.pop) continue;
+      const fade = alpha * Math.max(0.25, 1 - age / 2);
+      const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, len = Math.hypot(x2 - x1, y2 - y1) || 1;
+      const cx = mx - ((y2 - y1) / len) * len * 0.18, cy = my + ((x2 - x1) / len) * len * 0.18; // a gentle bow
+      const at = (u) => [(1 - u) * (1 - u) * x1 + 2 * (1 - u) * u * cx + u * u * x2, (1 - u) * (1 - u) * y1 + 2 * (1 - u) * u * cy + u * u * y2];
+      ctx.globalAlpha = fade;
+      ctx.strokeStyle = 'rgba(30,20,0,0.55)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(cx, cy, x2, y2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(250,210,100,0.95)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([6, 5]);
+      ctx.lineDashOffset = -t * 6;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(cx, cy, x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // pack trains each way
+      for (let k = 0; k < 2; k++) {
+        const u = (t * 0.05 + k * 0.5 + a * 0.13) % 1;
+        const [px, py] = at(k ? 1 - u : u);
+        circle(px, py, 3.2, '#3a2a10');
+        circle(px, py, 2.2, k ? '#f6d27a' : '#e8a850');
+      }
+      if (len > 90) {
+        const [lx, ly] = at(0.5);
+        ctx.font = '600 11px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        const txt = `${ga} ⇄ ${gb}`;
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillText(txt, lx + 1, ly - 5);
+        ctx.fillStyle = '#f6d27a';
+        ctx.fillText(txt, lx, ly - 6);
+      }
+    }
+    ctx.restore();
+  }
+
   const WEAR_W = [0, 0.2, 0.32, 0.48, 0.66]; // track width in tiles by level
   const WEAR_A = [0, 0.3, 0.45, 0.6, 0.7];
   function drawLanes(s, fade) {
@@ -1419,6 +1497,26 @@ const TribeMap = (() => {
     }
   }
 
+  // a small gold crown, centred on (x, y)
+  function drawCrown(x, y, r) {
+    ctx.save();
+    ctx.fillStyle = '#f2c94c';
+    ctx.strokeStyle = 'rgba(60,40,0,0.8)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x - r, y + r * 0.6);
+    ctx.lineTo(x - r, y - r * 0.4);
+    ctx.lineTo(x - r * 0.5, y + r * 0.1);
+    ctx.lineTo(x, y - r * 0.8);
+    ctx.lineTo(x + r * 0.5, y + r * 0.1);
+    ctx.lineTo(x + r, y - r * 0.4);
+    ctx.lineTo(x + r, y + r * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawLabels(s, alpha, world) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -1434,10 +1532,15 @@ const TribeMap = (() => {
       ctx.fillText(st.name, x + 1, y - size - 3);
       ctx.fillStyle = st.pop ? '#fff' : '#a09888';
       ctx.fillText(st.name, x, y - size - 4);
+      if (st.seat) {
+        // where the group's crowned ruler lives
+        const nw = ctx.measureText(st.name).width;
+        drawCrown(x - nw / 2 - 11, y - size - 9, world ? 6 : 7);
+      }
       if (!world) {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
+        ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
         const warn = [st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
         if (warn) {
           ctx.fillStyle = '#e8a070';
@@ -1516,6 +1619,7 @@ const TribeMap = (() => {
     ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
+    drawErosion(s);
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
@@ -1559,6 +1663,7 @@ const TribeMap = (() => {
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
         ctx.restore();
+        drawTrade(s, t, 1);
         drawLabels(s, 1, far > 0.5);
         if (far > 0) drawClanNames(s, far);
       };
@@ -1606,6 +1711,7 @@ const TribeMap = (() => {
     ctx.globalAlpha = 0.85;
     ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
     ctx.restore();
+    if (mid > 0) drawTrade(s, t, mid);
     if (mid > 0) drawLabels(s, mid, false);
 
     if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
@@ -1750,6 +1856,8 @@ const TribeMap = (() => {
       buildTerrain();
       wearPaths = null;
       if (w.wear) setWear(w.wear);
+      erodeCanvas = null;
+      if (w.erode) setErode(w.erode);
       over = null;
       terr = null;
       prevPos.clear();
@@ -1766,6 +1874,7 @@ const TribeMap = (() => {
         }
       }
       if (s.wear) setWear(s.wear);
+      if (s.erode) setErode(s.erode);
       prevPos = curPos;
       curPos = new Map();
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
