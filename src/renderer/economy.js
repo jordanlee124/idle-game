@@ -144,6 +144,9 @@ const Economy = (() => {
       top.appendChild(pros);
       top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}`));
       if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
+      if (t.game != null) top.appendChild(el('span', t.game < 0.25 ? 'e-short' : 'muted', t.game < 0.15 ? 'deer hunted out' : t.game < 0.4 ? 'deer growing scarce' : t.game < 0.7 ? 'some deer' : 'deer plentiful'));
+      if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
+      if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));

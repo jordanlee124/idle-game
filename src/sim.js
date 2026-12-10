@@ -270,7 +270,7 @@ function landValue(s, x, y, techs = {}) {
       land++;
       if (t === T.BUSH) bushes++;
       else if (t === T.TREE) trees++;
-      else if (t === T.GRASS || t === T.FIELD) soilSum += soil[i];
+      else if (t === T.GRASS || t === T.FIELD) soilSum += soilLeft(s, soil, i);
     }
   if (land < 60) return 0; // a spit of land in a lake
   let v = wd <= 3 ? 10 : wd <= 7 ? 6 : 0;
@@ -466,16 +466,20 @@ function setTile(s, i, t, r) {
   s.dirty.push(i);
 }
 
-function spawnDeer(s) {
-  const live = s.settlements.filter((t) => t.pop > 0);
-  if (!live.length) return;
-  const st = pick(s, live);
+function spawnDeer(s, st) {
+  if (!st) {
+    const live = s.settlements.filter((t) => t.pop > 0);
+    if (!live.length) return;
+    st = pick(s, live);
+  }
+  const g = gameOf(s);
   for (let k = 0; k < 50; k++) {
     const a = rnd(s) * Math.PI * 2, r = 14 + rnd(s) * 22;
     const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
     if (!inMap(x, y)) continue;
     const t = s.tiles[idx(x, y)];
-    if (t === T.GRASS || t === T.TREE) {
+    // deer show up where there are animals to see: a hunted-out wood stays empty
+    if ((t === T.GRASS || t === T.TREE) && rnd(s) * 6 < g[blockOf(x, y)]) {
       s.deer.push({ x: x + 0.5, y: y + 0.5, tx: x + 0.5, ty: y + 0.5 });
       return;
     }
@@ -984,6 +988,160 @@ function goodsOf(s, c) {
   return g;
 }
 
+// ---------- nature ----------
+// Wild game lives across the land in herds that grow back slowly. Each 8x8 block of land has a
+// number of animals that its woods and meadows can carry; people nearby frighten them off, and
+// every kill takes one away. Hunted-out land is empty until animals wander back from wilder
+// country around it.
+const CH = Math.ceil(H / CHB);
+function habitatOf(s, b) {
+  const bx = (b % CW) * CHB, by = Math.floor(b / CW) * CHB;
+  let k = 0, n = 0;
+  for (let y = by; y < Math.min(H, by + CHB); y++)
+    for (let x = bx; x < Math.min(W, bx + CHB); x++) {
+      const t = s.tiles[y * W + x];
+      n++;
+      k += t === T.TREE ? 1 : t === T.GRASS ? 0.6 : t === T.BUSH ? 0.4 : 0;
+    }
+  return n ? (10 * k) / n : 0;
+}
+// every block's habitat, worked out once a day
+const habCache = new WeakMap();
+function habitats(s) {
+  const day = dayOf(s);
+  let c = habCache.get(s);
+  if (c && c.day === day) return c.h;
+  const h = new Float32Array(CW * CH);
+  for (let b = 0; b < h.length; b++) h[b] = habitatOf(s, b);
+  habCache.set(s, { day, h });
+  return h;
+}
+function gameOf(s) {
+  if (!s.game || s.game.length !== CW * CH) {
+    s.game = [];
+    for (let b = 0; b < CW * CH; b++) s.game.push(+habitatOf(s, b).toFixed(2));
+  }
+  return s.game;
+}
+const blockOf = (x, y) => (Math.floor(y) >> 3) * CW + (Math.floor(x) >> 3);
+function gameDay(s) {
+  const g = gameOf(s);
+  // how much people disturb each block: settlements frighten game off the land around them
+  const fear = new Float32Array(CW * CH);
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const r = 6 + Math.sqrt(st.pop) * 2;
+    for (let by = Math.max(0, Math.floor((st.y - r) / CHB)); by <= Math.min(CH - 1, Math.floor((st.y + r) / CHB)); by++)
+      for (let bx = Math.max(0, Math.floor((st.x - r) / CHB)); bx <= Math.min(CW - 1, Math.floor((st.x + r) / CHB)); bx++) {
+        const d = Math.hypot(bx * CHB + 4 - st.x, by * CHB + 4 - st.y);
+        if (d < r) fear[by * CW + bx] += (1 - d / r) * Math.min(1, st.pop / 25);
+      }
+  }
+  const winter = seasonOf(s) === 3;
+  const hab = habitats(s);
+  const next = g.slice();
+  for (let b = 0; b < g.length; b++) {
+    const K = hab[b] * Math.max(0.05, 1 - fear[b]);
+    const bx = b % CW, by = Math.floor(b / CW);
+    let nb = 0, nn = 0;
+    for (const [dx, dy] of NB4) {
+      const x = bx + dx, y = by + dy;
+      if (x < 0 || y < 0 || x >= CW || y >= CH) continue;
+      nb += g[y * CW + x];
+      nn++;
+    }
+    let v = g[b];
+    if (!winter) v += 0.12 * v * (1 - v / Math.max(0.01, K)); // births in spring and summer
+    if (v > K) v -= (v - K) * 0.3; // frightened or starving animals leave
+    v += 0.06 * ((nb / Math.max(1, nn)) - v) * (K > 0.5 ? 1 : 0.2); // they wander in from wilder land
+    next[b] = +Math.max(0, v).toFixed(2);
+  }
+  s.game = next;
+  // the chronicle notes when a place's hunters find the land emptied, and when the herds come back
+  for (const st of s.settlements) {
+    if (!st.pop || st.nomad || !canHunt(clanOfSt(s, st))) continue;
+    let have = 0, could = 0;
+    for (let by = Math.max(0, Math.floor((st.y - 24) / CHB)); by <= Math.min(CH - 1, Math.floor((st.y + 24) / CHB)); by++)
+      for (let bx = Math.max(0, Math.floor((st.x - 24) / CHB)); bx <= Math.min(CW - 1, Math.floor((st.x + 24) / CHB)); bx++) {
+        have += next[by * CW + bx];
+        could += hab[by * CW + bx];
+      }
+    if (could < 20) continue;
+    const share = have / could;
+    st.gameShare = +share.toFixed(2);
+    if (!st.gameLow && share < 0.15) {
+      st.gameLow = true;
+      log(s, `The deer have been hunted out around ${st.name}. Its hunters must go far and often come home empty-handed.`, 'hurt');
+    } else if (st.gameLow && share > 0.4) {
+      st.gameLow = false;
+      log(s, `Deer have come back to the woods around ${st.name}.`, 'info');
+    }
+  }
+}
+
+// Soil that is ploughed and left bare washes and blows away. It goes fastest on slopes and where
+// no trees are left to hold it, and ploughs loosen it more. Lost soil comes back only over
+// generations under forest. s.erode is how much of a tile's soil is gone (0-100).
+function erodeOf(s) {
+  if (!s.erode || s.erode.length !== W * H) s.erode = new Array(W * H).fill(0);
+  return s.erode;
+}
+const slopeOf = (s, x, y) => Math.max(0, Math.min(1, fbm(x * 0.09, y * 0.09, s.seed + 77) * 2 - 0.5)); // rolling hills
+function treeCover(s, x, y) {
+  let t = 0, n = 0;
+  for (let dy = -2; dy <= 2; dy++)
+    for (let dx = -2; dx <= 2; dx++) {
+      if (!inMap(x + dx, y + dy)) continue;
+      n++;
+      if (s.tiles[idx(x + dx, y + dy)] === T.TREE) t++;
+    }
+  return n ? t / n : 0;
+}
+function erodeField(s, c, i) {
+  const e = erodeOf(s), x = i % W, y = Math.floor(i / W);
+  const loss = 1.2 * (0.25 + slopeOf(s, x, y)) * (1 - Math.min(1, treeCover(s, x, y) * 3)) * (c.techs.plough ? 1.5 : 1);
+  e[i] = Math.min(100, +(e[i] + loss).toFixed(1));
+}
+// the soil a tile has left: its natural richness less what has washed away
+const soilLeft = (s, soil, i) => soil[i] * (1 - (s.erode ? s.erode[i] || 0 : 0) * 0.008);
+function erodeDay(s) {
+  const e = erodeOf(s);
+  // big flocks graze the land bare around their pasture
+  for (const st of s.settlements) {
+    if (!st.pop || !st.pasture || (st.herd || 0) < 20) continue;
+    for (let dy = -3; dy <= 3; dy++)
+      for (let dx = -3; dx <= 3; dx++) {
+        const x = st.pasture.x + dx, y = st.pasture.y + dy;
+        if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.GRASS) continue;
+        const i = idx(x, y);
+        e[i] = Math.min(100, +(e[i] + 0.15 * (st.herd / 40) * (0.25 + slopeOf(s, x, y))).toFixed(2));
+      }
+  }
+  // forest slowly builds soil back
+  for (let k = 0; k < 400; k++) {
+    const i = Math.floor(rnd(s) * W * H);
+    if (e[i] > 0 && s.tiles[i] === T.TREE) e[i] = Math.max(0, +(e[i] - 0.5).toFixed(1));
+  }
+  // the chronicle notes when a place's fields are washing away
+  const sum = {}, n = {};
+  for (let i = 0; i < W * H; i++) {
+    if (s.tiles[i] !== T.FIELD) continue;
+    const o = landOwner(s)[i];
+    if (!o) continue;
+    sum[o] = (sum[o] || 0) + e[i];
+    n[o] = (n[o] || 0) + 1;
+  }
+  for (const st of s.settlements) {
+    if (!st.pop || !n[st.id] || n[st.id] < 4) continue;
+    const avg = sum[st.id] / n[st.id];
+    st.soilLost = Math.round(avg);
+    if (!st.soilThin && avg > 35) {
+      st.soilThin = true;
+      log(s, `The fields of ${st.name} are washing away. Bare slopes lose their soil to the rain and harvests are thinner.`, 'hurt');
+    } else if (st.soilThin && avg < 20) st.soilThin = false;
+  }
+}
+
 // ---------- what the land can feed ----------
 // Each place works the land within a walk of home (further with ploughs and oxen). Land held by
 // another group doesn't count, and land two of a group's own places could both reach goes to the
@@ -1000,9 +1158,13 @@ function tileYield(s, c, fx, i, soil, fert, fishy) {
   let y = t === T.SAND ? 0.003 : 0;
   if (t === T.BUSH) y += 0.2 * fx.regrow;
   if (t === T.TREE) y += 0.015;
-  if (canHunt(c) && (t === T.TREE || t === T.GRASS)) y += c.techs.farming ? 0.008 : 0.02; // game keeps away from fields and flocks
+  if (canHunt(c) && (t === T.TREE || t === T.GRASS)) {
+    // what hunting gives depends on the game left nearby
+    const b = (Math.floor(i / W) >> 3) * CW + ((i % W) >> 3), K = habitats(s)[b];
+    y += 0.02 * (K > 0.5 ? Math.min(1, (s.game ? s.game[b] : K) / K) : 0);
+  }
   if (t === T.GRASS || t === T.FIELD) {
-    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soil[i]) * (0.35 + 0.65 * fert[i] / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) + (c.techs.husbandry ? 0.008 : 0);
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) + (c.techs.husbandry ? 0.008 : 0);
     else y += 0.012;
   }
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
@@ -1513,6 +1675,8 @@ function housing(s) {
 function migrate(s, people) {
   for (const st of s.settlements) {
     if (!st.pop || st.pop < 6 || st.nomad || st.prosperity >= 45) continue;
+    // where the land around can feed everyone, only real misery drives families away
+    if (st.cap && st.pop <= st.cap && st.prosperity >= 30) continue;
     const c = clanOfSt(s, st);
     const to = s.settlements
       .filter((t) => t !== st && t.pop && !t.nomad && t.clan === st.clan && t.prosperity >= st.prosperity + 12 && Math.hypot(t.x - st.x, t.y - st.y) < 70 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, st.x, st.y)))
@@ -1949,6 +2113,8 @@ function act(s, p, task) {
         const chance = (bow ? 0.75 : 0.5) + e.hunt + 0.05 * lvl(s, 'game');
         if (rnd(s) < Math.min(0.97, chance)) {
           s.deer.splice(s.deer.indexOf(d), 1);
+          const g = gameOf(s), b = blockOf(d.x, d.y);
+          g[b] = Math.max(0, +(g[b] - 1).toFixed(2));
           p.carry = { kind: 'food', n: 10 };
           st.hides = (st.hides || 0) + 1;
           task.stage = 'return';
@@ -2007,6 +2173,7 @@ function act(s, p, task) {
           p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) };
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
           f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10));
+          erodeField(s, kx, task.i);
           if (f[task.i] < 35) {
             // worn out: left fallow to recover
             setTile(s, task.i, T.GRASS, 0);
@@ -2975,6 +3142,8 @@ function dailyEvents(s) {
   }
   spreadKnowledge(s);
   watchFish(s);
+  gameDay(s);
+  erodeDay(s);
   soilDay(s);
   capacityDay(s);
   demoDay(s);
@@ -2985,7 +3154,13 @@ function dailyEvents(s) {
   clearTownFields(s);
   ensureAccess(s);
   // wildlife and plants
-  if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
+  // deer come near each place as often as the game around it allows
+  const hunting = s.settlements.filter((t) => t.pop && canHunt(clanOfSt(s, t)));
+  if (!hunting.length) {
+    if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
+  } else
+    for (const st of hunting)
+      if (s.deer.length < 6 + 3 * lvl(s, 'game') + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * lvl(s, 'game'))) spawnDeer(s, st);
   seasonWeather(s);
   moveBands(s);
   splitSettlements(s);
@@ -2994,8 +3169,11 @@ function dailyEvents(s) {
     const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
     const i = idx(x, y);
     if (s.tiles[i] !== T.GRASS || s.settlements.some((st) => Math.hypot(x - st.x, y - st.y) < 10)) continue;
-    const nearTree = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.TREE);
-    if (nearTree && !s.buildings.some((b) => b.x === x && b.y === y)) setTile(s, i, T.TREE, 3);
+    const near = (kind) => NB4.some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === kind);
+    if (s.buildings.some((b) => b.x === x && b.y === y) || onRoad(s, x, y)) continue;
+    // abandoned ground goes back to scrub and then to woods: berry thickets first, trees after
+    if (near(T.TREE)) setTile(s, i, T.TREE, 3);
+    else if (near(T.BUSH)) setTile(s, i, T.BUSH, 1);
   }
 }
 
@@ -3688,7 +3866,7 @@ function step(s) {
         growFish(s, i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soil[i]) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       }
     }
@@ -3889,7 +4067,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, land: t.cap || 0, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
