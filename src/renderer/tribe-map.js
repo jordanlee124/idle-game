@@ -982,8 +982,39 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // ---------- fog of war: land within reach of any settlement is known ----------
+  // ---------- fog of war: the land any people has seen stays known ----------
+  let seenGrid = null, seenKey = 0;
+  function setSeen(v) {
+    seenGrid = v;
+    seenKey++;
+  }
   function buildFog() {
+    if (seenGrid) {
+      if (fogKey === 'seen' + seenKey) return;
+      fogKey = 'seen' + seenKey;
+      // one pixel per block, drawn scaled up and smoothed so the edge of the known world is soft
+      const { bs, gw, gh, cells } = seenGrid;
+      const low = document.createElement('canvas');
+      low.width = gw;
+      low.height = gh;
+      const f = low.getContext('2d');
+      const img = f.createImageData(gw, gh);
+      for (let i = 0; i < gw * gh; i++) {
+        img.data[i * 4] = 12;
+        img.data[i * 4 + 1] = 14;
+        img.data[i * 4 + 2] = 20;
+        img.data[i * 4 + 3] = cells[i] ? 0 : 255;
+      }
+      f.putImageData(img, 0, 0);
+      fog = document.createElement('canvas');
+      fog.width = world.W;
+      fog.height = world.H;
+      const g = fog.getContext('2d');
+      g.imageSmoothingEnabled = true;
+      g.filter = 'blur(3px)';
+      g.drawImage(low, 0, 0, gw * bs, gh * bs);
+      return;
+    }
     const key = snap.settlements.length + ':' + world.W + ':' + snap.settlements.map((t) => `${t.x},${t.y}`).join(';');
     if (key === fogKey) return;
     fogKey = key;
@@ -1962,6 +1993,9 @@ const TribeMap = (() => {
       if (w.wear) setWear(w.wear);
       erodeCanvas = null;
       if (w.erode) setErode(w.erode);
+      seenGrid = null;
+      fogKey = '';
+      if (w.seen) setSeen(w.seen);
       over = null;
       terr = null;
       prevPos.clear();
@@ -1979,6 +2013,7 @@ const TribeMap = (() => {
       }
       if (s.wear) setWear(s.wear);
       if (s.erode) setErode(s.erode);
+      if (s.seen) setSeen(s.seen);
       prevPos = curPos;
       curPos = new Map();
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });

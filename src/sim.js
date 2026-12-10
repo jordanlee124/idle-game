@@ -1222,6 +1222,47 @@ function erodeView(s) {
   return out;
 }
 // the worn tiles the map shows: [tile, level 1-4, ...]
+// ---------- the known world ----------
+// Land any people has seen stays known: around every place (further as it grows and as its people
+// learn roads, carts, sails and the stars), and wherever anyone has walked or rowed.
+const SEEN_BS = 4, SEEN_W = Math.ceil(W / SEEN_BS), SEEN_H = Math.ceil(H / SEEN_BS);
+function seenOf(s) {
+  if (!s.seen || s.seen.length !== SEEN_W * SEEN_H) {
+    s.seen = new Array(SEEN_W * SEEN_H).fill(0);
+    exploreDay(s); // an older world knows what its places can see, and where its bands went
+    for (const st of s.settlements) for (const t of st.trail || []) reveal(s, t.x, t.y, 30);
+  }
+  return s.seen;
+}
+function reveal(s, x, y, r) {
+  const seen = s.seen;
+  const bx0 = Math.max(0, Math.floor((x - r) / SEEN_BS)), bx1 = Math.min(SEEN_W - 1, Math.floor((x + r) / SEEN_BS));
+  const by0 = Math.max(0, Math.floor((y - r) / SEEN_BS)), by1 = Math.min(SEEN_H - 1, Math.floor((y + r) / SEEN_BS));
+  let n = 0;
+  for (let by = by0; by <= by1; by++)
+    for (let bx = bx0; bx <= bx1; bx++) {
+      const i = by * SEEN_W + bx;
+      if (seen[i]) continue;
+      if (Math.hypot((bx + 0.5) * SEEN_BS - x, (by + 0.5) * SEEN_BS - y) > r) continue;
+      seen[i] = 1;
+      n++;
+    }
+  if (n) s.seenV = (s.seenV || 0) + 1;
+}
+const sightOf = (s, st) => {
+  const c = clanOfSt(s, st);
+  return 24 + 2.5 * Math.sqrt(st.pop) + 6 * clanEra(c) + (c.techs.roads ? 6 : 0) + (c.techs.wheel ? 6 : 0) + (c.techs.sailing ? 10 : 0) + (c.techs.astronomy ? 10 : 0);
+};
+function exploreDay(s) {
+  if (!s.seen) return seenOf(s);
+  for (const st of s.settlements) if (st.pop) reveal(s, st.x, st.y, sightOf(s, st));
+}
+function explorePeople(s) {
+  seenOf(s);
+  for (const p of s.people) reveal(s, p.x, p.y, 7);
+}
+const seenView = (s) => ({ bs: SEEN_BS, gw: SEEN_W, gh: SEEN_H, cells: seenOf(s) });
+
 function wearView(s) {
   const w = wearOf(s), out = [];
   for (let i = 0; i < w.length; i++) {
@@ -3806,6 +3847,7 @@ function dailyEvents(s) {
   gameDay(s);
   erodeDay(s);
   wearDay(s);
+  exploreDay(s);
   soilDay(s);
   capacityDay(s);
   demoDay(s);
@@ -4594,7 +4636,10 @@ function step(s) {
     }
   }
   if (s.tick % 40 === 0) checkTech(s);
-  if (s.tick % 60 === 0) s.wearV = (s.wearV || 0) + 1; // the map redraws its tracks now and then
+  if (s.tick % 60 === 0) {
+    s.wearV = (s.wearV || 0) + 1; // the map redraws its tracks now and then
+    explorePeople(s);
+  }
 
   claimed.clear();
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
@@ -4974,7 +5019,7 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s) };
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s) };
 }
 
 function takeDirty(s) {
@@ -5036,7 +5081,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
-  newTribe, step, advance, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };
