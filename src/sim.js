@@ -922,6 +922,43 @@ function goodsOf(s, c) {
   return g;
 }
 
+// ---------- storage and soil ----------
+// How much food a settlement can keep: baskets and skins at first, then smoked and dried stores,
+// pots, and above all granaries. Anything past this rots within days.
+function storeCap(s, st) {
+  if (!st.pop) return 0;
+  const c = clanOfSt(s, st);
+  let cap = st.pop * (st.nomad ? 5 : 8);
+  if (c.techs.smoking) cap += st.pop * 4;
+  cap += (st.pots || 0) * 2;
+  if (st.granary === undefined || s.tick % 120 === 0) st.granary = s.buildings.some((b) => b.built && b.type === 'granary' && b.settle === st.id);
+  if (st.granary) cap += st.pop * 20;
+  return Math.max(20, cap);
+}
+// Soil wears out with every harvest and comes back slowly when left alone (faster with manure from
+// flocks). Worn-out fields are left fallow and farmers clear new ground.
+function fertOf(s) {
+  if (!s.fert || s.fert.length !== W * H) s.fert = new Array(W * H).fill(100);
+  return s.fert;
+}
+function soilDay(s) {
+  const f = fertOf(s);
+  for (let i = 0; i < f.length; i++) {
+    if (f[i] >= 100) continue;
+    const t = s.tiles[i];
+    f[i] = Math.min(100, f[i] + (t === T.FIELD ? 0.5 : t === T.GRASS ? 4 : 2));
+  }
+  // flocks graze the fallow and manure it
+  for (const st of s.settlements) {
+    if (!st.pop || !st.herd || !st.pasture) continue;
+    for (let dy = -4; dy <= 4; dy++)
+      for (let dx = -4; dx <= 4; dx++) {
+        const x = st.pasture.x + dx, y = st.pasture.y + dy;
+        if (inMap(x, y)) f[idx(x, y)] = Math.min(100, f[idx(x, y)] + 3);
+      }
+  }
+}
+
 // ---------- economy ----------
 // Base worth of a unit of each good, in "baskets of food". Each settlement's prices drift from these
 // with its own stock and use: what is scarce there is dear there.
@@ -959,6 +996,13 @@ function economyDay(s) {
   for (const st of s.settlements) {
     if (!st.pop) continue;
     const c = clanOfSt(s, st);
+    st.rotDay = st.rot || 0;
+    st.rot = 0;
+    // an empty store in a sizeable place is a hungry time, and the chronicle says so
+    if (st.pop >= 8 && st.food < st.pop * 0.5 && !st.hungry) {
+      st.hungry = true;
+      log(s, `The stores of ${st.name} are empty and people go hungry.`, 'hurt');
+    } else if (st.hungry && st.food > st.pop * 3) st.hungry = false;
     st.made = st.mk || {};
     st.use = st.us || {};
     st.imp = st.im || {};
@@ -1302,7 +1346,7 @@ function decide(s, p) {
   // fields
   if (kx.techs.farming && !st.nomad) {
     if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
-      const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
+      const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && fertOf(s)[i] >= 60 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
       if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
     }
   }
@@ -1548,8 +1592,19 @@ function act(s, p, task) {
         if (s.tiles[task.i] !== T.FIELD) return true;
         if (++task.work < 12 * workMul(s, kx, p)) return false;
         if (s.res[task.i] >= 100) {
-          p.carry = { kind: 'food', n: fxOf(kx).harvest };
-          setTile(s, task.i, T.FIELD, 0);
+          const f = fertOf(s);
+          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) };
+          // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
+          f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10));
+          if (f[task.i] < 35) {
+            // worn out: left fallow to recover
+            setTile(s, task.i, T.GRASS, 0);
+            st.fields = Math.max(0, (st.fields || 0) - 1);
+            if (!st.fallowTold) {
+              st.fallowTold = true;
+              log(s, `The oldest fields of ${st.name} are worn out. They are left fallow and new ground is cleared.`, 'farm');
+            }
+          } else setTile(s, task.i, T.FIELD, 0);
           task.stage = 'return';
         } else {
           setTile(s, task.i, T.FIELD, 1); // sown
@@ -2470,6 +2525,7 @@ function dailyEvents(s) {
   }
   spreadKnowledge(s);
   watchFish(s);
+  soilDay(s);
   rebuildHomes(s);
   replanTowns(s);
   clearTownFields(s);
@@ -3133,16 +3189,20 @@ function step(s) {
         growFish(s, i);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soil[i]));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soil[i]) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       }
     }
   }
-  // spoilage
+  // spoilage, and food with nowhere dry and safe to keep it rots fast
   for (const st of s.settlements) {
     const c = clanOfSt(s, st);
     const potless = c.techs.pottery && (st.pots || 0) < st.pop * 0.3 ? 1.5 : 1; // nothing to keep it in
+    const before = st.food;
     st.food *= 1 - (0.12 * fxOf(c).spoil * potless * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
+    const cap = storeCap(s, st);
+    if (st.food > cap) st.food -= ((st.food - cap) * 0.35) / DAY;
+    st.rot = (st.rot || 0) + before - st.food;
   }
 
   // people
@@ -3317,7 +3377,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,

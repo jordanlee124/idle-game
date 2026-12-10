@@ -124,6 +124,8 @@ const Economy = (() => {
       pros.append(meter(t.prosperity == null ? 50 : t.prosperity, moodColor(t.prosperity == null ? 50 : t.prosperity)), el('span', 'muted', t.mood || '·'));
       top.appendChild(pros);
       top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}`));
+      const full = t.stock.food >= t.cap * 0.95;
+      top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));
       if (t.short.length) top.appendChild(el('span', 'e-short', 'short of ' + t.short.join(', ')));
       if (t.left) top.appendChild(el('span', 'e-short', `${t.left} moved away`));
