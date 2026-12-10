@@ -374,8 +374,11 @@ const CLAN_COLORS = ['#f0a63a', '#5fb3d9', '#c97be0', '#7bc96f', '#e06a5a', '#e0
 function newClan(s, parent) {
   const used = new Set(s.clans.map((c) => c.name));
   let name;
+  // no two peoples share a name's root (no Saltkin beside a Salt folk)
+  const roots = new Set(s.clans.map((c) => c.name.replace(/kin$| folk$/, '')));
+  const free = CLAN_A.filter((r) => !roots.has(r));
   for (let k = 0; k < 20; k++) {
-    name = pick(s, CLAN_A) + (rnd(s) < 0.5 ? 'kin' : ' folk');
+    name = (free.length ? pick(s, free) : pick(s, CLAN_A)) + (rnd(s) < 0.5 ? 'kin' : ' folk');
     if (!used.has(name)) break;
   }
   const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
@@ -1170,6 +1173,49 @@ function respect(s, p) {
   const kin = s.people.filter((q) => q.mother === p.id || q.father === p.id || q.id === p.partner).length;
   return a + (p.lore || 0) * 0.05 + kin * 3 + (p.wealth || 0) * 0.01 + (p.xp || 0) * 0.1;
 }
+// A tribe group of a handful of people cannot stand alone: if its mother people live nearby,
+// it rejoins them.
+function rejoinDay(s) {
+  for (const c of livingClans(s)) {
+    if (!c.parent || s.tick - (c.founded || 0) < DAY * 3) continue;
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop);
+    const pop = mine.reduce((n, t) => n + t.pop, 0);
+    if (pop >= 12) continue;
+    const parent = s.clans[c.parent - 1];
+    const theirs = parent && s.settlements.filter((t) => t.clan === parent.id && t.pop);
+    if (!theirs || !theirs.length) continue;
+    const d = Math.min(...mine.flatMap((a) => theirs.map((b) => Math.hypot(a.x - b.x, a.y - b.y))));
+    if (d > 60 || (!parent.techs.canoes && !mine.some((a) => theirs.some((b) => regionAt(s, a.x, a.y) === regionAt(s, b.x, b.y))))) continue;
+    for (const t of mine) t.clan = parent.id;
+    if (c.ruler === parent.ruler) c.ruler = null;
+    log(s, `The ${c.name}, too few to stand alone, rejoined the ${parent.name}.`, 'rule');
+  }
+}
+// Over generations, settlements far from the group's heart drift apart: different ways of talking,
+// their own elders, their own quarrels. A cluster of far places with enough people becomes a people
+// of its own, more readily without a chief to hold them, less with roads and law.
+function driftDay(s) {
+  for (const c of livingClans(s)) {
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+    if (mine.length < 4) continue;
+    const r = rulerOf(s, c);
+    const seat = (r && stOf(s, r)) || mine.reduce((a, b) => (b.pop > a.pop ? b : a));
+    const far = mine.filter((t) => Math.hypot(t.x - seat.x, t.y - seat.y) > 40);
+    if (!far.length) continue;
+    const core = far.reduce((a, b) => (b.pop > a.pop ? b : a));
+    const cluster = far.filter((t) => Math.hypot(t.x - core.x, t.y - core.y) < 25);
+    const pop = cluster.reduce((n, t) => n + t.pop, 0);
+    if (pop < 25) continue;
+    const hold = (c.techs.chiefdom ? 0.5 : 1) * (c.techs.roads ? 0.6 : 1) * (c.techs.law ? 0.6 : 1);
+    if (rnd(s) > 0.06 * hold) continue;
+    const n = newClan(s, c.id);
+    n.god = rnd(s) < 0.5 ? c.god : null; // some keep the old god, some find a new one
+    for (const t of cluster) t.clan = n.id;
+    s.rel = s.rel || {};
+    s.rel[relKey(c, n)] = { t: 0.2, truce: 0, raids: 0, taken: 0 };
+    log(s, `The settlements around ${core.name}, far from ${seat.name}, have drifted apart and become a people of their own: the ${n.name}.`, 'rule');
+  }
+}
 function rulersDay(s) {
   for (const c of livingClans(s)) {
     let r = rulerOf(s, c);
@@ -1234,11 +1280,11 @@ function rulersDay(s) {
 const ordinal = (n) => (n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : n === 4 ? 'fourth' : n === 5 ? 'fifth' : `${n}th`);
 // in a quarrel over the succession, the settlement furthest from the ruler may go its own way
 function breakAway(s, c, ruler) {
-  const sts = s.settlements.filter((t) => t.clan === c.id && t.pop >= 8 && !t.nomad);
-  if (sts.length < 3 || rnd(s) > 0.4) return;
+  const sts = s.settlements.filter((t) => t.clan === c.id && t.pop >= 15 && !t.nomad);
+  if (sts.length < 3 || rnd(s) > 0.3) return;
   const seat = stOf(s, ruler);
   const far = sts.filter((t) => t !== seat).sort((a, b) => Math.hypot(b.x - seat.x, b.y - seat.y) - Math.hypot(a.x - seat.x, a.y - seat.y))[0];
-  if (!far || Math.hypot(far.x - seat.x, far.y - seat.y) < 25) return;
+  if (!far || Math.hypot(far.x - seat.x, far.y - seat.y) < 35) return;
   const n = newClan(s, c.id);
   n.god = c.god;
   far.clan = n.id;
@@ -3400,6 +3446,8 @@ function dailyEvents(s) {
   demoDay(s);
   sicknessDay(s);
   conflictDay(s);
+  rejoinDay(s);
+  driftDay(s);
   rulersDay(s);
   beliefDay(s);
   rebuildHomes(s);
@@ -3802,9 +3850,12 @@ function splitSettlements(s) {
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
-    const clanRoot = s.settlements.find((o) => o.clan === st.clan);
-    const far = Math.hypot(best.x - clanRoot.x, best.y - clanRoot.y) > 55;
-    const clan = far || rnd(s) < 0.12 ? newClan(s, st.clan) : s.clans[st.clan - 1];
+    // settlers stay one people with those they left unless they go well beyond the group's other
+    // places or across water; now and then a group leaves in anger and goes its own way
+    const own = s.settlements.filter((o) => o.clan === st.clan && o.pop && !o.nomad);
+    const nearest = Math.min(...own.map((o) => Math.hypot(o.x - best.x, o.y - best.y)));
+    const overWater = !own.some((o) => regionAt(s, o.x, o.y) === regionAt(s, best.x, best.y));
+    const clan = nearest > 45 || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
     if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
     const nu = foundSettlement(s, best.x, best.y, clan.id, st.id);
     const take = Math.min(st.food * 0.3, group.size * 12);
