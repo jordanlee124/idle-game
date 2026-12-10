@@ -1294,6 +1294,74 @@ function beliefDay(s) {
   s.piety = n ? sum / n : 50;
 }
 
+// ---------- feeding the towns ----------
+// Towns and cities lived on grain from the villages around them: rents, tithes and dues paid in
+// kind, and food sold at market. Each day every village of a group that farms sends part of its
+// spare food to the nearest town, city or ruler's seat of its own people. Hauling is costly: porters
+// eat much of what they carry on a long walk, carts on finished roads lose far less, and boats lose
+// least, which is why great cities grew on rivers and coasts. A town that already has plenty asks
+// for nothing. Bearers can be seen carrying the food in.
+// villages pay the nearest town, towns the nearest city, and cities the ruler's seat
+function rankOf(s, c, t) {
+  const r = rulerOf(s, c);
+  if (r && c.techs.chiefdom && r.settle === t.id) return 3;
+  return t.tierName === 'city' ? 2 : t.tierName === 'town' ? 1 : 0;
+}
+// share of a load lost per tile of the way, by how it travels
+function haulLoss(s, c, a, b) {
+  const water = (c.techs.canoes || c.techs.sailing) && nearWaterSt(s, a) && nearWaterSt(s, b);
+  const roadDone = (t) => t.road && t.road.len && t.road.done >= t.road.len;
+  const road = c.techs.wheel && (roadDone(a) || roadDone(b));
+  const perTile = water ? (c.techs.sailing ? 0.0015 : 0.003) : road ? 0.004 : c.techs.wheel ? 0.007 : 0.012;
+  return { loss: Math.min(0.7, perTile * Math.hypot(a.x - b.x, a.y - b.y)), how: water ? 'boat' : road ? 'cart' : c.techs.wheel ? 'cart' : 'porter' };
+}
+function supplyDay(s) {
+  for (const st of s.settlements) {
+    st.duesIn = 0;
+    st.duesOut = 0;
+    st.duesTo = 0;
+  }
+  for (const c of livingClans(s)) {
+    if (!c.techs.farming) continue;
+    const all = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+    const rank = new Map(all.map((t) => [t.id, rankOf(s, c, t)]));
+    if (all.every((t) => rank.get(t.id) === rank.get(all[0].id))) continue;
+    const want = new Map(all.map((h) => [h.id, Math.max(0, keepOf(h, 'food') * 2 - h.food)])); // about twelve days' food in store
+    // the smallest pay first, so food flows up from the villages through the towns
+    for (const v of all.slice().sort((a, b) => rank.get(a.id) - rank.get(b.id))) {
+      const reach = (h) => rank.get(h.id) > rank.get(v.id) && (c.techs.canoes || regionAt(s, h.x, h.y) === regionAt(s, v.x, v.y));
+      const h = all.filter(reach).sort((a, b) => Math.hypot(a.x - v.x, a.y - v.y) - Math.hypot(b.x - v.x, b.y - v.y))[0];
+      if (!h || !want.get(h.id)) continue;
+      const { loss, how } = haulLoss(s, c, v, h);
+      if (loss >= 0.7) continue; // too far to be worth carrying
+      const spare = v.food - keepOf(v, 'food') * 1.5;
+      if (spare <= 2) continue;
+      const send = Math.min(spare * (c.techs.chiefdom ? 0.4 : 0.3), want.get(h.id) / (1 - loss));
+      const arrive = send * (1 - loss);
+      v.food -= send;
+      h.food += arrive;
+      want.set(h.id, want.get(h.id) - arrive);
+      tally(v, 'ex', 'food', send);
+      tally(h, 'im', 'food', arrive);
+      v.duesOut += send;
+      v.duesTo = h.id;
+      h.duesIn += arrive;
+      v.duesHow = how;
+      if (!v.duesFirst) {
+        v.duesFirst = true;
+        if (rnd(s) < 0.5) log(s, `${v.name} began sending grain to ${h.name} by ${how}.`, 'trade');
+      }
+      // someone carries a load in, for all to see
+      const bearer = s.people.find((p) => p.settle === v.id && !p.carry && ageYears(s, p) >= 16 && ageYears(s, p) < 50 && (!p.task || p.task.type === 'socialize'));
+      if (bearer && send >= 3) {
+        bearer.task = { type: 'dues', to: h.id, tx: h.x + (rnd(s) - 0.5) * 2, ty: h.y + (rnd(s) - 0.5) * 2, stage: 1 };
+        bearer.carry = { kind: 'food', n: 0, show: true };
+        bearer.path = null;
+      }
+    }
+  }
+}
+
 // ---------- what the land can feed ----------
 // Each place works the land within a walk of home (further with ploughs and oxen). Land held by
 // another group doesn't count, and land two of a group's own places could both reach goes to the
@@ -1714,7 +1782,7 @@ function economyDay(s) {
       p.lux = Math.min(1, spend / 5);
       lux += p.lux;
     }
-    const wants = { food: lux * 2, clothes: lux * 0.05, pots: lux * 0.05, wood: lux * 0.15 };
+    const wants = { food: lux * 0.5, clothes: lux * 0.05, pots: lux * 0.05, wood: lux * 0.15 };
     let met = 0, of = 0;
     for (const [g, n] of Object.entries(wants)) {
       if (g === 'clothes' && !c.techs.hides) continue;
@@ -1788,7 +1856,7 @@ function planTrade(s) {
           const lack = keepOf(b, g) - (b[g] || 0);
           const gain = priceOf(b, g) / priceOf(a, g);
           const n = lack > 1 ? Math.min(spare, lack) : gain > 1.3 ? Math.min(spare, keepOf(b, g) * 0.3) : 0;
-          if (n > 1) a.orders.push({ to: b.id, g, n, v: n * BASE_PRICE[g] * (lack > 1 ? 2 : gain) });
+          if (n > 1) a.orders.push({ to: b.id, g, n, v: n * BASE_PRICE[g] * (lack > 1 ? 2 : gain) * (g === 'food' && lack > 1 ? 3 : 1) }); // a hungry town's food comes first
         }
       }
     }
@@ -1861,7 +1929,7 @@ function migrate(s, people) {
     const c = clanOfSt(s, st);
     const near = (t) => Math.hypot(t.x - st.x, t.y - st.y) < 70 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, st.x, st.y));
     const to = s.settlements
-      .filter((t) => t !== st && t.pop && !t.nomad && t.clan === st.clan && near(t) && (t.pop / Math.max(1, t.cap) < 0.8 || ((t.tierName === 'town' || t.tierName === 'city') && c.techs.barter && crowdOf(s, t) < 1.2)))
+      .filter((t) => t !== st && t.pop && !t.nomad && t.clan === st.clan && near(t) && (t.pop / Math.max(1, t.cap) < 0.8 || ((t.tierName === 'town' || t.tierName === 'city') && c.techs.barter && t.food > keepOf(t, 'food'))))
       .sort((a, b) => a.pop / Math.max(1, a.cap) - b.pop / Math.max(1, b.cap))[0];
     if (!to) continue;
     const young = (people.get(st.id) || []).filter((p) => ageYears(s, p) >= 16 && ageYears(s, p) <= 30 && p.settle === st.id);
@@ -2479,6 +2547,15 @@ function act(s, p, task) {
         log(s, `${p.name} carried ${kind} from ${st.name} to ${to.name}: the first trade run between them.`, 'trade');
       }
       return true;
+    }
+    case 'dues': {
+      // a bearer carrying the village's dues to town (the food itself is counted when it is sent)
+      if (task.stage === 1) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        p.carry = null;
+        task.stage = 2;
+      }
+      return walk(s, p, st.x, st.y);
     }
     case 'raid': {
       const r = (s.raids || []).find((q) => q.id === task.raid);
@@ -3281,6 +3358,8 @@ function dailyEvents(s) {
       // a baby whose mother has died needs another woman's milk, or a goat's
       if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
       if (healers.has(p.settle)) h *= 0.9;
+      // crowded towns and cities, with their dirt and fevers, buried more of their children
+      h *= st.tierName === 'city' ? 1.3 : st.tierName === 'town' ? 1.15 : 1;
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     h *= Math.pow(0.85, lvl(s, 'health'));
@@ -3307,6 +3386,7 @@ function dailyEvents(s) {
     useGoods(s, st, c);
   }
   economyDay(s);
+  supplyDay(s);
   for (const c of s.clans) {
     c.deathAvg = c.deathAvg * 0.7 + c.deathsToday;
     c.deathsToday = 0;
@@ -3689,7 +3769,8 @@ function splitSettlements(s) {
   for (const st of [...s.settlements]) {
     if (st.nomad) continue;
     // a place splits when it outgrows itself, or when its land can't feed everyone
-    const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1; // towns live off the group's farms, so they count the group's land
+    // villages split when their land can't feed everyone; towns and cities live on grain from the villages
+    const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1 && st.tierName !== 'town' && st.tierName !== 'city';
     if ((st.pop < splitAt(s, st) && !landless) || s.settlements.length >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
@@ -4172,6 +4253,7 @@ function newPair(s) {
 
 // ---------- views ----------
 const TASK_LABEL = {
+  dues: 'Carrying grain to town',
   pray: 'Tending the shrine',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
