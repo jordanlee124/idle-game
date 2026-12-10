@@ -3721,11 +3721,11 @@ function dailyEvents(s) {
       log(s, `${p.name} and ${match.name} became partners.`, 'love');
     }
   }
-  // a band left without a grown woman or a grown man cannot go on: a family from another band
-  // that has broken up joins them, as small bands really did
-  if (s.people.length && s.people.length < 10 && !(s.lastRescue > s.tick - DAY * 2)) {
-    const adult = (sex, lo, hi) => s.people.some((p) => p.sex === sex && ageYears(s, p) >= lo && ageYears(s, p) <= hi);
-    if (!adult('f', 16, 40) || !adult('m', 16, 50)) {
+  // a small people left with fewer than two women or men of an age to have children cannot go on:
+  // a family from another band that has broken up joins them, as small bands really did
+  if (s.people.length && s.people.length < 30 && !(s.lastRescue > s.tick - DAY * 2)) {
+    const adults = (sex, lo, hi) => s.people.filter((p) => p.sex === sex && ageYears(s, p) >= lo && ageYears(s, p) <= hi).length;
+    if (adults('f', 16, 38) < 2 || adults('m', 16, 50) < 2) {
       const st = s.settlements.filter((t) => t.pop).reduce((a, b) => (b.pop > a.pop ? b : a));
       const ma = 20 + Math.floor(rnd(s) * 10), fa = 18 + Math.floor(rnd(s) * 10);
       const man = addPerson(s, 'm', s.tick - ma * YEAR, null, null, st.id), wife = addPerson(s, 'f', s.tick - fa * YEAR, null, null, st.id);
