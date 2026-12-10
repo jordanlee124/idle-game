@@ -129,6 +129,7 @@ const Start = (() => {
   function hide() {
     $('start').classList.add('hidden');
     cancelAnimationFrame(raf);
+    if (typeof afterStart === 'function') afterStart();
     if (typeof pendingAway !== 'undefined' && pendingAway) {
       const a = pendingAway;
       pendingAway = null;

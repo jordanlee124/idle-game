@@ -361,10 +361,15 @@ body.widget {
 .stores { cursor: pointer; }
 
 /* catching up: a banner over the map while the time away plays out as a time-lapse */
-.catchup { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); z-index: 30; background: rgba(24, 20, 16, 0.92); border: 1px solid var(--line, #3a3228); border-radius: 10px; padding: 10px 16px; min-width: 340px; font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,0.4); pointer-events: none; }
+/* loading into the map: the missed time plays out on the world map behind a loading card */
+.catchup { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 30; background: rgba(20, 16, 12, 0.9); border: 1px solid rgba(232, 192, 104, 0.35); border-radius: 12px; padding: 18px 24px 14px; width: 420px; box-shadow: 0 10px 40px rgba(0,0,0,0.55); pointer-events: none; text-align: center; }
 .catchup.hidden { display: none; }
-.catchup span { color: var(--muted, #a89a86); margin-left: 6px; }
-.catchup .progress { margin-top: 8px; }
+.catchup .ld-title { font-size: 18px; color: #f2d38a; letter-spacing: 0.04em; }
+.catchup .ld-line { color: var(--muted, #a89a86); font-size: 13px; margin: 6px 0 12px; }
+.catchup .progress { height: 6px; }
+.catchup .ld-foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--muted, #a89a86); }
+body.loading header, body.loading aside { visibility: hidden; }
+body.loading .season-badge, body.loading .person { visibility: hidden; }
 
 /* great blessings: dear, gold-edged, and shut until their age */
 .pw-head { grid-column: 1 / -1; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #e8c068; margin: 8px 0 2px; }

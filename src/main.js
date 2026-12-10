@@ -68,7 +68,7 @@ function catchUp(now) {
   const total = Math.floor((now - state.lastUpdate) / sim.TICK_MS);
   if (total < 40) return;
   const before = { born: state.born, died: state.died, joined: state.joined || 0, logLen: state.log.length, tick: state.tick, pop: state.people.length };
-  catchup = { done: 0, total };
+  catchup = { done: 0, total, awayMs: missed, pop: state.people.length, born: 0, died: 0 };
   const target = now;
   // the missed time plays out as a time-lapse on the map: a slice of ticks, then a picture
   const slice = () => {
@@ -81,6 +81,9 @@ function catchUp(now) {
     catchup.done += n;
     const d = sim.takeDirty(state);
     if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);
+    catchup.pop = state.people.length;
+    catchup.born = state.born - before.born;
+    catchup.died = state.died - before.died;
     if (mainWin) mainWin.webContents.send('catchup', { ...catchup, leftMs: (catchup.total - catchup.done) * sim.TICK_MS });
     if (n > 0 && catchup.done < total) {
       // a picture every half second or so: enough for a time-lapse, without swamping the window

@@ -289,21 +289,48 @@ TribeMap.onPhase((ph) => {
   for (const b of $('zoom').querySelectorAll('button')) b.classList.toggle('on', b.dataset.z === ph);
 });
 window.tribe.onState(render);
-// While the time away is lived out, the map plays it as a time-lapse with a banner on top.
+// Loading into the map: while the time away is lived out, the world map plays it as a time-lapse
+// behind a loading card. When it is done the view drops down to the biggest settlement.
+let catchNow = null, loadingView = false;
+function enterLoading() {
+  if (loadingView || !catchNow || Start.visible()) return;
+  loadingView = true;
+  document.body.classList.add('loading');
+  select(null);
+  TribeMap.zoomTo('world');
+  setTimeout(() => loadingView && TribeMap.zoomTo('world'), 400); // the map may not have its camera yet
+}
+function leaveLoading() {
+  if (!loadingView) return;
+  loadingView = false;
+  document.body.classList.remove('loading');
+  const home = last && last.settlements && last.settlements.filter((t) => t.pop).sort((a, b) => b.pop - a.pop)[0];
+  if (home) TribeMap.zoomTo('people', home.x, home.y);
+}
 function showCatchup(c) {
+  catchNow = c;
   $('catchup').classList.remove('hidden');
   $('catchBar').style.width = (c.done / c.total) * 100 + '%';
+  if (c.awayMs) $('catchAway').textContent = `Living out the ${fmtDuration(Math.min(c.awayMs, 4 * 3600e3))} you were away`;
   if (c.leftMs != null) {
     const m = Math.round(c.leftMs / 60000);
-    $('catchLeft').textContent = m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m of it still to go` : `${Math.max(1, m)}m of it still to go`;
+    $('catchLeft').textContent = m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m to go` : `${Math.max(1, m)}m to go`;
   }
+  $('catchNews').textContent = c.pop != null ? `${c.pop} people · ${c.born || 0} born · ${c.died || 0} died` : '';
+  enterLoading();
+}
+// the start screen calls this when it closes
+function afterStart() {
+  enterLoading();
 }
 window.tribe.onCatchup(async (c) => {
   if (c) showCatchup(c);
   else {
+    catchNow = null;
     $('catchup').classList.add('hidden');
     worldLoaded = false;
-    load();
+    await load();
+    leaveLoading();
   }
 });
 window.tribe.start.info().then((info) => {
