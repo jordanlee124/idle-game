@@ -8,6 +8,8 @@ const SAVE_EVERY_MS = 10_000;
 const PUSH_EVERY_MS = 250;
 const CATCHUP_CAP_MS = 4 * 3600 * 1000; // at most 4 hours of missed time is simulated
 const CATCHUP_SLICE_MS = 150; // work this long, then show the world and let the app breathe
+const CATCHUP_STRIDE = 4; // people act every 4th tick while catching up (about 25% faster end to end)
+const CATCHUP_EXACT_MS = 15 * 60e3;
 
 let state;
 let mainWin = null;
@@ -75,9 +77,12 @@ function catchUp(now) {
     const t0 = Date.now();
     let n = 0, k;
     do {
+      // most of the missed time in long strides; the last quarter hour step by step
+      sim.setStride(target - state.lastUpdate > CATCHUP_EXACT_MS ? CATCHUP_STRIDE : 1);
       k = sim.advance(state, target, 40);
       n += k;
     } while (k > 0 && Date.now() - t0 < CATCHUP_SLICE_MS);
+    sim.setStride(1);
     catchup.done += n;
     const d = sim.takeDirty(state);
     if (d) for (const [i, t, r] of d) pendingTiles.set(i, [i, t, r]);

@@ -793,7 +793,7 @@ function walk(s, p, tx, ty) {
   }
   const dx = gx - p.x, dy = gy - p.y;
   const d = Math.hypot(dx, dy);
-  const v = speedOf(s, p);
+  const v = speedOf(s, p) * STRIDE;
   if (d <= v) {
     p.x = gx;
     p.y = gy;
@@ -871,7 +871,7 @@ function workMul(s, c, p) {
   if (p.sick) m *= 1.6; // the sick drag themselves through the day
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
-    p.xp = (p.xp || 0) + 0.01;
+    p.xp = (p.xp || 0) + 0.01 * STRIDE;
     m *= 0.8 - Math.min(0.2, p.xp * 0.002); // a specialist, more skilled with every year at it
   }
   return m;
@@ -1924,8 +1924,8 @@ function sickTick(s, p, kx) {
   }
   const st = stOf(s, p);
   // the sickness wears everyone down; those it will kill fade to the end
-  if (p.sick.fatal) p.health -= (105 / (p.sick.len || DAY)) * 1;
-  else p.health = Math.max(12, p.health - 35 / (p.sick.len || DAY));
+  if (p.sick.fatal) p.health -= (105 / (p.sick.len || DAY)) * STRIDE;
+  else p.health = Math.max(12, p.health - (35 * STRIDE) / (p.sick.len || DAY));
   if (p.health <= 0) {
     if (st.outbreak) st.outbreak.dead++;
     die(s, p, d.name);
@@ -2563,19 +2563,19 @@ function act(s, p, task) {
       // children wait on the bank while their mother wades in to fish
       if (dryAt(ox, oy)) walk(s, p, ox, oy);
       else if (dryAt(m.x, m.y)) walk(s, p, m.x, m.y);
-      return --task.t <= 0;
+      return (task.t -= STRIDE) <= 0;
     }
     case 'pray':
       if (!walk(s, p, task.tx, task.ty)) return false;
-      if (--task.t > 0) return false;
+      if ((task.t -= STRIDE) > 0) return false;
       addKnowledge(s, 0.3, p, 'socialize');
       return true;
     case 'wander':
     case 'play':
     case 'socialize':
       if (walk(s, p, task.tx, task.ty)) {
-        if (task.type === 'socialize' && ageYears(s, p) > 50) addKnowledge(s, 0.02, p);
-        if (--task.t > 0) return false;
+        if (task.type === 'socialize' && ageYears(s, p) > 50) addKnowledge(s, 0.02 * STRIDE, p);
+        if ((task.t -= STRIDE) > 0) return false;
         if (task.type === 'socialize' && ageYears(s, p) >= 13) addKnowledge(s, 0.3, p, 'socialize');
         return true;
       }
@@ -2590,7 +2590,7 @@ function act(s, p, task) {
         task.stage = 'return';
       }
       if (task.stage !== 'return') {
-        if (++task.work < 8 * workMul(s, kx, p) * fxOf(kx).forage) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < 8 * workMul(s, kx, p) * fxOf(kx).forage) return false;
         task.work = 1;
         s.res[task.i] -= 1;
         s.dirty.push(task.i);
@@ -2615,7 +2615,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.TREE) return true;
-        if (++task.work < 18 * workMul(s, kx, p) * fxOf(kx).chop) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < 18 * workMul(s, kx, p) * fxOf(kx).chop) return false;
         s.res[task.i] -= 1;
         if (s.res[task.i] <= 0) setTile(s, task.i, T.GRASS, 0);
         else s.dirty.push(task.i);
@@ -2637,7 +2637,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         const bow = !!kx.techs.archery;
-        if (++task.work < (bow ? 12 : 22) * workMul(s, kx, p)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < (bow ? 12 : 22) * workMul(s, kx, p)) return false;
         d.hunted = false;
         // a spear means getting close to an animal that fights back; a bow mostly does not
         const e = fxOf(kx);
@@ -2675,7 +2675,7 @@ function act(s, p, task) {
         task.work = 0;
       }
       if (task.stage === 'work') {
-        if (++task.work < 26 * workMul(s, kx, p)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < 26 * workMul(s, kx, p)) return false;
         const n = catchFish(s, kx, Math.floor(task.tx), Math.floor(task.ty), Math.round((rnd(s) < 0.75 ? 4 : 1) * fxOf(kx).fish));
         if (!n) {
           fishedOut(s, st);
@@ -2692,7 +2692,7 @@ function act(s, p, task) {
     case 'till': {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if (s.tiles[task.i] !== T.GRASS) return true;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till) return false;
       setTile(s, task.i, T.FIELD, 1);
       st.fields++;
@@ -2707,7 +2707,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.FIELD) return true;
-        if (++task.work < 12 * workMul(s, kx, p)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
           p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1) };
@@ -2736,7 +2736,7 @@ function act(s, p, task) {
     }
     case 'herd': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      if (--task.t > 0) return false;
+      if ((task.t -= STRIDE) > 0) return false;
       st.herdCare = (st.herdCare || 0) + 1;
       made(s, st, p, 'hides', 0.3); // wool and skins
       earn(p, 1.5); // and the milk and meat the flocks give
@@ -2745,7 +2745,7 @@ function act(s, p, task) {
     }
     case 'craft': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 30 * workMul(s, kx, p)) return false;
       if (st.wood < 1) return true;
       st.wood -= 1; // hafts and handles
@@ -2762,7 +2762,7 @@ function act(s, p, task) {
     }
     case 'sew': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 28 * workMul(s, kx, p)) return false;
       if ((st.hides || 0) < 2) return true;
       st.hides -= 2;
@@ -2773,7 +2773,7 @@ function act(s, p, task) {
     }
     case 'pot': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 26 * workMul(s, kx, p)) return false;
       if (st.wood < 1) return true;
       st.wood -= 1; // firing the kiln
@@ -2784,7 +2784,7 @@ function act(s, p, task) {
     }
     case 'mine': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 34 * workMul(s, kx, p)) return false;
       made(s, st, p, 'ore', kx.techs.irontools ? 2 : kx.techs.bronzetools ? 1.5 : 1);
       if (kx.techs.masonry) made(s, st, p, 'stone', 2); // cut stone for paving and walls
@@ -2793,7 +2793,7 @@ function act(s, p, task) {
     }
     case 'plant': {
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 14 * workMul(s, kx, p)) return false;
       if (s.tiles[task.i] === T.GRASS) setTile(s, task.i, T.TREE, 1);
       addKnowledge(s, 0.2, p, 'chop');
@@ -2803,7 +2803,7 @@ function act(s, p, task) {
       const q = byId(s, task.who);
       if (!q || q.health >= 95) return true;
       if (!walk(s, p, q.x, q.y)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < 10 * workMul(s, kx, p)) return false;
       if (!(q.sick && q.sick.fatal)) q.health = Math.min(100, q.health + 12 * fxOf(kx).heal); // some cannot be saved
       earn(p, 1);
@@ -2900,7 +2900,7 @@ function act(s, p, task) {
         task.got = true;
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
-      task.work = (task.work || 0) + 1;
+      task.work = (task.work || 0) + STRIDE;
       if (task.work < (task.type === 'wall' ? 120 : task.stone ? 80 : 60) * workMul(s, kx, p)) return false;
       p.carry = null;
       earn(p, task.stone ? 3 : 1.5);
@@ -2960,7 +2960,7 @@ function act(s, p, task) {
       const site = s.buildings.find((b) => b.id === task.site);
       if (!site || site.built) return true;
       if (!walk(s, p, task.tx, task.ty)) return false;
-      site.work += 1 / workMul(s, kx, p);
+      site.work += STRIDE / workMul(s, kx, p);
       if (site.work < (site.type === 'hut' ? 40 : CIVIC_WORK)) return false;
       site.built = true;
       earn(p, site.need * 0.6);
@@ -4615,6 +4615,10 @@ function historyView(s) {
 }
 
 // ---------- tick ----------
+// Catching up a long absence can let people act only every STRIDE ticks, each time covering that
+// many ticks of walking and work. Everything else (hunger, health, crops, days) still runs every tick.
+let STRIDE = 1;
+const setStride = (n) => (STRIDE = Math.max(1, Math.floor(n) || 1));
 function step(s) {
   s.tick++;
   eraTick++;
@@ -4677,6 +4681,9 @@ function step(s) {
 
   // people
   for (const p of [...s.people]) {
+    // catching up in long strides: each person is looked at every few ticks, covering that many ticks at once
+    if (STRIDE > 1 && (p.id + s.tick) % STRIDE) continue;
+    const K = STRIDE;
     const asleep = p.task && p.task.asleep;
     const kx = kp(s, p);
     const winter = seasonOf(s) === 3, harsh = wx === 'harsh';
@@ -4684,11 +4691,11 @@ function step(s) {
     const lit = kx.techs.fire && home.wood >= 1; // no firewood, no fire
     // without enough clothes the warmth hide working and sewing give is lost
     const cold = kx.techs.hides && (home.clothes || 0) < home.pop * 0.5 ? Math.min(1, fxOf(kx).cold * 2.5) : fxOf(kx).cold;
-    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1);
+    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1) * K;
     // winter nights: a roof and a fire keep the cold out
     if (asleep && winter && lit) {
       const a = ageYears(s, p);
-      p.health -= 0.012 * cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
+      p.health -= 0.012 * K * cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
       if (p.health <= 0) {
         die(s, p, 'the winter cold');
         continue;
@@ -4696,7 +4703,7 @@ function step(s) {
     }
     // without fire, nights are cold; clothing helps
     if (asleep && !lit) {
-      p.health -= 0.03 * cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
+      p.health -= 0.03 * K * cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
       if (p.health <= 0) {
         die(s, p, 'the cold');
         continue;
@@ -4705,8 +4712,8 @@ function step(s) {
     if (p.sick && sickTick(s, p, kx)) continue;
     if (p.hunger <= 0) {
       p.hunger = 0;
-      p.health -= 0.35;
-    } else if (p.hunger > 30 && p.health < 100 && !(p.sick && p.sick.fatal) && !(p.lean > s.tick - DAY)) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
+      p.health -= 0.35 * K;
+    } else if (p.hunger > 30 && p.health < 100 && !(p.sick && p.sick.fatal) && !(p.lean > s.tick - DAY)) p.health = Math.min(100, p.health + 0.05 * K * fxOf(kx).heal);
     if (p.health <= 0) {
       die(s, p, 'hunger');
       continue;
@@ -5081,7 +5088,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
-  newTribe, step, advance, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, setStride, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };
