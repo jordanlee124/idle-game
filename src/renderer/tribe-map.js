@@ -354,7 +354,7 @@ const TribeMap = (() => {
 
   const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
   function drawPerson(pr, x, y, s, t) {
-    const [id, , , sex, age, carry, task, asleep, name, boat, job] = pr;
+    const [id, , , sex, age, carry, task, asleep, name, boat, job, sick] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
     const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
@@ -395,7 +395,7 @@ const TribeMap = (() => {
       ctx.strokeStyle = '#5a4228'; ctx.lineWidth = Math.max(1, r * 0.2);
       ctx.beginPath(); ctx.moveTo(sx(x) + r * 0.5, sy(y)); ctx.lineTo(ox - r * 1.4, oy); ctx.stroke();
     }
-    const skin = SKIN[Math.floor(h(id, 11) * SKIN.length)];
+    const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     const cloth = job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
     if (asleep) {
@@ -454,7 +454,7 @@ const TribeMap = (() => {
     }
   }
 
-  const CIVIC_COL = { shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36' };
+  const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36' };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
   function roofPitched(cx, cy, w, hh, c1, c2) {
@@ -518,6 +518,15 @@ const TribeMap = (() => {
     const stone = b.style === 'stone', wall = stone ? '#8d8a82' : b.style === 'mud' ? '#c49a66' : '#8b6a3e';
     const shadow = (w, hh) => rect(cx - w / 2 + s * 0.15, cy - hh / 2 + s * 0.18, w, hh, 'rgba(0,0,0,0.3)');
     switch (b.kind) {
+      case 'well': { // a stone ring round dark water, a small roof on posts and a bucket
+        circle(cx + s * 0.12, cy + s * 0.15, s * 0.62, 'rgba(0,0,0,0.3)');
+        circle(cx, cy, s * 0.6, '#8d8a82');
+        circle(cx, cy, s * 0.42, '#2c3a48');
+        circle(cx - s * 0.1, cy - s * 0.1, s * 0.12, 'rgba(160,190,220,0.5)');
+        rect(cx - s * 0.7, cy - s * 0.08, s * 1.4, s * 0.16, '#6e5236');
+        rect(cx + s * 0.18, cy - s * 0.02, s * 0.16, s * 0.22, '#9a7a44');
+        break;
+      }
       case 'shrine': { // a ring of standing stones around a flat altar
         circle(cx, cy, s * 0.9, 'rgba(120,110,90,0.35)');
         for (let k = 0; k < 7; k++) {
@@ -1303,6 +1312,10 @@ const TribeMap = (() => {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}` : 'ruins', x, y + size + 12);
+        if (st.sick) {
+          ctx.fillStyle = '#e8a070';
+          ctx.fillText(`⚠ ${st.sick}`, x, y + size + 25);
+        }
       }
     }
     ctx.restore();

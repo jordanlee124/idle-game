@@ -735,6 +735,7 @@ function workMul(s, c, p) {
   if ((st.tools || 0) >= st.pop * 0.5 && st.pop) m *= 0.85; // enough good tools to go round
   else if (fxOf(kp(s, p)).work && kp(s, p).techs.knapping && (st.tools || 0) < st.pop * 0.15) m *= 1.15; // making do with bare hands
   if (p.content != null) m *= p.content > 75 ? 0.95 : p.content < 30 ? 1.12 : 1; // content people work with a will
+  if (p.sick) m *= 1.6; // the sick drag themselves through the day
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
     p.xp = (p.xp || 0) + 0.01;
@@ -922,6 +923,105 @@ function goodsOf(s, c) {
   return g;
 }
 
+// ---------- sickness ----------
+// Diseases need crowds. Bands rarely catch anything; towns do, and dirty water makes the flux worse.
+// An outbreak runs through a settlement, can travel along roads and with traders to its neighbours,
+// and leaves its survivors immune. Wells, aqueducts, medicine and healers all help.
+const DISEASES = {
+  // lethal: the share of grown, well-fed adults it kills without help (the very young and old fare worse)
+  flux: { name: 'the bloody flux', spread: 0.06, lethal: 0.08, days: 0.6, water: true, season: 1 },
+  fever: { name: 'a marsh fever', spread: 0.05, lethal: 0.05, days: 0.5, season: 1 },
+  cough: { name: 'the coughing sickness', spread: 0.08, lethal: 0.02, days: 0.8, season: 3 },
+  pox: { name: 'the spotted plague', spread: 0.1, lethal: 0.18, days: 1, trade: true },
+};
+function sanitation(s, st, c) {
+  // how much dirty water and crowding there is: lower is better
+  let w = 1;
+  if (s.buildings.some((b) => b.built && b.type === 'well' && b.settle === st.id)) w *= 0.5;
+  if (c.techs.aqueducts) w *= 0.35;
+  return w;
+}
+function sicknessDay(s) {
+  const season = seasonOf(s);
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const c = clanOfSt(s, st);
+    const res = s.people.filter((p) => p.settle === st.id);
+    const crowd = Math.min(3, 0.4 + st.pop / 35) * (st.nomad ? 0.3 : 1);
+    const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1);
+    const ob = st.outbreak;
+    if (ob) {
+      const d = DISEASES[ob.k];
+      const water = d.water ? sanitation(s, st, c) : 1;
+      let newly = 0;
+      for (const p of res) {
+        if (p.sick || (p.immune && p.immune[ob.k])) continue;
+        if (rnd(s) < d.spread * crowd * water * care * 3) {
+          // whether it kills them depends on age, food, and who can nurse them
+          const a = ageYears(s, p);
+          const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
+          const cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * healer * care;
+          const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
+          p.sick = { k: ob.k, until: s.tick + len, len, fatal: rnd(s) < cfr };
+          newly++;
+        }
+      }
+      ob.cases += newly;
+      const ill = res.filter((p) => p.sick).length;
+      // it travels with people along the roads and with traders
+      if (ill > 2) {
+        for (const o of s.settlements) {
+          if (o === st || !o.pop || o.outbreak || (o.immuneTo && o.immuneTo[ob.k] > s.tick)) continue;
+          const linked = o.parent === st.id || st.parent === o.id || Math.hypot(o.x - st.x, o.y - st.y) < (c.techs.barter ? 45 : 25);
+          if (linked && rnd(s) < 0.12 * Math.min(1, ill / 10)) {
+            o.outbreak = { k: ob.k, cases: 0, dead: 0, from: st.name, day: dayOf(s) };
+            log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} spread from ${st.name} to ${o.name}.`, 'hurt');
+          }
+        }
+      }
+      if (!ill && !newly) {
+        log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}.` : 'Nobody died of it.'}`, 'hurt');
+        st.outbreak = null;
+        st.immuneTo = st.immuneTo || {};
+        st.immuneTo[ob.k] = s.tick + YEAR * 2; // the survivors will not catch it again soon
+      }
+      continue;
+    }
+    if (st.pop < 12) continue;
+    // a new outbreak: more likely the bigger and dirtier the place
+    for (const [k, d] of Object.entries(DISEASES)) {
+      if (st.immuneTo && st.immuneTo[k] > s.tick) continue;
+      if (d.trade && !(c.techs.barter && st.pop >= 40)) continue;
+      let q = 0.003 * Math.pow(st.pop / 15, 1.3) * (d.season === season ? 2 : 1) * (d.water ? sanitation(s, st, c) * 1.6 : 1);
+      if (rnd(s) < q) {
+        st.outbreak = { k, cases: 0, dead: 0, day: dayOf(s) };
+        log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} broke out in ${st.name}.`, 'hurt');
+        break;
+      }
+    }
+  }
+}
+// what being ill does to a person, each tick
+function sickTick(s, p, kx) {
+  const d = DISEASES[p.sick.k];
+  if (s.tick >= p.sick.until) {
+    p.immune = p.immune || {};
+    p.immune[p.sick.k] = true;
+    p.sick = null;
+    return false;
+  }
+  const st = stOf(s, p);
+  // the sickness wears everyone down; those it will kill fade to the end
+  if (p.sick.fatal) p.health -= (105 / (p.sick.len || DAY)) * 1;
+  else p.health = Math.max(12, p.health - 35 / (p.sick.len || DAY));
+  if (p.health <= 0) {
+    if (st.outbreak) st.outbreak.dead++;
+    die(s, p, d.name);
+    return true;
+  }
+  return false;
+}
+
 // ---------- storage and soil ----------
 // How much food a settlement can keep: baskets and skins at first, then smoked and dried stores,
 // pots, and above all granaries. Anything past this rots within days.
@@ -1052,6 +1152,7 @@ function economyDay(s) {
     let base = 46 - era * 3 + (foodDays >= 3 ? 6 : foodDays < 1 ? -15 : 0) + Math.min(8, civic * 1.5) - (st.short || []).length * 4;
     if (winter && (st.short || []).some((k) => k === 'firewood' || k === 'clothes')) base -= 10;
     if (s.weather && s.weather.until > s.tick) base -= 4;
+    if (st.outbreak) base -= 12; // fear of the sickness
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
     let sum = 0;
     for (const p of adults) {
@@ -1687,7 +1788,7 @@ function act(s, p, task) {
       if (!walk(s, p, q.x, q.y)) return false;
       task.work = (task.work || 0) + 1;
       if (task.work < 10 * workMul(s, kx, p)) return false;
-      q.health = Math.min(100, q.health + 12 * fxOf(kx).heal);
+      if (!(q.sick && q.sick.fatal)) q.health = Math.min(100, q.health + 12 * fxOf(kx).heal); // some cannot be saved
       earn(p, 1);
       addKnowledge(s, 0.3, p, 'forage');
       return true;
@@ -1851,6 +1952,7 @@ const homeStyle = (c) => (c.techs.masonry ? 'stone' : c.techs.mudbrick ? 'mud' :
 const CIVIC = [
   { kind: 'shrine', tech: 'burial', pop: 8, name: 'a shrine' },
   { kind: 'granary', tech: 'granary', pop: 10, name: 'a granary' },
+  { kind: 'well', tech: 'digging', pop: 16, name: 'a well' },
   { kind: 'kiln', tech: 'kiln', pop: 14, name: 'a kiln' },
   { kind: 'forge', tech: 'copper', pop: 18, name: 'a forge' },
   { kind: 'hall', tech: 'chiefdom', pop: 22, name: "a chief's hall" },
@@ -2526,6 +2628,7 @@ function dailyEvents(s) {
   spreadKnowledge(s);
   watchFish(s);
   soilDay(s);
+  sicknessDay(s);
   rebuildHomes(s);
   replanTowns(s);
   clearTownFields(s);
@@ -3232,10 +3335,11 @@ function step(s) {
         continue;
       }
     }
+    if (p.sick && sickTick(s, p, kx)) continue;
     if (p.hunger <= 0) {
       p.hunger = 0;
       p.health -= 0.35;
-    } else if (p.hunger > 30 && p.health < 100) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
+    } else if (p.hunger > 30 && p.health < 100 && !(p.sick && p.sick.fatal)) p.health = Math.min(100, p.health + 0.05 * fxOf(kx).heal);
     if (p.health <= 0) {
       die(s, p, 'hunger');
       continue;
@@ -3382,6 +3486,7 @@ function economyView(s, clanId) {
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
         left: t.left || 0,
+        outbreak: t.outbreak ? { name: DISEASES[t.outbreak.k].name, ill: s.people.filter((p) => p.settle === t.id && p.sick).length, dead: t.outbreak.dead } : null,
       })),
     country: c.econ
       ? { made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)) }
@@ -3398,6 +3503,7 @@ function personView(s, p) {
     mother: m ? m.name : null, father: f ? f.name : null, partner: partner ? partner.name : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
+    sick: p.sick ? DISEASES[p.sick.k].name : null,
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
     job: p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? 'Too young to work' : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
   };
@@ -3447,7 +3553,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), lanes: t.pop ? (t.lanes || []).map((l) => [l.x1, l.y1, l.x2, l.y2]) : [] })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -3470,7 +3576,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0, p.sick ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
     buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),
