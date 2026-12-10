@@ -16,7 +16,6 @@ const NIGHT_START = 0.76; // fraction of the day when people go to sleep
 const W = 260;
 const H = 180;
 const MAX_LOG = 200;
-const MAX_POP = 450; // keeps the simulation fast enough to run all day
 
 const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
 const FISH_MAX = 10; // fish stock of one water tile (kept in res)
@@ -435,6 +434,7 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
     p.y = mother.y;
   }
   s.people.push(p);
+  peopleIndex.delete(s.people);
   s.peak = Math.max(s.peak, s.people.length);
   return p;
 }
@@ -448,7 +448,17 @@ const ageYears = (s, p) => (s.tick - p.born) / YEAR;
 const dayOf = (s) => Math.floor(s.tick / DAY) + 1;
 const timeOfDay = (s) => (s.tick % DAY) / DAY;
 const isNight = (s) => timeOfDay(s) >= NIGHT_START;
-const byId = (s, id) => s.people.find((p) => p.id === id);
+// people by id, rebuilt whenever someone is born or dies
+const peopleIndex = new WeakMap();
+function byId(s, id) {
+  let m = peopleIndex.get(s.people);
+  if (!m) {
+    m = new Map();
+    for (const p of s.people) m.set(p.id, p);
+    peopleIndex.set(s.people, m);
+  }
+  return m.get(id);
+}
 
 function setTile(s, i, t, r) {
   s.tiles[i] = t;
@@ -473,8 +483,45 @@ function spawnDeer(s) {
 }
 
 // ---------- searching ----------
+// Where food can be had, by 8x8 block, so a search skips empty ground without looking at every tile.
+// Rebuilt every 10 ticks; a search still checks each tile, so a stale block only costs time.
+const CHB = 8, CW = Math.ceil(W / CHB);
+const foodCache = new WeakMap();
+function foodBlocks(s) {
+  const tb = Math.floor(s.tick / 10);
+  let c = foodCache.get(s);
+  if (c && c.tb === tb) return c;
+  const n = CW * Math.ceil(H / CHB);
+  c = c || { bush: new Uint8Array(n), field: new Uint8Array(n), shore: new Uint8Array(n), fishy: new Uint8Array(W * H) };
+  c.tb = tb;
+  c.bush.fill(0);
+  c.field.fill(0);
+  c.shore.fill(0);
+  c.fishy.fill(0);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, t = s.tiles[i], b = (y >> 3) * CW + (x >> 3);
+      if (t === T.BUSH && s.res[i] > 0) c.bush[b] = 1;
+      else if (t === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0)) c.field[b] = 1;
+      else if (t === T.WATER && s.res[i] >= 2)
+        for (const [dx, dy] of NB4) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H || s.tiles[ny * W + nx] === T.WATER) continue;
+          c.fishy[ny * W + nx] = 1;
+          c.shore[(ny >> 3) * CW + (nx >> 3)] = 1;
+        }
+    }
+  foodCache.set(s, c);
+  return c;
+}
+const NB4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+let blocks = null; // set around a search: skip 8x8 blocks with nothing of the kind wanted
+
 function nearestTile(s, x, y, pred, maxR = 40) {
   const cx = Math.floor(x), cy = Math.floor(y);
+  const blk = blocks;
+  blocks = null;
+  const own = landOf || landClan ? landOwner(s) : null, reg = reach !== null ? regions(s) : null;
   for (let r = 0; r <= maxR; r++) {
     let best = null, bd = Infinity;
     for (let dy = -r; dy <= r; dy++) {
@@ -482,12 +529,13 @@ function nearestTile(s, x, y, pred, maxR = 40) {
       for (let dx = -r; dx <= r; dx += ring ? 1 : 2 * r || 1) {
         const tx = cx + dx, ty = cy + dy;
         if (!inMap(tx, ty)) continue;
+        if (blk && !blk[(ty >> 3) * CW + (tx >> 3)]) continue;
         const i = idx(tx, ty);
-        if (reach !== null && regions(s)[i] !== reach) continue;
+        if (reg && reg[i] !== reach) continue;
         if (avoid && avoid.has(i)) continue;
-        if (landOf && landOwner(s)[i] !== landOf) continue;
+        if (landOf && own[i] !== landOf) continue;
         if (landClan) {
-          const o = landOwner(s)[i];
+          const o = own[i];
           if (o && s.settlements[o - 1].clan !== landClan) continue;
         }
         if (!pred(i, tx, ty)) continue;
@@ -884,19 +932,23 @@ function homeSpot(s, p) {
 function foodTarget(s, p) {
   const kx = kp(s, p);
   // berries
+  const fb = foodBlocks(s);
+  blocks = fb.bush;
   const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 30);
   const options = [];
   if (bush) options.push({ type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i, d: Math.hypot(bush.x - p.x, bush.y - p.y) });
   if (kx.techs.farming) {
+    blocks = fb.field;
     const field = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i), 20);
     if (field) options.push({ type: 'farm', tx: field.x + 0.5, ty: field.y + 0.5, i: field.i, d: Math.hypot(field.x - p.x, field.y - p.y) * 0.5 });
   }
   if (canHunt(kx) && s.deer.length) {
     const range = (kx.techs.archery ? 34 : 20) + fxOf(kx).huntRange;
     let best = null;
+    const own = landOwner(s);
     for (const d of s.deer) {
-      if (d.hunted || (reach !== null && regionAt(s, d.x, d.y) !== reach)) continue;
-      const lo = landOwner(s)[idx(Math.floor(d.x), Math.floor(d.y))];
+      if (d.hunted || Math.abs(d.x - p.x) > range || Math.abs(d.y - p.y) > range || (reach !== null && regionAt(s, d.x, d.y) !== reach)) continue;
+      const lo = own[idx(Math.floor(d.x), Math.floor(d.y))];
       if (lo && s.settlements[lo - 1].clan !== kx.id) continue; // another group's game
       const dd = Math.hypot(d.x - p.x, d.y - p.y);
       if (!best || dd < best.d) best = { deer: d, d: dd };
@@ -905,7 +957,8 @@ function foodTarget(s, p) {
   }
   if (kx.techs.fishing) {
     // a shore where the water in front still has fish
-    const shore = nearestTile(s, p.x, p.y, (i, x, y) => s.tiles[i] !== T.WATER && !claimed.has(i) && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === T.WATER && s.res[idx(x + a, y + b)] >= 2), 30);
+    blocks = fb.shore;
+    const shore = nearestTile(s, p.x, p.y, (i) => fb.fishy[i] === 1 && !claimed.has(i), 30);
     if (shore) options.push({ type: 'fish', tx: shore.x + 0.5, ty: shore.y + 0.5, i: shore.i, d: Math.hypot(shore.x - p.x, shore.y - p.y) * 0.9 });
   }
   if (!options.length) return null;
@@ -922,6 +975,79 @@ function goodsOf(s, c) {
   for (const st of s.settlements) if (st.clan === c.id && st.pop) for (const k of GOODS) g[k] += st[k] || 0;
   return g;
 }
+
+// ---------- what the land can feed ----------
+// Each place works the land within a walk of home (further with ploughs and oxen). Land held by
+// another group doesn't count, and land two of a group's own places could both reach goes to the
+// nearer. Each tile feeds a share of a person a year: berry thickets and fishing shores most for
+// foragers, good soil most once people farm, better with every farming advance and worse as the
+// soil tires. A crowded place has fewer children (people marry later when there's no land to
+// give them), draws no newcomers and sends families off to new land; once the land is all taken,
+// the population stops growing. A group that trades moves food between its places, so towns and
+// cities can outgrow their own fields while the villages around them have spare.
+const reachOf = (c) => (c.techs.plough ? 17 : 15);
+function tileYield(s, c, fx, i, soil, fert, fishy) {
+  const t = s.tiles[i];
+  if (t === T.WATER) return 0;
+  let y = t === T.SAND ? 0.003 : 0;
+  if (t === T.BUSH) y += 0.2 * fx.regrow;
+  if (t === T.TREE) y += 0.015;
+  if (canHunt(c) && (t === T.TREE || t === T.GRASS)) y += c.techs.farming ? 0.008 : 0.02; // game keeps away from fields and flocks
+  if (t === T.GRASS || t === T.FIELD) {
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soil[i]) * (0.35 + 0.65 * fert[i] / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) + (c.techs.husbandry ? 0.008 : 0);
+    else y += 0.012;
+  }
+  if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
+  return y;
+}
+function capacityDay(s) {
+  const own = landOwner(s), soil = soilOf(s), fert = fertOf(s), fishy = foodBlocks(s).fishy;
+  const who = new Int16Array(W * H), bd = new Float32Array(W * H).fill(1e9);
+  const live = s.settlements.filter((st) => st.pop);
+  for (const st of live) {
+    const R = reachOf(clanOfSt(s, st));
+    for (let y = Math.max(0, Math.floor(st.y - R)); y <= Math.min(H - 1, Math.ceil(st.y + R)); y++)
+      for (let x = Math.max(0, Math.floor(st.x - R)); x <= Math.min(W - 1, Math.ceil(st.x + R)); x++) {
+        const d = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y), i = y * W + x;
+        if (d > R || d >= bd[i]) continue;
+        const o = own[i];
+        if (o && s.settlements[o - 1].clan !== st.clan) continue; // someone else's land
+        if (who[i] && s.settlements[who[i] - 1].clan !== st.clan) continue; // first come
+        who[i] = st.id;
+        bd[i] = d;
+      }
+  }
+  const cap = {};
+  for (let i = 0; i < W * H; i++) {
+    if (!who[i]) continue;
+    const st = s.settlements[who[i] - 1], c = clanOfSt(s, st);
+    cap[st.id] = (cap[st.id] || 0) + tileYield(s, c, fxOf(c), i, soil, fert, fishy);
+  }
+  for (const st of s.settlements) st.cap = st.pop ? Math.max(1, Math.round(cap[st.id] || 0)) : 0;
+  for (const c of s.clans) {
+    c.cap = 0;
+    c.capPop = 0;
+  }
+  for (const st of live) {
+    const c = clanOfSt(s, st);
+    c.cap += st.cap;
+    c.capPop += st.pop;
+  }
+}
+// How crowded a place is for its land: 1 = all the land can feed. Trade spreads the load.
+function crowdOf(s, st) {
+  if (!st.cap) return 0;
+  const local = st.pop / st.cap;
+  const c = clanOfSt(s, st);
+  if (!c.techs.barter || !c.cap) return local;
+  const pooled = c.capPop / c.cap;
+  return Math.max(pooled, local * (c.techs.wheel ? 0.35 : 0.5));
+}
+// fewer children as the land fills up
+const crowdBirth = (k) => (k <= 0.7 ? 1 : Math.max(0.05, 1 - (k - 0.7) * 2.4));
+// a ceiling far above where the land stops most worlds, so the simulation stays quick on any PC
+const SAFE_POP = +(process.env.MAX_POP || 1200);
+const roomLeft = (pop) => Math.max(0, Math.min(1, (SAFE_POP - pop) / 100));
 
 // ---------- conflict ----------
 // Tribe groups whose lands touch grow wary of each other, faster when they are hungry or crowded or one
@@ -1376,6 +1502,29 @@ function migrate(s, people) {
     st.left = (st.left || 0) + fam.length;
     log(s, `${head.name}'s family left ${st.name} for ${to.name}, hoping for a better life.`, 'move');
   }
+  // young people with no land to farm at home go where there is some, or to a town to find work
+  for (const st of s.settlements) {
+    if (!st.pop || st.pop < 8 || st.nomad || !st.cap || st.pop / st.cap < 1.1 || st.tierName === 'town' || st.tierName === 'city' || rnd(s) > 0.4) continue;
+    const c = clanOfSt(s, st);
+    const near = (t) => Math.hypot(t.x - st.x, t.y - st.y) < 70 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, st.x, st.y));
+    const to = s.settlements
+      .filter((t) => t !== st && t.pop && !t.nomad && t.clan === st.clan && near(t) && (t.pop / Math.max(1, t.cap) < 0.8 || ((t.tierName === 'town' || t.tierName === 'city') && c.techs.barter && crowdOf(s, t) < 1.2)))
+      .sort((a, b) => a.pop / Math.max(1, a.cap) - b.pop / Math.max(1, b.cap))[0];
+    if (!to) continue;
+    const young = (people.get(st.id) || []).filter((p) => ageYears(s, p) >= 16 && ageYears(s, p) <= 30 && p.settle === st.id);
+    const head = young.length && pick(s, young);
+    if (!head) continue;
+    const fam = head.partner ? familyOf(s, head).filter((q) => q.settle === st.id && (q === head || q.id === head.partner || q.mother === head.id || q.father === head.id)) : [head];
+    for (const q of fam) {
+      q.settle = to.id;
+      q.home = null;
+      q.task = null;
+      q.path = null;
+    }
+    st.left = (st.left || 0) + fam.length;
+    const city = to.tierName === 'town' || to.tierName === 'city';
+    if (rnd(s) < 0.3) log(s, fam.length > 1 ? `With no land to farm in ${st.name}, ${head.name}'s family moved to ${to.name}${city ? ' to find work' : ''}.` : `With no land to farm in ${st.name}, ${head.name} went to ${to.name}${city ? ' to find work' : ''}.`, 'move');
+  }
 }
 
 // Each tribe group as a whole: what it made, used, bought and sold, and trade with neighbours.
@@ -1552,19 +1701,23 @@ function decide(s, p) {
   }
   // food
   const foodNeed = foodDays < 1 ? 6 : foodDays < 3 ? 3 : foodDays < 6 ? 1.2 : 0.3;
-  const f = foodTarget(s, p);
-  if (f) options.push({ w: foodNeed, task: f });
+  // searches are done only for the choice actually made (most of the time people don't need them)
+  options.push({ w: foodNeed, type: ['forage', 'farm', 'hunt', 'fish'], make: () => foodTarget(s, p) });
   // wood
   const woodNeed = (kx.techs.shelter && st.homeless > 0 && !st.nomad ? 1.5 : 0.3) + (st.wood < 5 ? 0.6 : 0) - (st.wood > 40 ? 0.3 : 0);
   if (woodNeed > 0) {
-    const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE && !claimed.has(i), 35);
-    if (tree) options.push({ w: woodNeed, task: { type: 'chop', tx: tree.x + 0.5, ty: tree.y + 0.5, i: tree.i } });
+    options.push({ w: woodNeed, type: 'chop', make: () => {
+      const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE && !claimed.has(i), 35);
+      return tree && { type: 'chop', tx: tree.x + 0.5, ty: tree.y + 0.5, i: tree.i };
+    } });
   }
   // fields
   if (kx.techs.farming && !st.nomad) {
     if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
-      const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && fertOf(s)[i] >= 60 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
-      if (spot) options.push({ w: 0.8, task: { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i } });
+      options.push({ w: 0.8, type: 'till', make: () => {
+        const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && fertOf(s)[i] >= 60 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
+        return spot && { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i };
+      } });
     }
   }
   // trade work that only the trade does
@@ -1593,18 +1746,28 @@ function decide(s, p) {
     }
   }
   // people mostly do their own trade, and lend a hand elsewhere when needed
-  if (job) for (const o of options) o.w *= JOBS[job].tasks.includes(o.task.type) ? 3 : 0.5;
+  if (job) for (const o of options) o.w *= [].concat(o.type || o.task.type).some((t) => JOBS[job].tasks.includes(t)) ? 3 : 0.5;
 
   // elders and the well-fed rest by the fire
   options.push({ w: age > 55 ? 1.5 : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 4, ty: st.y + (rnd(s) - 0.5) * 4, t: 40 } });
-  // weighted choice
-  const total = options.reduce((n, o) => n + o.w, 0);
-  let r = rnd(s) * total;
-  for (const o of options) {
-    r -= o.w;
-    if (r <= 0) return o.task;
+  // weighted choice; a search that finds nothing drops out and the choice is made again
+  while (options.length) {
+    const total = options.reduce((n, o) => n + o.w, 0);
+    let r = rnd(s) * total, k = options.length - 1;
+    for (let j = 0; j < options.length; j++) {
+      r -= options[j].w;
+      if (r <= 0) {
+        k = j;
+        break;
+      }
+    }
+    const o = options[k];
+    if (!o.make) return o.task;
+    const t = o.make();
+    if (t) return t;
+    options.splice(k, 1);
   }
-  return options[options.length - 1].task;
+  return null;
 }
 
 // Everything people do teaches the tribe a little (the shared pool goes to the current research).
@@ -2674,7 +2837,9 @@ function dailyEvents(s) {
     let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
     if (st.nomad) joinChance *= 2.5; // a band on the move meets other wanderers more often
-    if (pop >= MAX_POP) joinChance = 0;
+    // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
+    const k = st.nomad ? 0 : crowdOf(s, st);
+    joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(pop);
     if (rnd(s) >= joinChance) continue;
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
     const age = 17 + Math.floor(rnd(s) * 12);
@@ -2710,7 +2875,8 @@ function dailyEvents(s) {
     if (kx.techs.shelter && !p.home && !st.nomad) chance *= 0.4;
     if (p.children >= 5) chance *= 0.35;
     if (p.content != null) chance *= 0.7 + p.content / 160; // hope for the future
-    if (pop >= MAX_POP) chance = 0;
+    if (!st.nomad) chance *= crowdBirth(crowdOf(s, st));
+    chance *= roomLeft(pop);
     if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.4);
   }
   // natural death
@@ -2751,6 +2917,7 @@ function dailyEvents(s) {
   spreadKnowledge(s);
   watchFish(s);
   soilDay(s);
+  capacityDay(s);
   sicknessDay(s);
   conflictDay(s);
   rebuildHomes(s);
@@ -3110,7 +3277,9 @@ function splitAt(s, st) {
 function splitSettlements(s) {
   for (const st of [...s.settlements]) {
     if (st.nomad) continue;
-    if (st.pop < splitAt(s, st) || s.settlements.length >= 40) continue;
+    // a place splits when it outgrows itself, or when its land can't feed everyone
+    const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1; // towns live off the group's farms, so they count the group's land
+    if ((st.pop < splitAt(s, st) && !landless) || s.settlements.length >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
     const couples = s.people.filter((p) => p.settle === st.id && p.sex === 'f' && p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 34);
@@ -3169,6 +3338,7 @@ function splitSettlements(s) {
 function die(s, p, cause) {
   const a = Math.floor(ageYears(s, p));
   s.people.splice(s.people.indexOf(p), 1);
+  peopleIndex.delete(s.people);
   s.died++;
   // before writing, what the old knew dies with them
   const c = kp(s, p);
@@ -3333,9 +3503,9 @@ const ownerCache = new WeakMap();
 // same borders the map draws. 0 is wild land.
 const terrCache = new WeakMap();
 function landOwner(s) {
-  const key = Math.floor(s.tick / 20) + ':' + s.settlements.length;
+  const tb = Math.floor(s.tick / 20), n = s.settlements.length;
   let c = terrCache.get(s);
-  if (c && c.key === key) return c.own;
+  if (c && c.tb === tb && c.n === n) return c.own;
   const own = new Int16Array(W * H), depth = new Float32Array(W * H);
   for (const st of s.settlements) {
     if (!st.pop) continue;
@@ -3350,7 +3520,7 @@ function landOwner(s) {
         }
       }
   }
-  terrCache.set(s, { key, own });
+  terrCache.set(s, { tb, n, own });
   return own;
 }
 // what the current search is allowed to use: only one settlement's own land, or anything not held by another group
@@ -3605,7 +3775,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, land: t.cap || 0, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -3618,7 +3788,7 @@ function economyView(s, clanId) {
           const trade = c.econ.partners.includes(k.name);
           return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
         }),
-        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)) }
+        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
     goods: GOODS,
   };

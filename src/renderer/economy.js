@@ -124,6 +124,7 @@ const Economy = (() => {
       pros.append(meter(t.prosperity == null ? 50 : t.prosperity, moodColor(t.prosperity == null ? 50 : t.prosperity)), el('span', 'muted', t.mood || '·'));
       top.appendChild(pros);
       top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}`));
+      if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));
@@ -157,6 +158,7 @@ const Economy = (() => {
     };
     fact('Mood', `${c.prosperity}`);
     fact('Savings', c.wealth.toLocaleString());
+    if (c.land) fact('Land feeds', `about ${c.land.toLocaleString()} (${c.pop.toLocaleString()} live there)`);
     fact('Trade', c.barter ? (c.coin ? 'coin' : 'barter') : 'not yet (needs Barter)');
     fact('A trader carries', c.barter ? `${c.cap} baskets' worth` : '·');
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
