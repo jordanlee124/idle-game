@@ -704,7 +704,10 @@ const TribeMap = (() => {
         fy = (py - y) / g;
       }
     }
-    const r = best > 2.5 ? null : Math.atan2(fy, fx) - Math.PI / 2; // too far from any street to face one
+    // too far from any street to face one; otherwise the house is drawn set back a house's depth from
+    // the street's middle, so homes on a slanting street stand in a row along it, not in steps
+    const off = Math.max(-0.3, Math.min(0.5, best - 0.95));
+    const r = best > 2.5 ? null : { r: Math.atan2(fy, fx) - Math.PI / 2, ox: fx * off, oy: fy * off };
     if (faceCache.size > 20000) faceCache.clear();
     faceCache.set(key, r);
     return r;
@@ -741,6 +744,188 @@ const TribeMap = (() => {
       drawHome('hide', 0, 0, s * 0.62, b.id);
     }
     ctx.restore();
+  }
+
+  // The plot behind a town home: a kitchen garden, or the household's workshop, barn or pen,
+  // fenced off from its neighbours' plots. It is drawn turned the way the house faces.
+  function drawYard(b, s, t) {
+    const [yx, yy, kind] = b.yard;
+    const home = snap.settlements[b.settle - 1];
+    const face = home && home.plan ? facing(home, home.plan, b.x + 0.5, b.y + 0.5) : null;
+    const cx = sx(yx + 0.5) + (face ? face.ox * s : 0), cy = sy(yy + 0.5) + (face ? face.oy * s : 0), u = s;
+    const rot = Math.atan2(yy - b.y, yx - b.x) - Math.PI / 2; // the yard's back fence is away from the house
+    const r = (k) => h(b.id, 70 + k);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    const w = u * 0.92;
+    rect(-w / 2, -w / 2, w, w, kind === 'garden' ? 'rgba(96,74,44,0.55)' : 'rgba(120,104,72,0.35)');
+    // a low fence round three sides
+    ctx.strokeStyle = 'rgba(70,52,32,0.85)';
+    ctx.lineWidth = Math.max(0.6, u * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, -w / 2);
+    ctx.lineTo(-w / 2, w / 2);
+    ctx.lineTo(w / 2, w / 2);
+    ctx.lineTo(w / 2, -w / 2);
+    ctx.stroke();
+    if (u < 7) {
+      ctx.restore();
+      return;
+    }
+    switch (kind) {
+      case 'garden': { // beds of greens in rows
+        for (let k = 0; k < 4; k++) rect(-w * 0.38, -w * 0.36 + k * w * 0.2, w * 0.76, w * 0.08, k % 2 ? 'rgba(98,140,62,0.95)' : 'rgba(126,160,70,0.95)');
+        if (r(1) > 0.6) circle(w * 0.25, w * 0.25, u * 0.16, '#4f7a3a');
+        break;
+      }
+      case 'barn': { // a timber barn and a stack of hay
+        rect(-w * 0.4, -w * 0.38, w * 0.56, w * 0.5, '#6e4a2c');
+        rect(-w * 0.4, -w * 0.14, w * 0.56, Math.max(1, u * 0.04), 'rgba(0,0,0,0.3)');
+        circle(w * 0.26, w * 0.22, u * 0.16, '#c9a84e');
+        break;
+      }
+      case 'pen': { // a fold with a few sheep
+        ctx.strokeStyle = 'rgba(110,84,52,0.9)';
+        ctx.strokeRect(-w * 0.36, -w * 0.36, w * 0.72, w * 0.72);
+        for (let k = 0; k < 3; k++) circle(-w * 0.2 + r(k) * w * 0.4, -w * 0.2 + r(k + 5) * w * 0.4, u * 0.09, '#eae4d6');
+        break;
+      }
+      case 'woodpile': { // stacked logs and a chopping block
+        for (let k = 0; k < 3; k++) for (let j = 0; j < 4 - k; j++) circle(-w * 0.3 + j * u * 0.15 + k * u * 0.07, w * 0.25 - k * u * 0.13, u * 0.075, k % 2 ? '#8a6238' : '#9c7244');
+        circle(w * 0.22, -w * 0.2, u * 0.1, '#6e4e2e');
+        break;
+      }
+      case 'forge': { // a smithy shed with the hearth glowing
+        rect(-w * 0.38, -w * 0.38, w * 0.6, w * 0.5, '#3e3a36');
+        circle(-w * 0.08, -w * 0.13, u * 0.09, `rgba(255,${140 + Math.floor(60 * Math.sin(t * 5 + b.id))},40,0.9)`);
+        rect(w * 0.18, w * 0.15, w * 0.16, w * 0.1, '#55524e'); // anvil
+        break;
+      }
+      case 'kiln': { // a clay kiln and pots set out to dry
+        circle(-w * 0.12, -w * 0.1, u * 0.24, '#a8644a');
+        circle(-w * 0.12, -w * 0.1, u * 0.08, '#3a2418');
+        for (let k = 0; k < 3; k++) circle(w * 0.18 + (k % 2) * u * 0.14, w * 0.12 + k * u * 0.1, u * 0.065, '#b87a52');
+        break;
+      }
+      case 'loom': { // a shed and cloth hung out on lines
+        rect(-w * 0.38, -w * 0.38, w * 0.4, w * 0.4, '#7a5a3c');
+        const cols = ['#b65a4a', '#4a72a8', '#c9a848', '#6a8a4a'];
+        for (let k = 0; k < 3; k++) rect(-w * 0.3 + k * w * 0.22, w * 0.1, w * 0.16, w * 0.22, cols[(b.id + k) % 4]);
+        break;
+      }
+      case 'stones': { // dressed stone waiting to be carted
+        for (let k = 0; k < 4; k++) rect(-w * 0.3 + (k % 2) * w * 0.3, -w * 0.25 + Math.floor(k / 2) * w * 0.3, w * 0.24, w * 0.2, k % 2 ? '#8e897e' : '#a09a8e');
+        break;
+      }
+      case 'carts': { // a cart and a heap of sacks
+        rect(-w * 0.3, -w * 0.12, w * 0.5, w * 0.28, '#7a5434');
+        circle(-w * 0.22, w * 0.2, u * 0.08, '#3a2a1a');
+        circle(w * 0.12, w * 0.2, u * 0.08, '#3a2a1a');
+        circle(w * 0.3, -w * 0.25, u * 0.11, '#c8b48a');
+        break;
+      }
+      case 'nets': { // nets hung on poles to dry
+        ctx.strokeStyle = 'rgba(70,64,52,0.9)';
+        ctx.lineWidth = Math.max(0.5, u * 0.03);
+        ctx.beginPath();
+        for (let k = 0; k <= 4; k++) {
+          ctx.moveTo(-w * 0.35 + k * w * 0.175, -w * 0.3);
+          ctx.lineTo(-w * 0.35 + k * w * 0.175, w * 0.3);
+          ctx.moveTo(-w * 0.35, -w * 0.3 + k * w * 0.15);
+          ctx.lineTo(w * 0.35, -w * 0.3 + k * w * 0.15);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'hides': { // hides stretched on frames
+        for (let k = 0; k < 2; k++) {
+          rect(-w * 0.32 + k * w * 0.36, -w * 0.25, w * 0.28, w * 0.4, '#5a4028');
+          rect(-w * 0.29 + k * w * 0.36, -w * 0.22, w * 0.22, w * 0.34, '#b8946a');
+        }
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  // Inside a town the ground between the streets is not left wild: the backs of the blocks are kitchen
+  // gardens, orchards and paddocks. Painted once per town into its own small canvas.
+  const croftCache = new Map();
+  const CROFT_PX = 12;
+  function croftsOf(st, pl) {
+    const mine = snap.buildings.filter((b) => b.settle === st.id);
+    const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}`;
+    const hit = croftCache.get(st.id);
+    if (hit && hit.key === key) return hit;
+    const R = Math.ceil(pl.R + 1), x0 = Math.floor(st.x) - R, y0 = Math.floor(st.y) - R, n = R * 2 + 1;
+    const c = document.createElement('canvas');
+    c.width = c.height = n * CROFT_PX;
+    const g = c.getContext('2d');
+    const taken = new Set();
+    for (const b of mine) {
+      taken.add(b.y * world.W + b.x);
+      if (b.yard) taken.add(b.yard[1] * world.W + b.yard[0]);
+    }
+    const segs = [];
+    pl.lines.forEach((l, k) => {
+      for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.1 : 1.0]);
+    });
+    const P = CROFT_PX;
+    for (let ty = 0; ty < n; ty++)
+      for (let tx = 0; tx < n; tx++) {
+        const x = x0 + tx, y = y0 + ty;
+        if (x < 0 || y < 0 || x >= world.W || y >= world.H) continue;
+        const i = y * world.W + x, tile = world.tiles[i];
+        if (tile !== T.GRASS && tile !== T.BUSH) continue;
+        const cx = x + 0.5, cy = y + 0.5, d = Math.hypot(cx - st.x, cy - st.y);
+        if (d > pl.R + 0.3 || d < pl.sq + 1.2 || taken.has(i)) continue;
+        if (segs.some(([ax, ay, bx, by, w]) => segDistXY(cx, cy, ax, ay, bx, by) < w)) continue;
+        // one use for a whole small block, so neighbours share it
+        const kind = h(Math.floor(x / 3) * 31 + Math.floor(y / 3), st.id * 7 + 5);
+        const px = tx * P, py = ty * P;
+        if (kind < 0.45) {
+          g.fillStyle = 'rgba(104,82,50,0.55)'; // a kitchen garden in rows
+          g.fillRect(px + 1, py + 1, P - 2, P - 2);
+          for (let r = 0; r < 3; r++) {
+            g.fillStyle = r % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
+            g.fillRect(px + 2, py + 2 + r * 3.5, P - 4, 2);
+          }
+        } else if (kind < 0.75) {
+          g.fillStyle = 'rgba(92,120,60,0.45)'; // an orchard: trees in a row
+          g.fillRect(px, py, P, P);
+          g.fillStyle = 'rgba(52,92,44,0.95)';
+          g.beginPath();
+          g.arc(px + P * 0.3, py + P * 0.35, P * 0.22, 0, Math.PI * 2);
+          g.arc(px + P * 0.72, py + P * 0.68, P * 0.22, 0, Math.PI * 2);
+          g.fill();
+        } else {
+          g.fillStyle = 'rgba(128,146,84,0.4)'; // a paddock behind a fence
+          g.fillRect(px, py, P, P);
+          g.strokeStyle = 'rgba(96,72,44,0.7)';
+          g.lineWidth = 1;
+          g.strokeRect(px + 0.5, py + 0.5, P - 1, P - 1);
+        }
+      }
+    const out = { key, c, x0, y0, n };
+    croftCache.set(st.id, out);
+    return out;
+  }
+  function segDistXY(px, py, ax, ay, bx, by) {
+    const vx = bx - ax, vy = by - ay, l = vx * vx + vy * vy;
+    const t = l ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / l)) : 0;
+    return Math.hypot(px - ax - vx * t, py - ay - vy * t);
+  }
+  function drawCrofts(s) {
+    for (const st of snap.settlements) {
+      const pl = st.plan;
+      if (!pl || !st.pop) continue;
+      const x = sx(st.x), y = sy(st.y), R = (pl.R + 2) * s;
+      if (x < -R || y < -R || x > W + R || y > H + R) continue;
+      const cr = croftsOf(st, pl);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(cr.c, sx(cr.x0), sy(cr.y0), cr.n * s, cr.n * s);
+    }
   }
 
   let snowNow = 0;
@@ -880,7 +1065,7 @@ const TribeMap = (() => {
     const home = b.kind === 'hut' && snap.settlements[b.settle - 1];
     const face = home && home.plan ? facing(home, home.plan, b.x + 0.5, b.y + 0.5) : null;
     if (face) {
-      drawTownHome(b, cx, cy, s, face);
+      drawTownHome(b, cx + face.ox * s, cy + face.oy * s, s, face.r);
       return;
     }
     if (b.kind === 'hut') {
@@ -1218,9 +1403,9 @@ const TribeMap = (() => {
         for (const wide of [false, true]) {
           const list = runs.filter((r) => r.lv === lv && r.wide === wide);
           if (!list.length) continue;
-          const k = wide ? 1.45 : 1;
+          const k = wide ? 1.15 : 0.85; // streets about as wide as a house front, main streets a little more
           ctx.strokeStyle = LOOK[lv][0];
-          ctx.lineWidth = Math.max(1.5, s * 1.05 * k);
+          ctx.lineWidth = Math.max(1.5, s * 1.0 * k);
           path(list);
           ctx.stroke();
           ctx.strokeStyle = LOOK[lv][1];
@@ -1766,6 +1951,8 @@ const TribeMap = (() => {
     drawLanes(s, 1 - far * 0.6);
     if (far < 1) drawPlans(s, 1 - far);
     if (s >= CLOSE * 0.6) {
+      drawCrofts(s);
+      for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
     } else if (far < 1) {
@@ -2042,7 +2229,7 @@ const TribeMap = (() => {
       if (!snap || !cam) return;
       follow = null;
       if (level === 'world') zoomAnim = { x: world.W / 2, y: world.H / 2, s: Math.min(W / world.W, H / world.H) };
-      else zoomAnim = { x: x ?? cam.x, y: y ?? cam.y, s: ZOOM_TARGETS[level] };
+      else zoomAnim = { x: x ?? cam.x, y: y ?? cam.y, s: typeof level === 'number' ? level : ZOOM_TARGETS[level] };
     },
     onPhase(fn) {
       phaseCb = fn;

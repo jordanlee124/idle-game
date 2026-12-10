@@ -3032,7 +3032,8 @@ function planHut(s, st) {
     if (d < minD || d > maxD) return false;
     if (extra && !extra(x, y)) return false;
     if (onRoad(s, x, y)) return false;
-    return !s.buildings.some((b) => Math.abs(b.x - x) < 3 && Math.abs(b.y - y) < 3);
+    const gap = planOf(s, st) ? 2 : 3; // in a town buildings stand closer, a lane's width apart
+    return !s.buildings.some((b) => Math.abs(b.x - x) < gap && Math.abs(b.y - y) < gap);
   };
   if (kx.techs.shelter && st.homeless) {
     if (!placeWithAccess(s, st, () => homeSite(s, st, free), (spot) => ({ id: s.nextId++, type: 'hut', style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: Math.max(3, fxOf(kx).hutWood), work: 0, built: false, owner: null }))) st.hutWait = s.tick + 200;
@@ -3050,7 +3051,7 @@ function planHut(s, st) {
   const find = () =>
     next.water
       ? nearestTile(s, st.x, st.y, free(2.5, 14, both((x, y) => nearWater(s, x, y, 1))), 14)
-      : nearestTile(s, st.x + (rnd(s) - 0.5) * 3, st.y + (rnd(s) - 0.5) * 3, free(2.5, pl ? Math.max(9, pl.R) : 9, both(null)), pl ? Math.ceil(pl.R) + 2 : 10) ||
+      : nearestTile(s, pl ? st.x : st.x + (rnd(s) - 0.5) * 3, pl ? st.y : st.y + (rnd(s) - 0.5) * 3, free(2.5, pl ? Math.max(9, pl.R) : 9, both(null)), pl ? Math.ceil(pl.R) + 2 : 10) || // in a town, as near the square as it will go
         (pl ? nearestTile(s, st.x, st.y, free(2.5, 9), 10) : null);
   if (!placeWithAccess(s, st, find, (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: CIVIC_WOOD, work: 0, built: false, owner: null }))) st.hutWait = s.tick + 200;
 }
@@ -3496,7 +3497,7 @@ function homeSite(s, st, free) {
     const ok = (i, x, y) => {
       if (s.tiles[i] !== T.GRASS || onRoad(s, x, y)) return false;
       const d = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
-      if (d > pl.R + 0.5 || d < 2.5) return false;
+      if (d > pl.R + 0.5 || d < pl.sq + 1.4) return false; // the first ring round the square is kept for the town's public buildings
       if (!N4.some(([a, b]) => builtStreet(st, x + a, y + b))) return false; // every town home fronts a street that has been laid
       return !s.buildings.some((b) => b.x === x && b.y === y) && !s.buildings.some((b) => b.type && b.type !== 'hut' && Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2);
     };
@@ -3923,24 +3924,99 @@ function planOf(s, st) {
   if (tier !== 'town' && tier !== 'city') return null;
   const c = clanOfSt(s, st);
   const style = planStyle(s, st);
-  // the streets reach only as far as the homes need: a town is laid out for the houses it has
+  // the streets reach only as far as the homes need: a town is laid out for the houses it has, and
+  // a street is opened only when the frontage on the streets nearer the square has been taken up
   const homes = st.homes == null ? st.pop / 2.5 : st.homes;
-  const R = Math.round(Math.min(planRadius(s, st), 4 + Math.sqrt(homes + 4) * 1.2) * 2) / 2;
-  const paved = !!(c.techs.roads || c.techs.masonry), walls = tier === 'city' && !!c.techs.masonry;
-  const key = `${style}|${R}|${paved ? 1 : 0}${walls ? 1 : 0}|${st.x},${st.y}`;
+  const civics = s.buildings.filter((b) => b.settle === st.id && b.type && b.type !== 'hut').length;
+  const maxR = Math.min(planRadius(s, st), 4 + Math.sqrt(homes + 4) * 1.2);
   let store = planStore.get(s);
   if (!store) planStore.set(s, (store = new Map()));
   const hit = store.get(st.id);
-  if (hit && hit.key === key) return hit.pl;
   let gen = hit && hit.gen && hit.gx === st.x && hit.gy === st.y ? hit.gen : null;
   if (!gen) gen = genStreets(s, st, style);
-  const sq = style === 'linear' ? 1.6 : style === 'grid' ? 1.8 : 2.2;
+  const sq = style === 'linear' ? 1.6 : 1.8;
+  const front = frontage(s, st, gen, sq, hit && hit.front);
+  const paved = !!(c.techs.roads || c.techs.masonry), walls = tier === 'city' && !!c.techs.masonry;
+  const ck = `${homes}|${civics}|${maxR.toFixed(2)}|${paved ? 1 : 0}${walls ? 1 : 0}|${st.x},${st.y}`;
+  if (hit && hit.ck === ck && hit.pl && hit.gen === gen) return hit.pl;
+  // streets open one at a time (the main streets, then the lanes nearest the square) until there
+  // are plots enough for every home: a small town is one or two streets, not a star of them
+  const need = Math.ceil(homes * 1.2 + civics + 4);
+  const plots = new Map();
+  let R = maxR, open = 0;
+  const most = 1 + Math.floor(homes / 5); // about a street for every five houses, however cramped the site
+  for (const L of front.lines) {
+    if (open >= most) break;
+    open++;
+    for (const [i, d] of L.plots) plots.set(i, d);
+    const ds = [...plots.values()].sort((a, b) => a - b);
+    if (ds.length >= need && ds[need - 1] + 0.5 <= maxR) {
+      R = ds[need - 1] + 0.5;
+      break;
+    }
+  }
+  R = Math.round(Math.max(Math.min(maxR, 4.5), R) * 2) / 2;
+  const key = `${style}|${R}|${open}|${paved ? 1 : 0}${walls ? 1 : 0}|${st.x},${st.y}`;
+  if (hit && hit.key === key) {
+    hit.ck = ck;
+    return hit.pl;
+  }
   // the main streets come first and are drawn wider
-  const main = clipStreets(s, gen.slice(0, gen.main || 0), st.x, st.y, R, sq), rest = clipStreets(s, gen.slice(gen.main || 0), st.x, st.y, R, sq);
+  const used = front.lines.slice(0, open);
+  const main = clipStreets(s, used.filter((L) => L.main).map((L) => L.pts), st.x, st.y, R, sq), rest = clipStreets(s, used.filter((L) => !L.main).map((L) => L.pts), st.x, st.y, R, sq);
   const lines = [...main, ...rest].map((l) => l.map(([x, y]) => [+x.toFixed(1), +y.toFixed(1)]));
   const pl = { style, R, sq, lines, wide: main.length, paved, walls, key };
-  store.set(st.id, { key, pl, gen, gx: st.x, gy: st.y });
+  store.set(st.id, { key, ck, pl, gen, gx: st.x, gy: st.y, front });
   return pl;
+}
+// The full street plan in the order streets open (main streets, then lanes nearest the square
+// first), each with the plots that front it and how far they lie from the square. Worked out once.
+function frontage(s, st, gen, sq, old) {
+  if (old && old.gen === gen) return old;
+  const R = PLAN_GEN_R - 4, R2 = R + 2;
+  const pieces = [
+    ...clipStreets(s, gen.slice(0, gen.main || 0), st.x, st.y, R, sq).map((pts) => ({ main: true, pts })),
+    ...clipStreets(s, gen.slice(gen.main || 0), st.x, st.y, R, sq).map((pts) => ({ main: false, pts })),
+  ];
+  const all = new Set();
+  for (let y = Math.floor(st.y - R2); y <= st.y + R2; y++)
+    for (let x = Math.floor(st.x - R2); x <= st.x + R2; x++) if (inMap(x, y) && Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) < sq + STREET_CLEAR) all.add(idx(x, y));
+  for (const L of pieces) {
+    L.tiles = new Set();
+    const segs = [];
+    for (let i = 0; i + 1 < L.pts.length; i++) segs.push([L.pts[i][0], L.pts[i][1], L.pts[i + 1][0], L.pts[i + 1][1], L.main ? MAIN_CLEAR : STREET_CLEAR]);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of L.pts) {
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    for (let y = Math.floor(y0 - 2); y <= y1 + 2; y++)
+      for (let x = Math.floor(x0 - 2); x <= x1 + 2; x++) {
+        if (!inMap(x, y)) continue;
+        if (segs.some((g) => segDist(x + 0.5, y + 0.5, g) < g[4])) {
+          L.tiles.add(idx(x, y));
+          all.add(idx(x, y));
+        }
+      }
+    L.near = Math.min(...L.pts.map(([x, y]) => Math.hypot(x - st.x, y - st.y)));
+  }
+  for (const L of pieces) {
+    L.plots = new Map();
+    for (const i of L.tiles)
+      for (const [a, b] of N4) {
+        const x = (i % W) + a, y = Math.floor(i / W) + b;
+        if (!inMap(x, y)) continue;
+        const j = idx(x, y);
+        if (all.has(j) || s.tiles[j] === T.WATER) continue;
+        const d = Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
+        if (d >= 2.5) L.plots.set(j, d);
+      }
+    delete L.tiles;
+  }
+  const lines = [...pieces.filter((L) => L.main), ...pieces.filter((L) => !L.main).sort((a, b) => a.near - b.near)];
+  return { gen, lines };
 }
 function genStreets(s, st, style) {
   let k = 0;
@@ -4107,11 +4183,12 @@ function planRadius(s, st) {
 }
 // The tiles a town plan's streets and square cover, worked out once per plan.
 const STREET_CLEAR = 0.95; // a street is about one tile wide; a home needs its whole tile clear of it
+const MAIN_CLEAR = 1.02; // a main street is a little wider: a lane, not a boulevard
 const streetTiles = new WeakMap();
 function planSegs(pl) {
   const out = [];
   pl.lines.forEach((l, k) => {
-    for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.25 : STREET_CLEAR]);
+    for (let i = 0; i + 1 < l.length; i++) out.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? MAIN_CLEAR : STREET_CLEAR]);
   });
   return out;
 }
@@ -4137,6 +4214,35 @@ function streetSet(st, pl) {
   return t;
 }
 const onStreet = (st, pl, x, y) => inMap(x, y) && streetSet(st, pl).has(idx(x, y));
+// Behind a town home that fronts a street lies its yard: a vegetable garden, or the household's
+// workshop, barn or pen by the trade they follow (the plot a real town house stood on).
+const YARD_OF = { toolmaker: 'forge', potter: 'kiln', tailor: 'loom', farmer: 'barn', herder: 'pen', forester: 'woodpile', builder: 'woodpile', miner: 'stones', trader: 'carts', fisher: 'nets', hunter: 'hides' };
+const yardCache = new WeakMap();
+function yardsOf(s) {
+  const key = Math.floor(s.tick / 60) + ':' + s.buildings.length;
+  const hit = yardCache.get(s);
+  if (hit && hit.key === key) return hit.map;
+  const map = new Map(), taken = new Set();
+  for (const b of s.buildings) taken.add(idx(b.x, b.y));
+  for (const b of s.buildings) {
+    if (!b.built || (b.type && b.type !== 'hut')) continue;
+    const st = s.settlements[b.settle - 1];
+    if (!st || !st.pop) continue;
+    const pl = planOf(s, st);
+    if (!pl || Math.hypot(b.x + 0.5 - st.x, b.y + 0.5 - st.y) > pl.R + 2) continue;
+    const f = N4.find(([a, c]) => onStreet(st, pl, b.x + a, b.y + c));
+    if (!f) continue;
+    const x = b.x - f[0], y = b.y - f[1];
+    if (!inMap(x, y)) continue;
+    const i = idx(x, y);
+    if (taken.has(i) || (s.tiles[i] !== T.GRASS && s.tiles[i] !== T.BUSH) || onStreet(st, pl, x, y) || onRoad(s, x, y)) continue;
+    taken.add(i);
+    const owner = b.owner && byId(s, b.owner);
+    map.set(b.id, [x, y, (owner && YARD_OF[owner.job]) || 'garden']);
+  }
+  yardCache.set(s, { key, map });
+  return map;
+}
 
 // tiles a road between settlements runs over, redone only when a route changes
 let roadGridC = { paths: [], grid: null };
@@ -4937,6 +5043,7 @@ function seatsOf(s) {
 }
 function snapshot(s) {
   const seats = seatsOf(s);
+  const yards = yardsOf(s);
   const rulers = new Set(s.clans.filter((c) => c.techs.chiefdom).map((c) => c.ruler).filter(Boolean)); // elders wear no crown
   const nobleSet = new Set(s.clans.flatMap((c) => c.nobles || []));
   // the side panel follows the largest tribe group; the tech screen can show any of them
@@ -5012,7 +5119,7 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
-    buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0 })),
+    buildings: s.buildings.map((b) => ({ yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,
@@ -5090,5 +5197,6 @@ module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   newTribe, step, advance, setStride, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
+  _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
 };
