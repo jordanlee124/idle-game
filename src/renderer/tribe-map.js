@@ -915,9 +915,14 @@ const TribeMap = (() => {
     ctx.globalAlpha = alpha;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    const roads = [];
     for (const st of snap.settlements) {
-      const r = st.road;
+      if (st.oldRoad) roads.push([st.oldRoad, st.oldRoad.a * 0.8]); // no longer kept up: fading into the grass
+      if (st.road) roads.push([st.road, 1]);
+    }
+    for (const [r, fade] of roads) {
       if (!r || !r.pts) continue; // only water between them: no road
+      ctx.globalAlpha = alpha * fade;
       // the route goes round the water; built from this settlement toward its parent:
       // paved, then dirt, then only a footpath
       const along = (a, b) => {

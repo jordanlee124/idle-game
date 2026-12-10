@@ -2754,11 +2754,11 @@ function act(s, p, task) {
         else r.done = Math.min(r.len, r.done + 1);
         if (r.done >= r.len && !r.told) {
           r.told = true;
-          log(s, `The road from ${st.name} to ${s.settlements[st.parent - 1].name} is finished.`, 'build');
+          log(s, `The road from ${st.name} to ${s.settlements[r.to - 1].name} is finished.`, 'build');
         }
         if (task.stone && r.paved >= r.len && !r.toldPaved) {
           r.toldPaved = true;
-          log(s, `The road from ${st.name} to ${s.settlements[st.parent - 1].name} is paved all the way.`, 'build');
+          log(s, `The road from ${st.name} to ${s.settlements[r.to - 1].name} is paved all the way.`, 'build');
         }
       }
       return true;
@@ -2966,8 +2966,7 @@ const builtStreet = (st, x, y) => inMap(x, y) && streetLevel(st, idx(x, y)) > 0;
 // rivers. Places with only water between them get no road. Worked out once (the water never moves).
 const routeCache = new Map();
 function roadPath(s, st) {
-  if (!st.parent) return null;
-  const p = s.settlements[st.parent - 1];
+  const p = linkOf(s, st);
   if (!p) return null;
   const r = st.road;
   // once building has begun the route is fixed (and saved)
@@ -3032,18 +3031,68 @@ function alongPath(path, d) {
   }
   return path[path.length - 1];
 }
-// the road from a settlement to the one it came from
+// Where a settlement's road goes: at first the place its people came from. If that place dies,
+// the road is left to grow over and a new one is wanted to the nearest living neighbour.
+function linkOf(s, st) {
+  if (!st.pop) return null;
+  if (st.link === undefined) st.link = st.parent || 0;
+  const o = st.link ? s.settlements[st.link - 1] : null;
+  return o && o.pop ? o : null;
+}
+function relink(s, st) {
+  let best = null, bd = Infinity;
+  const home = regionAt(s, st.x, st.y);
+  for (const o of s.settlements) {
+    if (o === st || !o.pop || o.nomad || (o.link ?? o.parent) === st.id) continue;
+    const d = Math.hypot(o.x - st.x, o.y - st.y) * (o.clan === st.clan ? 1 : 1.5);
+    if (d > 45 || d >= bd || regionAt(s, o.x, o.y) !== home) continue;
+    bd = d;
+    best = o;
+  }
+  st.link = best ? best.id : 0;
+  st.linkSince = s.tick;
+  routeCache.delete(st.id);
+}
+// Once a day: a road whose place, or the place it leads to, has died is no longer kept up.
+// Grass and scrub take it back over a couple of years; paving stones last longer.
+const ROAD_FADE = { dirt: 8, paved: 24 }; // days until nothing is left
+function roadsDay(s, loading) {
+  for (const st of s.settlements) {
+    if (st.road && st.road.to === undefined) st.road.to = st.link === undefined ? st.parent || 0 : st.link;
+    if (st.oldRoad && !loading) {
+      const o = st.oldRoad;
+      o.idle = (o.idle || 0) + 1;
+      if (o.idle >= (o.paved > o.len * 0.5 ? ROAD_FADE.paved : ROAD_FADE.dirt)) delete st.oldRoad;
+    }
+    if (st.pop && !st.nomad && st.link !== 0 && !linkOf(s, st)) relink(s, st);
+    const r = st.road;
+    if (!r) continue;
+    const to = s.settlements[r.to - 1];
+    if (st.pop && to && to.pop && r.to === st.link) continue;
+    // abandoned: keep what was built as a fading old road, forget the rest
+    if (r.done > 0 && !r.route && to) r.route = routeOf(s, st, to, false); // laid before routes were kept
+    if (r.done > 0 && r.route && r.route.length) st.oldRoad = { route: r.route, len: r.len, done: r.done, paved: r.paved, idle: 0 };
+    delete st.road;
+    routeCache.delete(st.id);
+  }
+}
+function oldRoadView(st) {
+  const o = st.oldRoad;
+  if (!o) return null;
+  const fade = o.paved > o.len * 0.5 ? ROAD_FADE.paved : ROAD_FADE.dirt;
+  return { pts: o.route, len: o.len, f: Math.min(1, o.done / o.len), p: Math.min(1, o.paved / o.len), a: +Math.max(0, 1 - o.idle / fade).toFixed(2) };
+}
+// the road from a settlement to its neighbour (at first the place it came from)
 function roadOf(s, st) {
-  if (!st.parent) return null;
-  const p = s.settlements[st.parent - 1];
-  if (!p || !p.pop || !st.pop) return null;
+  const p = linkOf(s, st);
+  if (!p || !st.pop) return null;
   // nobody builds a road to a new place straight away: first a track wears in between them,
   // and the road is laid along it
-  if (!st.road && s.tick - (st.founded || 0) < DAY * 3) return null;
+  if (!st.road && s.tick - Math.max(st.founded || 0, st.linkSince || 0) < DAY * 3) return null;
   const path = roadPath(s, st);
   if (!path) return null;
   const len = Math.max(1, Math.round(path.len));
-  if (!st.road) st.road = { len, done: 0, paved: 0 };
+  if (!st.road) st.road = { len, done: 0, paved: 0, to: p.id };
   if (st.road.len !== len) {
     // a road laid before roads went round the water: keep the same share of it built
     const k = len / st.road.len;
@@ -3104,7 +3153,6 @@ function nextWork(s, st) {
   }
   const r = roadOf(s, st);
   if (r && rnd(s) < 0.5) {
-    const p = s.settlements[st.parent - 1];
     const paving = r.done >= r.len && c.techs.roads && r.paved < r.len && (st.stone || 0) >= 1;
     if (r.done < r.len || paving) {
       if (!r.route) {
@@ -3635,6 +3683,7 @@ function dailyEvents(s) {
   replanTowns(s);
   clearTownFields(s);
   ensureAccess(s);
+  roadsDay(s);
   // wildlife and plants
   // deer come near each place as often as the game around it allows
   const hunting = s.settlements.filter((t) => t.pop && canHunt(clanOfSt(s, t)));
@@ -4672,7 +4721,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t) })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t) })),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -4767,6 +4816,7 @@ function restore(raw, now = Date.now()) {
   if (!s.settlements.length) return null;
   countSettlements(s);
   grandfatherWorks(s);
+  roadsDay(s, true); // roads to places that died before roads could fall out of use
   if (!Number.isFinite(s.lastUpdate) || s.lastUpdate > now) s.lastUpdate = now;
   return s;
 }
