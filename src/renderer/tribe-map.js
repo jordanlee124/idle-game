@@ -352,7 +352,7 @@ const TribeMap = (() => {
     return best;
   }
 
-  const CARRY_COL = { wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
+  const CARRY_COL = { loot: '#e8c048', wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
   function drawPerson(pr, x, y, s, t) {
     const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
@@ -450,8 +450,8 @@ const TribeMap = (() => {
       ctx.fillStyle = '#e8e0c8';
       ctx.fillRect(px - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
     }
-    if (task === 'raid') {
-      // a warrior: a spear over the shoulder and a red band
+    if (task === 'raid' || task === 'defend') {
+      // a warrior: a spear over the shoulder and a band, red for raiders and blue for defenders
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.18);
       ctx.beginPath();
@@ -462,7 +462,7 @@ const TribeMap = (() => {
       ctx.beginPath();
       ctx.arc(px + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#c0302a';
+      ctx.fillStyle = task === 'raid' ? '#c0302a' : '#3a64a8';
       ctx.fillRect(px - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
     }
     if (carry) {
@@ -759,8 +759,108 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // a building on fire: flames licking up from the roof and a column of smoke
+  function drawBlaze(b, s, t) {
+    const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), z = Math.max(s, 6);
+    // a hot glow on the ground, tongues of flame over the roof, and a column of smoke
+    circle(cx, cy, z * 1.6, 'rgba(255,120,30,0.18)');
+    for (let k = 0; k < 9; k++) {
+      const ph = t * 4 + k * 1.7 + b.id, fx = cx + Math.sin(ph * 1.3 + k) * z * 0.55, fy = cy - z * 0.1 - Math.abs(Math.sin(ph)) * z * 0.9;
+      circle(fx, fy, z * (0.42 - k * 0.03), k % 3 === 0 ? 'rgba(255,230,120,0.9)' : k % 2 ? 'rgba(255,160,40,0.88)' : 'rgba(225,60,20,0.85)');
+    }
+    for (let k = 0; k < 7; k++) {
+      const u = (t * 0.3 + k / 7) % 1;
+      circle(cx + Math.sin(u * 6 + b.id) * z * 0.6 + u * z * 1.2, cy - z * 1.1 - u * z * 4, z * (0.4 + u * 0.9), `rgba(55,50,46,${0.55 * (1 - u)})`);
+    }
+  }
+
+  // raids under way (a red arrow at the settlement zoom) and fights (dust and flashing blades)
+  function drawWar(s, t, close) {
+    if (!snap.raids && !snap.battles) return;
+    const byId = new Map(snap.settlements.map((st) => [st.id, st]));
+    ctx.save();
+    if (!close) {
+      for (const [a, b] of snap.raids || []) {
+        const A = byId.get(a), B = byId.get(b);
+        if (!A || !B) continue;
+        const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const ux = (x2 - x1) / l, uy = (y2 - y1) / l, ex = x2 - ux * 18, ey = y2 - uy * 18;
+        ctx.strokeStyle = 'rgba(220,50,40,0.9)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([10, 6]);
+        ctx.lineDashOffset = -t * 20;
+        ctx.beginPath();
+        ctx.moveTo(x1 + ux * 14, y1 + uy * 14);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(220,50,40,0.95)';
+        ctx.beginPath();
+        ctx.moveTo(ex + ux * 10, ey + uy * 10);
+        ctx.lineTo(ex - uy * 7, ey + ux * 7);
+        ctx.lineTo(ex + uy * 7, ey - ux * 7);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    for (const [x, y, state] of snap.battles || []) {
+      const px = sx(x), py = sy(y);
+      if (close) {
+        if (state === 1) {
+          // dust kicked up, and blades catching the light
+          circle(px, py, s * 2.6, 'rgba(200,50,30,0.12)');
+          for (let k = 0; k < 9; k++) circle(px + Math.sin(t * 1.3 + k * 2) * s * 1.8, py + Math.cos(t * 1.1 + k * 1.7) * s * 1.2, s * (0.8 + 0.35 * Math.sin(t + k)), 'rgba(190,170,135,0.32)');
+          ctx.strokeStyle = 'rgba(255,245,210,0.95)';
+          ctx.lineWidth = Math.max(1.5, s * 0.12);
+          ctx.beginPath();
+          for (let k = 0; k < 4; k++) {
+            if (Math.sin(t * 13 + k * 3.1) < -0.2) continue;
+            const a = h(k, Math.floor(t * 6)) * Math.PI * 2, rx = px + Math.cos(a) * s * 1.2, ry = py + Math.sin(a) * s * 0.8;
+            ctx.moveTo(rx - s * 0.25, ry - s * 0.25);
+            ctx.lineTo(rx + s * 0.25, ry + s * 0.25);
+            ctx.moveTo(rx + s * 0.25, ry - s * 0.25);
+            ctx.lineTo(rx - s * 0.25, ry + s * 0.25);
+          }
+          ctx.stroke();
+        }
+      } else if (state === 1) {
+        const pulse = 1 + 0.25 * Math.sin(t * 6);
+        // beside the settlement's own marker, not hidden under it
+        const qx = px + 22, qy = py - 18;
+        ctx.strokeStyle = 'rgba(220,50,40,0.8)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px + 6, py - 4);
+        ctx.lineTo(qx - 8, qy + 6);
+        ctx.stroke();
+        circle(qx, qy, 11 * pulse, 'rgba(200,40,30,0.55)');
+        ctx.font = '700 14px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffe0c0';
+        ctx.fillText('⚔', qx, qy + 5);
+      }
+    }
+    ctx.restore();
+  }
+
   function drawHut(b, s, t) {
     const cx = sx(b.x + 0.5), cy = sy(b.y + 0.5), r = s * 0.85 * (b.kind === 'hut' ? 1 : 1.2);
+    if (!b.built && b.burnt && b.progress < 0.05) {
+      // burnt out: blackened ground, charred posts and ash
+      circle(cx, cy, r * 1.05, 'rgba(30,24,20,0.75)');
+      circle(cx + r * 0.2, cy - r * 0.1, r * 0.55, 'rgba(70,64,60,0.7)');
+      ctx.strokeStyle = '#1a1410';
+      ctx.lineWidth = Math.max(1, s * 0.12);
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const a = h(b.id, 60 + k) * Math.PI * 2;
+        ctx.moveTo(cx + Math.cos(a) * r * 0.2, cy + Math.sin(a) * r * 0.2);
+        ctx.lineTo(cx + Math.cos(a) * r * 0.85, cy + Math.sin(a) * r * 0.85);
+      }
+      ctx.stroke();
+      if (Math.sin(t * 2 + b.id) > 0.3) circle(cx + (h(b.id, 64) - 0.5) * r, cy + (h(b.id, 65) - 0.5) * r, Math.max(0.8, s * 0.06), 'rgba(255,120,40,0.8)'); // embers
+      return;
+    }
     if (!b.built) {
       ctx.strokeStyle = '#a07a4a';
       ctx.lineWidth = Math.max(1, s * 0.08);
@@ -1541,7 +1641,8 @@ const TribeMap = (() => {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
-        const warn = [st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
+        const taker = st.conquered && snap.clans[st.conquered - 1];
+        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
         if (warn) {
           ctx.fillStyle = '#e8a070';
           ctx.fillText(warn, x, y + size + 25);
@@ -1665,6 +1766,7 @@ const TribeMap = (() => {
         ctx.restore();
         drawTrade(s, t, 1);
         drawLabels(s, 1, far > 0.5);
+        drawWar(s, t, false);
         if (far > 0) drawClanNames(s, far);
       };
     } else drawAfter = null;
@@ -1698,6 +1800,7 @@ const TribeMap = (() => {
       circle(sx(sp.x), sy(sp.y), Math.max(0.8, s * 0.04), `rgba(255,200,90,${1 - sp.life})`);
     }
     sparks = sparks.filter((sp) => sp.life < 1);
+    for (const b of snap.buildings) if (b.fire) drawBlaze(b, s, t); // flames and smoke rise over everyone
 
     drawLight(snap.tod);
     drawNight(snap.tod, s);
@@ -1713,6 +1816,7 @@ const TribeMap = (() => {
     ctx.restore();
     if (mid > 0) drawTrade(s, t, mid);
     if (mid > 0) drawLabels(s, mid, false);
+    drawWar(s, t, mid < 0.5);
 
     if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
       // falling snow

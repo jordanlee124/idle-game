@@ -1692,6 +1692,34 @@ function launchRaid(s, c, from, to, rel) {
   rel.truce = s.tick + DAY; // no second raid while this one is under way
   log(s, `${n} warriors of ${from.name} set out to raid ${to.name}.`, 'war');
 }
+function startBattle(s, r, x, y) {
+  const to = s.settlements[r.to - 1];
+  r.battle = { x: +x.toFixed(1), y: +y.toFixed(1), until: s.tick + 36 };
+  for (const p of fighters(s, to)) {
+    if (Math.hypot(p.x - to.x, p.y - to.y) > 25) continue; // too far afield to hear the alarm
+    cancel(p);
+    p.carry = null;
+    p.task = { type: 'defend', raid: r.id, tx: x + (rnd(s) - 0.5) * 2.5, ty: y + (rnd(s) - 0.5) * 2.5 };
+    p.path = null;
+  }
+}
+// raiders who win set a few roofs alight on their way out
+function burnSome(s, to, x, y, n) {
+  const homes = s.buildings.filter((b) => b.built && b.settle === to.id && (!b.type || b.type === 'hut')).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  for (const b of homes.slice(0, n)) b.fire = s.tick + Math.floor(DAY * 0.3);
+  return Math.min(n, homes.length);
+}
+function fireDay(s) {
+  for (const b of s.buildings) {
+    if (!b.fire || s.tick < b.fire) continue;
+    // burnt out: only the blackened ground is left, and it has to be built again
+    delete b.fire;
+    b.built = false;
+    b.wood = 0;
+    b.work = 0;
+    b.burnt = s.tick;
+  }
+}
 function resolveRaid(s, r) {
   r.done = true;
   const from = s.settlements[r.from - 1], to = s.settlements[r.to - 1];
@@ -1704,6 +1732,7 @@ function resolveRaid(s, r) {
   const wall = to.wallR ? Math.min(1, (to.wallDone || 0) / wallLen(to.wallR)) : 0;
   const sa = atk.length * arms(ca), sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 0.9);
   const won = rnd(s) < sa / (sa + sd);
+  r.won = won;
   const kill = (list, share, cause) => {
     let k = 0;
     for (const p of list) if (rnd(s) < share) {
@@ -1738,11 +1767,13 @@ function resolveRaid(s, r) {
       rel.taken++;
       rel.t = 0.2;
       rel.truce = s.tick + DAY * 6;
+      to.conquered = { by: ca.id, at: s.tick };
       log(s, `${to.name} fell to the ${ca.name}. Its people now live under them.`, 'war');
     } else {
       rel.t = Math.max(0, rel.t - 0.35);
       rel.truce = s.tick + DAY * 3;
-      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}.${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
+      const burnt = rnd(s) < 0.7 ? burnSome(s, to, r.battle ? r.battle.x : to.x, r.battle ? r.battle.y : to.y, 1 + Math.floor(rnd(s) * 3)) : 0;
+      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
     }
   } else {
     rel.t = Math.max(0, rel.t - 0.25);
@@ -2765,11 +2796,32 @@ function act(s, p, task) {
     }
     case 'raid': {
       const r = (s.raids || []).find((q) => q.id === task.raid);
-      if (!r || r.done) return true; // over: they go home
+      if (!r || r.done) {
+        // over: home again, with a share of the spoils if they won
+        if (r && r.won) {
+          p.carry = { kind: 'loot', n: 0 };
+          p.task = { type: 'homeward', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
+          return false;
+        }
+        return true;
+      }
       if (!walk(s, p, task.tx, task.ty)) return false;
+      // the first to arrive starts the fight: the defenders run out to meet them, and it lasts a while
+      if (!r.battle) startBattle(s, r, p.x, p.y);
+      if (s.tick < r.battle.until) return false;
       resolveRaid(s, r);
-      return true;
+      return false;
     }
+    case 'defend': {
+      const r = (s.raids || []).find((q) => q.id === task.raid);
+      if (!r || r.done) return true;
+      walk(s, p, task.tx, task.ty);
+      return false;
+    }
+    case 'homeward':
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      p.carry = null;
+      return true;
     case 'street':
     case 'road':
     case 'wall': {
@@ -4459,6 +4511,7 @@ function step(s) {
   if (tod === 0) dailyEvents(s);
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
+    fireDay(s);
     countSettlements(s);
     for (const st of s.settlements) if (st.pop) {
       reach = regionAt(s, st.x, st.y);
@@ -4543,7 +4596,7 @@ function step(s) {
     }
     if (p.pregnantUntil > 0 && s.tick >= p.pregnantUntil) birth(s, p);
     if (p.task && p.task.type === 'sleep' && !isNight(s)) p.task = null;
-    if (p.task && p.task.type !== 'sleep' && p.task.type !== 'raid' && isNight(s) && !p.carry) cancel(p);
+    if (p.task && p.task.type !== 'sleep' && p.task.type !== 'raid' && p.task.type !== 'defend' && isNight(s) && !p.carry) cancel(p);
     if (!p.task) {
       reach = canBoat(kx) ? null : regionAt(s, p.x, p.y);
       landClan = kx.id; // never work or gather on another group's land
@@ -4805,7 +4858,9 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
+    raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle ? 1 : 0]),
+    battles: (s.raids || []).filter((r) => r.battle && (!r.done || s.tick - r.battle.until < 60)).map((r) => [r.battle.x, r.battle.y, r.done ? (r.won ? 2 : 3) : 1]),
     trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,
@@ -4832,7 +4887,7 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
-    buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5 })),
+    buildings: s.buildings.map((b) => ({ id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / (b.type === 'hut' || !b.type ? 40 : CIVIC_WORK)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,
