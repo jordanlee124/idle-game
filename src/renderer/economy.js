@@ -86,9 +86,12 @@ const Economy = (() => {
       if (withStock) row.push(withStock.stock[g].toLocaleString());
       row.push(d.made && d.made[g] ? '+' + n1(d.made[g]) : '·', d.use && d.use[g] ? '−' + n1(d.use[g]) : '·', d.imp && d.imp[g] ? n1(d.imp[g]) : '·', d.exp && d.exp[g] ? n1(d.exp[g]) : '·');
       if (withStock) row.push(priceWord(withStock.price[g]));
+      const paid = withStock && withStock.market;
+      if (paid) row.push(withStock.takings && withStock.takings[g] ? n1(withStock.takings[g]) : '·');
       rows.push(row);
     }
-    const head = ['Good', ...(withStock ? ['In store'] : []), 'Made/day', 'Used/day', 'Brought in', 'Sent out', ...(withStock ? ['Price'] : [])];
+    const paid = withStock && withStock.market;
+    const head = ['Good', ...(withStock ? ['In store'] : []), 'Made/day', 'Used/day', 'Brought in', 'Sent out', ...(withStock ? ['Price'] : []), ...(paid ? ['Sold for/day'] : [])];
     return table(head, rows);
   }
 
@@ -102,7 +105,10 @@ const Economy = (() => {
     b.append(el('div', 'e-label', 'Mood'), stack(p.moods, MOOD_COL));
     s1a.append(a, b);
     s1.appendChild(s1a);
-    s1.appendChild(el('p', 'muted small-text', `The richest tenth hold ${p.topShare}% of all savings. People earn by what they make, spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
+    if (p.market) s1.appendChild(el('p', p.charity > p.n * 0.25 ? 'e-short' : 'muted', `${p.charity} of ${p.n} adults could not pay for all they needed yesterday and lived partly on charity.`));
+    s1.appendChild(el('p', 'muted small-text', p.market
+      ? `The richest tenth hold ${p.topShare}% of all savings. Goods are bought and sold: what a worker brings to the stores stays theirs until someone buys it, and they are paid as it sells, at the going price (so a good nobody needs earns its maker little). Everyone pays for their food, firewood, clothes, pots and the wear on their tools, a child's parents pay for them, and the better off buy comforts too. The town chest owns what nobody brought (snares, dues, the estates of those without heirs), pays builders and buys the stone and timber for public works, and pays for those who cannot pay, while it has money. In a hungry time those who cannot pay get only a bowl of gruel, and the dear grain goes to those who can. Contented people work faster and have more children; living on charity makes people unhappy, and unhappy families move to better places.`
+      : `The richest tenth hold ${p.topShare}% of all savings. Until a people knows Barter everything is shared: people's standing grows with the worth of what they make, they spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
     box.appendChild(s1);
     const R = p.rule;
     if (R) {
@@ -162,7 +168,8 @@ const Economy = (() => {
       const pros = el('div', 'e-cell');
       pros.append(meter(t.prosperity == null ? 50 : t.prosperity, moodColor(t.prosperity == null ? 50 : t.prosperity)), el('span', 'muted', t.mood || '·'));
       top.appendChild(pros);
-      top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}`));
+      top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}${t.market ? ` · chest ${t.chest.toLocaleString()}` : ''}`));
+      if (t.market && t.alms) top.appendChild(el('span', t.alms > t.pop ? 'e-short' : 'muted', `${t.alms.toLocaleString()} paid for those who could not pay`));
       if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
       if (t.game != null) top.appendChild(el('span', t.game < 0.25 ? 'e-short' : 'muted', t.game < 0.15 ? 'deer hunted out' : t.game < 0.4 ? 'deer growing scarce' : t.game < 0.7 ? 'some deer' : 'deer plentiful'));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
