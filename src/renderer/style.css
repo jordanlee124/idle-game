@@ -197,7 +197,7 @@ body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 .tree-inner { position: relative; }
 .era-band { position: absolute; top: 4px; bottom: 4px; border-radius: 10px; background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.04); }
 .era-band span { position: absolute; top: 6px; left: 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-.era-band.era-1, .era-band.era-3 { background: rgba(255,255,255,0.045); }
+.era-band.era-1, .era-band.era-3, .era-band.era-5 { background: rgba(255,255,255,0.045); }
 .tree-links { position: absolute; left: 0; top: 0; pointer-events: none; }
 .tree-links path { fill: none; stroke: #3a3228; stroke-width: 1.5; }
 .tree-links path.open { stroke: #6b5a3e; }

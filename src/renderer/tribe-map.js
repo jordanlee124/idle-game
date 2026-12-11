@@ -496,7 +496,7 @@ const TribeMap = (() => {
     }
   }
 
-  const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36' };
+  const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36', windmill: '#c8b48a', monastery: '#b8ae98', castle: '#8d8a82', guildhall: '#d8c8a0', university: '#a8956e', cathedral: '#c8c2b2' };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
   function roofPitched(cx, cy, w, hh, c1, c2) {
@@ -666,6 +666,112 @@ const TribeMap = (() => {
         }
         return;
       }
+      case 'windmill': { // a round tower with four sails turning in the wind
+        circle(cx + s * 0.12, cy + s * 0.16, s * 0.5, 'rgba(0,0,0,0.3)');
+        circle(cx, cy, s * 0.48, '#c8b48a');
+        circle(cx, cy, s * 0.3, '#8a6a42');
+        ctx.save();
+        ctx.translate(cx, cy - s * 0.05);
+        ctx.rotate(t * 0.8 + b.id);
+        for (let k = 0; k < 4; k++) {
+          ctx.rotate(Math.PI / 2);
+          rect(-s * 0.04, 0, s * 0.08, s * 1.15, '#5a4228');
+          rect(s * 0.04, s * 0.3, s * 0.22, s * 0.8, 'rgba(236,228,207,0.85)');
+        }
+        ctx.restore();
+        circle(cx, cy - s * 0.05, s * 0.09, '#3a2a1a');
+        return;
+      }
+      case 'monastery': { // a cloister round a green garth, the church along one side, a bell tower
+        const w = s * 2.4;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#b8ae98');
+        rect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52, '#6f8f48');
+        circle(cx, cy + w * 0.08, s * 0.14, '#8d8a82');
+        roofPitched(cx, cy - w * 0.36, w * 0.98, w * 0.26, '#8a5a3c', '#6a4430');
+        rect(cx + w * 0.34, cy - w * 0.5, w * 0.16, w * 0.2, '#9c968b');
+        circle(cx + w * 0.42, cy - w * 0.4, s * 0.08, '#d8a84a');
+        ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+        ctx.lineWidth = lw;
+        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
+        return;
+      }
+      case 'castle': { // a curtain wall with round towers at the corners, a square keep, the ruler's banner
+        const w = s * 2.6, tw = s * 0.34;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#8d8a82');
+        rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, '#a49c88'); // the bailey
+        for (let k = 0; k < 10; k++) for (const [ex, ey] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+          const f = -0.4 + (k / 9) * 0.8;
+          rect(cx + (ex ? ex * w * 0.5 : f * w) - s * 0.05, cy + (ey ? ey * w * 0.5 : f * w) - s * 0.05, s * 0.1, s * 0.1, '#6e6b64');
+        }
+        for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          circle(cx + ex * w * 0.5 + s * 0.06, cy + ey * w * 0.5 + s * 0.08, tw, 'rgba(0,0,0,0.3)');
+          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, '#9c968b');
+          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.55, '#6e6b64');
+        }
+        rect(cx - s * 0.62 + s * 0.12, cy - s * 0.62 + s * 0.15, s * 1.24, s * 1.24, 'rgba(0,0,0,0.3)');
+        rect(cx - s * 0.62, cy - s * 0.62, s * 1.24, s * 1.24, '#7d7a72');
+        rect(cx - s * 0.45, cy - s * 0.45, s * 0.9, s * 0.9, '#6a675f');
+        rect(cx - s * 0.18, cy + w / 2 - s * 0.12, s * 0.36, s * 0.24, '#3a2a1a'); // the gate
+        rect(cx - s * 0.03, cy - s * 1.05, s * 0.06, s * 0.6, '#3a2a1a');
+        rect(cx + s * 0.03, cy - s * 1.05, s * 0.42, s * 0.26, clanColor((snap.settlements[b.settle - 1] || {}).clan));
+        return;
+      }
+      case 'guildhall': { // a tall timber-framed hall with the guild's sign hung out
+        const w = s * 2.2, hh = s * 1.45;
+        shadow(w, hh);
+        rect(cx - w / 2, cy - hh / 2, w, hh, '#e4d8b8');
+        ctx.strokeStyle = '#4a3420';
+        ctx.lineWidth = Math.max(1, s * 0.07);
+        ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
+        for (let k = 1; k < 5; k++) {
+          ctx.beginPath();
+          ctx.moveTo(cx - w / 2 + (k * w) / 5, cy - hh / 2);
+          ctx.lineTo(cx - w / 2 + (k * w) / 5, cy + hh / 2);
+          ctx.stroke();
+        }
+        roofPitched(cx, cy - hh * 0.12, w * 0.96, hh * 0.7, '#7a3a2a', '#5a2a1e');
+        rect(cx + w * 0.5, cy + hh * 0.1, s * 0.3, s * 0.06, '#3a2a1a');
+        circle(cx + w * 0.5 + s * 0.26, cy + hh * 0.1 + s * 0.2, s * 0.15, '#d8a84a');
+        return;
+      }
+      case 'university': { // a stone quadrangle with a gate tower
+        const w = s * 2.6;
+        shadow(w, w);
+        rect(cx - w / 2, cy - w / 2, w, w, '#a8956e');
+        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#7a9a4a');
+        ctx.strokeStyle = 'rgba(240,232,210,0.7)';
+        ctx.lineWidth = Math.max(1, s * 0.06);
+        ctx.beginPath();
+        ctx.moveTo(cx - w * 0.3, cy);
+        ctx.lineTo(cx + w * 0.3, cy);
+        ctx.moveTo(cx, cy - w * 0.3);
+        ctx.lineTo(cx, cy + w * 0.3);
+        ctx.stroke();
+        rect(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, '#8a7650');
+        circle(cx, cy + w / 2 - s * 0.18, s * 0.16, '#3a2a1a');
+        for (const ex of [-1, 1]) circle(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, '#6a5a3a');
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = lw;
+        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
+        return;
+      }
+      case 'cathedral': { // a cross of nave and transepts under grey lead, a great tower and a rose window
+        const L = s * 2.9, nw = s * 0.95, tl = s * 2.0;
+        rect(cx - L / 2 + s * 0.15, cy - nw / 2 + s * 0.18, L, nw, 'rgba(0,0,0,0.3)');
+        rect(cx + s * 0.15 - nw / 2 + s * 0.15, cy - tl / 2 + s * 0.18, nw, tl, 'rgba(0,0,0,0.3)');
+        rect(cx - L / 2, cy - nw / 2, L, nw, '#c8c2b2');
+        rect(cx + s * 0.15 - nw / 2, cy - tl / 2, nw, tl, '#c8c2b2');
+        roofPitched(cx, cy, L * 0.98, nw * 0.9, '#7f8a92', '#5f6a72');
+        roofPitched(cx + s * 0.15, cy, nw * 0.9, tl * 0.98, '#7f8a92', '#5f6a72');
+        circle(cx + L / 2 - s * 0.08, cy, nw * 0.46, '#b8b2a2'); // the round east end
+        rect(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, '#b0aa9a'); // the west tower
+        circle(cx - L / 2 + s * 0.2, cy, s * 0.26, '#8d8a82');
+        circle(cx - L / 2 + s * 0.2, cy, s * 0.1, '#d8a84a');
+        circle(cx - L / 2 + s * 0.68, cy, s * 0.16, 'rgba(120,150,210,0.8)'); // the rose window
+        return;
+      }
       case 'school': { // courtyard building
         const w = s * 2;
         shadow(w, w);
@@ -731,6 +837,7 @@ const TribeMap = (() => {
     well: [0.7, 0.62, 0, 0], shrine: [0.93, 0.93, 0, 0], granary: [0.76, 0.76, 0, 0], kiln: [0.7, 0.7, 0, 0],
     forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [0.9, 0.85, 0, 0],
     mill: [1.175, 0.68, 0.225, 0], school: [1.0, 1.0, 0, 0],
+    windmill: [0.7, 0.7, 0, 0], monastery: [1.3, 1.3, 0, 0], castle: [1.4, 1.4, 0, 0], guildhall: [1.15, 0.8, 0, 0], university: [1.35, 1.35, 0, 0], cathedral: [1.45, 1.05, 0, 0],
   };
   // a village home at full size, by how it is built (a flat-roofed mud house has its front wall below)
   const HUT_BOX = { hide: [0.85, 0.85, 0, 0], mud: [0.7225, 0.8375, 0, 0.115], stone: [0.765, 0.7725, 0, 0.135] };

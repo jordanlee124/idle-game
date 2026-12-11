@@ -8,7 +8,7 @@
 //       Behaviour that is more than a number (fire, huts, spears, bows, fishing, fields, trade...) is
 //       switched on in sim.js by checking s.techs[id].
 
-const ERAS = ['Embers', 'Hunters', 'First farmers', 'Bronze', 'Iron and letters'];
+const ERAS = ['Embers', 'Hunters', 'First farmers', 'Bronze', 'Iron and letters', 'Castles and guilds'];
 
 const TECHS = [
   // ---- Era 0: Embers. Two people with nothing. ----
@@ -142,10 +142,38 @@ const TECHS = [
     desc: 'Children taught to read and reckon. Knowledge grows much faster.', fx: { know: 1.4 } },
   { id: 'philosophy', learnBy: ['socialize'], spark: 'asked aloud whether the spirit watches them, and why.', era: 4, name: 'Philosophy', cost: 12000, req: ['schools', 'law', 'temples'], need: 'spirit',
     desc: 'Questions about the spirit itself. Faith and knowledge both grow.', fx: { know: 1.25, faith: 1.15 } },
+
+  // ---- Era 5: Castles and guilds ----
+  { id: 'paper', learnBy: ['socialize', 'haul'], spark: 'pounded old rags to a pulp and dried it thin on a wire frame.', era: 5, name: 'Paper', cost: 6500, req: ['writing', 'weaving'], need: 'mind',
+    desc: 'Writing on cheap paper made from rags instead of costly skins. Every clerk and merchant keeps accounts, and knowledge grows faster.', fx: { know: 1.15 } },
+  { id: 'heavyplough', learnBy: ['till', 'farm'], spark: 'put an iron share and a turning board on the plough and yoked eight oxen to it.', era: 5, name: 'Heavy plough', cost: 6500, req: ['irontools', 'plough', 'husbandry'], need: 'food',
+    desc: 'A plough with an iron share and a mouldboard that turns the sod, pulled by a team of oxen. It breaks the heavy wet clay of the valley floors, too heavy for the old scratch plough, and those become the richest fields of all.', fx: { till: 0.8 } },
+  { id: 'monasteries', learnBy: ['socialize', 'farm'], spark: 'left the town with a few friends to live by a rule of prayer and work.', era: 5, name: 'Monasteries', cost: 7000, req: ['temples', 'schools'], need: 'spirit',
+    desc: 'Monks living by a rule of prayer and work. They copy books, nurse the sick and feed the poor at their gate.', fx: { faith: 1.1 } },
+  { id: 'rotation', learnBy: ['farm', 'till'], spark: 'sowed beans where the barley had been and found the next year\'s barley the better for it.', era: 5, name: 'Three fields', cost: 7500, req: ['heavyplough', 'calendar'], need: 'food',
+    desc: 'Winter grain, then beans and peas, then a year of rest, field by field in turn. The beans put back what the grain takes out, so the fields hardly wear out.', fx: { crop: 1.1 } },
+  { id: 'knights', learnBy: ['hunt', 'haul'], spark: 'hung a loop of rope from the saddle to stand in, and found a rider could take a lance blow and stay mounted.', era: 5, name: 'Stirrups and knights', cost: 8000, req: ['iron', 'chiefdom', 'husbandry'], need: 'home',
+    desc: 'Stirrups and high saddles let an armoured rider charge with a lance. Lords keep knights, and a realm with horses fights far harder.' },
+  { id: 'crossbows', learnBy: ['hunt', 'build'], spark: 'bent a steel bow on a stock with a trigger, and a boy put a bolt through a door at a hundred paces.', era: 5, name: 'Crossbows', cost: 8500, req: ['iron', 'archery', 'mathematics'], need: 'home',
+    desc: 'A bow anyone can learn to shoot in a week. Townsmen on their walls can stop knights and horsemen.' },
+  { id: 'windmill', learnBy: ['farm', 'build'], spark: 'set four sails on a post to catch the wind and turn the millstone.', era: 5, name: 'Windmills', cost: 9000, req: ['watermill', 'mathematics'], need: 'food',
+    desc: 'Mills that turn in the wind, wherever there is no river to turn them. Every place grinds its grain.', fx: { harvest: 2 } },
+  { id: 'compass', learnBy: ['fish', 'haul'], spark: 'floated a needle rubbed on a lodestone and watched it swing to the north.', era: 5, name: 'Compass', cost: 9000, req: ['sailing', 'astronomy'], need: 'food',
+    desc: 'A needle that always points north. Ships sail out of sight of land, settlers go further, and fewer fishers are lost in storms.', fx: { reach: 25, fish: 1.15 } },
+  { id: 'guilds', learnBy: ['socialize', 'haul'], spark: 'met with the other smiths and agreed a fair price, a mark of good work and who may learn the craft.', era: 5, name: 'Guilds', cost: 9500, req: ['coinage', 'law'], need: 'craft',
+    desc: 'The masters of each craft in a town band together in a guild with its own hall. They keep the work good and their numbers down: a master\'s son may follow him, but others must serve a long apprenticeship, so the crafts make better goods and earn more.' },
+  { id: 'castles', learnBy: ['build'], spark: 'raised a stone tower on a mound, with a ditch around it and a gate that could be shut.', era: 5, name: 'Castles', cost: 10000, req: ['knights', 'masonry', 'mathematics'], need: 'home',
+    desc: 'Stone keeps for rulers and lords. A castle can hold out against a siege for months, and a lord in his castle is hard to bring to heel.' },
+  { id: 'banking', learnBy: ['haul', 'socialize'], spark: 'wrote a note promising to pay its bearer in another town, and the merchant took it as gold.', era: 5, name: 'Banking', cost: 11000, req: ['coinage', 'mathematics', 'paper'], need: 'craft',
+    desc: 'Bankers who take deposits and write bills that are paid in another town. Money is lent more cheaply and trade goes further.' },
+  { id: 'cathedrals', learnBy: ['build', 'socialize'], spark: 'drew a church so tall and full of light that it would take their grandchildren to finish it.', era: 5, name: 'Cathedrals', cost: 12000, req: ['monasteries', 'masonry', 'mathematics'], need: 'spirit',
+    desc: 'A great church in the chief city, raised over generations by masons paid from the treasury. Once it stands, the city is prouder and calmer, and faith flows strongly.' },
+  { id: 'universities', learnBy: ['socialize'], spark: 'gathered students from far away to hear masters argue law and medicine.', era: 5, name: 'Universities', cost: 14000, req: ['schools', 'philosophy', 'paper'], need: 'mind',
+    desc: 'Masters and students in the great cities. The scholars there learn far faster, and trained physicians save more lives.', fx: { death: 0.95 } },
 ];
 
 // Later ages are far more expensive: a big tribe learns much faster than two people by a fire.
-const ERA_SCALE = [2.5, 3, 10, 80, 130];
+const ERA_SCALE = [2.5, 3, 10, 80, 130, 140];
 for (const t of TECHS) t.cost = Math.round(t.cost * ERA_SCALE[t.era]);
 
 const BY_ID = Object.fromEntries(TECHS.map((t) => [t.id, t]));

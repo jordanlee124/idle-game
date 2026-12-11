@@ -242,6 +242,11 @@ const Economy = (() => {
       if (t.mended || t.fellOld) top.appendChild(el('span', t.fellOld >= 3 ? 'e-short' : 'muted', `${t.mended ? `${t.mended} house${t.mended > 1 ? 's' : ''} mended` : ''}${t.mended && t.fellOld ? ' · ' : ''}${t.fellOld ? `${t.fellOld} fell in from neglect` : ''}`));
       if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
       if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
+      if (t.castle) top.appendChild(el('span', 'muted', 'a castle: hard to take, and a lord in it is hard to bring to heel'));
+      if (t.guild) top.appendChild(el('span', 'muted', 'its smiths, weavers and potters keep guilds: better goods, few apprentices'));
+      if (t.uni) top.appendChild(el('span', 'muted', 'a university: its scholars learn half as fast again'));
+      if (t.monk) top.appendChild(el('span', 'muted', `a monastery nurses the sick${t.gateAlms ? ` and gives ${t.gateAlms} a day at its gate` : ''}`));
+      if (t.cathedral != null) top.appendChild(el('span', 'muted', t.cathedral >= 100 ? 'its cathedral is the pride of its people' : `a cathedral is rising: ${t.cathedral}% built`));
       if (t.lord) top.appendChild(el('span', t.lord.defiant ? 'e-short' : 'muted', t.lord.defiant ? `Lord ${t.lord.name} defies the ruler: no men, no dues` : `the estate of Lord ${t.lord.name}${t.lord.fields ? ` · ${t.lord.fields} fields` : ''}${t.lord.free ? ' · keeps its own dues' : ''}`));
       if (t.faiths) top.appendChild(el('span', t.clash ? 'e-short' : 'muted', `faiths: ${t.faiths.map((f) => `${f.share}% ${f.name}`).join(', ')}${t.clash ? ' · they quarrel' : ''}`));
       if (t.tradeTown) top.appendChild(el('span', 'muted', 'a trading town: caravans from far lands meet here'));
