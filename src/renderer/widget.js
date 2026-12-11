@@ -23,7 +23,8 @@ function battleLine(snap) {
   const r = (snap.raids || []).find((x) => x[2]);
   if (!r) return null;
   const name = (id) => (snap.settlements.find((t) => t.id === id) || {}).name || 'a village';
-  return { kind: 'war', text: `⚔ Raiders from ${name(r[0])} are fighting at ${name(r[1])}` };
+  if (r[3] === 2) return { kind: 'war', text: `⚔ The army of ${name(r[0])} is besieging ${name(r[1])}` };
+  return { kind: 'war', text: r[3] === 1 ? `⚔ Armies are fighting at ${name(r[1])}` : `⚔ Raiders from ${name(r[0])} are fighting at ${name(r[1])}` };
 }
 
 function render(snap) {

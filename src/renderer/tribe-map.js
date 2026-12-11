@@ -1320,7 +1320,45 @@ const TribeMap = (() => {
   }
 
   // raids under way (a red arrow at the settlement zoom) and fights (dust and flashing blades)
+  // a siege: a ring of tents and cook fires round the walls; from afar, a red ring
+  function drawSieges(s, t, close) {
+    for (const [x, y, r] of snap.sieges || []) {
+      const px = sx(x), py = sy(y);
+      if (!close) {
+        ctx.strokeStyle = 'rgba(220,50,40,0.85)';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 5]);
+        ctx.lineDashOffset = -t * 10;
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(14, r * s), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        continue;
+      }
+      const n = Math.max(10, Math.round(r * 3));
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2 + h(k, 7) * 0.3, d = (r + 0.6 + h(k, 9) * 1.2) * s;
+        const tx = px + Math.cos(a) * d, ty = py + Math.sin(a) * d, w = s * 0.55;
+        if (k % 3 === 0) circle(tx + w * 1.2, ty + w * 0.4, s * (0.18 + 0.05 * Math.sin(t * 9 + k)), 'rgba(255,170,60,0.9)'); // cook fire
+        ctx.fillStyle = k % 2 ? '#d9cdb0' : '#cbbd9c';
+        ctx.strokeStyle = 'rgba(60,40,25,0.7)';
+        ctx.lineWidth = Math.max(1, s * 0.05);
+        ctx.beginPath();
+        ctx.moveTo(tx - w, ty + w * 0.6);
+        ctx.lineTo(tx, ty - w * 0.8);
+        ctx.lineTo(tx + w, ty + w * 0.6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
   function drawWar(s, t, close) {
+    if (snap.sieges && snap.sieges.length) {
+      ctx.save();
+      drawSieges(s, t, close);
+      ctx.restore();
+    }
     if (!snap.raids && !snap.battles) return;
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();

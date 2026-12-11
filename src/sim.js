@@ -1997,7 +1997,7 @@ function arms(c) {
 const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50);
 function conflictDay(s) {
   s.rel = s.rel || {};
-  s.raids = (s.raids || []).filter((r) => s.tick - r.at < DAY * 2); // a raid that never arrived is called off
+  s.raids = (s.raids || []).filter((r) => s.tick - r.at < DAY * 2 || (r.army && s.tick - r.at < DAY * (SIEGE_DAYS + 4))); // a raid that never arrived is called off
   const live = livingClans(s);
   for (let i = 0; i < live.length; i++)
     for (let j = i + 1; j < live.length; j++) {
@@ -2009,6 +2009,10 @@ function conflictDay(s) {
       const touching = pair.d < terrRadius(A) + terrRadius(B) + 8;
       if (!touching) {
         rel.t *= 0.9;
+        continue;
+      }
+      if (a.lord === b.id || b.lord === a.id) {
+        rel.t *= 0.8; // a subject people does not raid its overlord while it pays
         continue;
       }
       const hungry = (st) => st.food / Math.max(1, st.pop) < 4;
@@ -2024,7 +2028,9 @@ function conflictDay(s) {
       // the bolder, stronger side strikes first
       const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
-      launchRaid(s, atk, from, to, rel);
+      // a state at its angriest goes to war with an army
+      if (isState(atk) && rel.t >= 0.75 && !(s.raids || []).some((r) => r.army && !r.done && r.clan === atk.id) && rnd(s) < 0.5) launchWar(s, atk, from, to, rel);
+      else launchRaid(s, atk, from, to, rel);
     }
 }
 function launchRaid(s, c, from, to, rel) {
@@ -2079,7 +2085,7 @@ function resolveRaid(s, r) {
   const atk = r.party.map((id) => byId(s, id)).filter(Boolean);
   const def = fighters(s, to);
   if (!atk.length) return;
-  const wall = to.wallR ? Math.min(1, (to.wallDone || 0) / wallLen(to.wallR)) : 0;
+  const wall = wallNowOf(to);
   const sa = atk.length * arms(ca), sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 0.9);
   const won = rnd(s) < sa / (sa + sd);
   r.won = won;
@@ -2091,10 +2097,21 @@ function resolveRaid(s, r) {
     }
     return k;
   };
-  const lostA = kill(atk, won ? 0.08 : 0.3, `wounds from the raid on ${to.name}`);
+  const lostA = kill(atk, won ? 0.08 : 0.3, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`);
   const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`);
   rel.raids++;
   to.raided = s.tick;
+  if (r.army) {
+    if (won) warWon(s, r, from, to, ca, cb, `fell to the army of the ${ca.name} after a battle before its gates, in which ${lostD} defender${lostD === 1 ? '' : 's'} died`);
+    else {
+      ca.beatenAt = s.tick;
+      rel.t = Math.max(0, rel.t - 0.3);
+      rel.truce = s.tick + DAY * 6;
+      log(s, `The army of the ${ca.name} was beaten before ${to.name} and fled home, leaving ${lostA} dead.`, 'war');
+      histMark(s, 'war', `The ${ca.name} were beaten at ${to.name}`);
+    }
+    return;
+  }
   if (won) {
     // they carry off what they can
     const food = Math.min(to.food * 0.35, atk.length * 15);
@@ -2130,6 +2147,218 @@ function resolveRaid(s, r) {
     rel.t = Math.max(0, rel.t - 0.25);
     rel.truce = s.tick + DAY * 3;
     log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}`, 'war');
+  }
+}
+
+// ---- armies, sieges and tribute ----
+// States (peoples with chiefs and bronze) make war with armies, not raiding parties. The ruler calls up
+// a levy from every place near the enemy, a quarter of the men of fighting age, who leave their fields
+// and march. An open town meets them in a pitched battle. A walled town is besieged: the army camps
+// round the walls and burns the crops, the country people crowd inside and eat into the stores, and the
+// camp sickens (armies lost more men to the flux than to the enemy). The town holds out until hunger
+// makes it yield, the army storms the walls (siege engines with Mathematics), or the siege is given up.
+// A people whose seat falls pays tribute every year after the harvest: food and silver carried to the
+// victor's seat. A people that others pay tribute to is an empire; when its ruler dies or its army is
+// beaten, the subject peoples may stop paying and go their own way.
+const isState = (c) => !!(c.techs.chiefdom && c.techs.bronze && c.ruler);
+const LEVY = 0.25, SIEGE_DAYS = 6;
+const seatOf = (s, c) => (c.ruler && byId(s, c.ruler) ? stOf(s, byId(s, c.ruler)) : null);
+// how much wall stands: the old ring stands until the new, wider one is finished
+const wallNowOf = (st) => Math.max(st.wallR ? Math.min(1, (st.wallDone || 0) / wallLen(st.wallR)) : 0, st.oldWall ? 1 : 0);
+const walled = (st) => wallNowOf(st) >= 0.6;
+const ringOf = (st) => (st.wallR && (st.wallDone || 0) / wallLen(st.wallR) >= 0.6 ? st.wallR : st.oldWall || st.wallR || 4);
+const lordOf = (s, c) => (c.lord && s.clans[c.lord - 1] && livingClans(s).includes(s.clans[c.lord - 1]) ? s.clans[c.lord - 1] : null);
+const tributaries = (s, c) => livingClans(s).filter((o) => o.lord === c.id);
+function launchWar(s, c, from, to, rel) {
+  // aim at the enemy's seat if it is within a long march, else at the nearest place
+  const cb = clanOfSt(s, to), seat = seatOf(s, cb);
+  if (seat && seat.pop && Math.hypot(seat.x - from.x, seat.y - from.y) < 90 && (c.techs.canoes || regionAt(s, seat.x, seat.y) === regionAt(s, from.x, from.y))) to = seat;
+  const party = [];
+  let places = 0;
+  for (const t of s.settlements) {
+    if (t.clan !== c.id || !t.pop || t.nomad || Math.hypot(t.x - to.x, t.y - to.y) > 100) continue;
+    const men = fighters(s, t).sort((p, q) => (q.health || 0) - (p.health || 0));
+    const n = Math.min(men.length - 1, Math.floor(men.length * LEVY));
+    if (n < 1) continue;
+    places++;
+    party.push(...men.slice(0, n));
+  }
+  party.splice(80);
+  if (party.length < 8) return launchRaid(s, c, from, to, rel);
+  const id = (s.nextRaid = (s.nextRaid || 0) + 1);
+  for (const p of party) {
+    cancel(p);
+    p.carry = null;
+    p.task = { type: 'raid', raid: id, tx: to.x + (rnd(s) - 0.5) * 4, ty: to.y + (rnd(s) - 0.5) * 4 };
+    p.path = null;
+  }
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length });
+  rel.truce = s.tick + DAY * 3;
+  const r = rulerOf(s, c);
+  log(s, `${c.rulerTitle || 'Chief'} ${r.name} of the ${c.name} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}.`, 'war');
+  histMark(s, 'war', `The ${c.name} marched on ${to.name}`);
+  histCount(s, 'raids');
+}
+function startSiege(s, r) {
+  const to = s.settlements[r.to - 1];
+  r.siege = { at: s.tick, day: 0, n0: r.party.length };
+  log(s, `The army of the ${s.clans[r.clan - 1].name} laid siege to ${to.name}. The gates are shut and the people of ${to.name} live on what they have stored.`, 'war');
+  histMark(s, 'war', `Siege of ${to.name}`);
+}
+// the army has won: plunder, and the place is taken, or its people made to pay tribute
+function warWon(s, r, from, to, ca, cb, how) {
+  const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  const food = Math.min(to.food * 0.4, r.party.length * 15);
+  to.food -= food;
+  from.food += food;
+  if (to.chest > 0) {
+    const silver = to.chest * 0.5;
+    to.chest -= silver;
+    from.chest = (from.chest || 0) + silver;
+  }
+  const burnt = burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
+  rel.t = 0.2;
+  rel.truce = s.tick + DAY * 8;
+  const seat = seatOf(s, cb);
+  const others = s.settlements.filter((t) => t.clan === cb.id && t.pop && t !== to).length;
+  if (to === seat && others) {
+    // the seat falls: the whole people bows and pays tribute
+    cb.lord = ca.id;
+    cb.lordSince = s.tick;
+    to.conquered = { by: ca.id, at: s.tick };
+    log(s, `${to.name}, seat of the ${cb.name}, ${how}${burnt ? `, and part of it burned` : ''}. The ${cb.name} must now pay tribute to the ${ca.name} every year.`, 'war');
+    histMark(s, 'war', `The ${cb.name} bowed to the ${ca.name}`);
+    const subj = tributaries(s, ca);
+    if (subj.length >= 2 && !ca.empireTold) {
+      ca.empireTold = true;
+      log(s, `With the ${subj.map((o) => o.name).join(' and ')} paying them tribute, the ${ca.name} now rule an empire.`, 'rule');
+      histMark(s, 'rule', `The ${ca.name} empire`);
+    }
+  } else {
+    to.clan = ca.id;
+    rel.taken++;
+    to.conquered = { by: ca.id, at: s.tick };
+    log(s, `${to.name} ${how}${burnt ? `, and part of it burned` : ''}. Its people now live under the ${ca.name}.`, 'war');
+    histMark(s, 'war', `${to.name} fell to the ${ca.name}`);
+  }
+}
+function siegeDay(s) {
+  for (const r of s.raids || []) {
+    if (!r.siege || r.done) continue;
+    const from = s.settlements[r.from - 1], to = s.settlements[r.to - 1], ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+    if (!to.pop || to.clan === r.clan) {
+      r.done = true;
+      continue;
+    }
+    r.siege.day++;
+    const atk = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id);
+    // the camp sickens
+    let sick = 0;
+    for (const p of atk) if (rnd(s) < 0.05) {
+      die(s, p, 'the flux in the siege camp');
+      sick++;
+    }
+    r.siege.sick = (r.siege.sick || 0) + sick;
+    const men = atk.filter((p) => s.people.includes(p));
+    // the crops outside the walls are burned, and the country people eat into the town's stores
+    const owner = landOwner(s);
+    let burned = 0;
+    for (let i = 0; i < W * H && burned < 8; i++) if (s.tiles[i] === T.FIELD && owner[i] === to.id && s.res[i] > 1) {
+      s.res[i] = 1;
+      s.dirty.push(i);
+      burned++;
+    }
+    to.food *= 0.8;
+    to.besieged = s.tick;
+    const def = fighters(s, to);
+    if (to.food < to.pop * 1.5) {
+      r.done = true;
+      r.won = true;
+      warWon(s, r, from, to, ca, cb, `yielded to the ${ca.name} after a siege of ${r.siege.day} days, its stores eaten`);
+      continue;
+    }
+    // try to storm the walls
+    if (rnd(s) < 0.3) {
+      const wall = wallNowOf(to);
+      const sa = men.length * arms(ca) * (ca.techs.mathematics ? 1.6 : 1); // siege engines
+      const sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 2.5);
+      const won = rnd(s) < sa / (sa + sd);
+      let lostA = 0, lostD = 0;
+      for (const p of men) if (rnd(s) < (won ? 0.1 : 0.25)) {
+        die(s, p, `storming the walls of ${to.name}`);
+        lostA++;
+      }
+      for (const p of def) if (rnd(s) < (won ? 0.3 : 0.08)) {
+        die(s, p, `defending ${to.name}`);
+        lostD++;
+      }
+      if (won) {
+        r.done = true;
+        r.won = true;
+        warWon(s, r, from, to, ca, cb, `was stormed by the ${ca.name} after a siege of ${r.siege.day} day${r.siege.day > 1 ? 's' : ''}, with ${lostA + lostD} killed`);
+        continue;
+      }
+      log(s, `The army of the ${ca.name} tried to storm the walls of ${to.name} and was thrown back. ${lostA} of them died${lostD ? `, and ${lostD} defender${lostD > 1 ? 's' : ''}` : ''}.`, 'war');
+    }
+    const left = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id).length;
+    if (r.siege.day >= SIEGE_DAYS || left < r.siege.n0 * 0.4) {
+      r.done = true;
+      r.won = false;
+      ca.beatenAt = s.tick;
+      const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      rel.t = Math.max(0, rel.t - 0.3);
+      rel.truce = s.tick + DAY * 6;
+      log(s, `The ${ca.name} gave up the siege of ${to.name} after ${r.siege.day} days and went home. ${r.siege.n0 - left} of their ${r.siege.n0} men never came back${r.siege.sick ? `, ${r.siege.sick} of them dead of sickness in the camp` : ''}.`, 'war');
+      histMark(s, 'war', `The siege of ${to.name} failed`);
+    }
+  }
+}
+// once a year, after the harvest, subject peoples pay; and some stop paying
+function tributeDay(s) {
+  const autumn = seasonOf(s) === 2 && s.tributeYear !== Math.floor(s.tick / YEAR);
+  if (autumn) s.tributeYear = Math.floor(s.tick / YEAR);
+  for (const c of livingClans(s)) {
+    if (!c.lord) continue;
+    const lord = lordOf(s, c);
+    if (!lord) {
+      delete c.lord; // the overlords are gone
+      continue;
+    }
+    const seat = (seatOf(s, lord) && seatOf(s, lord).pop ? seatOf(s, lord) : null) || s.settlements.filter((t) => t.clan === lord.id && t.pop).sort((a, b) => b.pop - a.pop)[0];
+    // a chance to throw off the yoke: when the overlord's ruler has just died, or its army was beaten
+    const r = rulerOf(s, c), mySeat = seatOf(s, c);
+    let q = 0.004;
+    if (lord.rulerSince > s.tick - DAY) q *= 12;
+    if (lord.beatenAt > s.tick - DAY * 2) q *= 10;
+    if (c.rulerTrait === 'bold') q *= 2;
+    if (mySeat && Math.hypot(mySeat.x - seat.x, mySeat.y - seat.y) > 60) q *= 1.5;
+    if (s.tick - (c.lordSince || 0) > YEAR && rnd(s) < q) {
+      delete c.lord;
+      const rel = (s.rel[relKey(c, lord)] = s.rel[relKey(c, lord)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      rel.t = 0.7;
+      rel.truce = s.tick + DAY;
+      const why = lord.rulerSince > s.tick - DAY ? ` when their ${lord.rulerTitle || 'chief'} died` : lord.beatenAt > s.tick - DAY * 2 ? ' after their army was beaten' : '';
+      log(s, `The ${c.name}${r ? ` under ${r.name}` : ''} refused to pay tribute to the ${lord.name} any longer${why}.`, 'rule');
+      histMark(s, 'rule', `The ${c.name} threw off the ${lord.name}`);
+      continue;
+    }
+    if (!autumn) continue;
+    let food = 0, silver = 0;
+    for (const t of s.settlements) {
+      if (t.clan !== c.id || !t.pop) continue;
+      const f = t.food * 0.1, m = Math.max(0, t.chest || 0) * 0.2;
+      t.food -= f;
+      t.chest = (t.chest || 0) - m;
+      food += f;
+      silver += m;
+    }
+    seat.food += food;
+    seat.chest = (seat.chest || 0) + silver;
+    c.paid = { food: Math.round(food), silver: Math.round(silver), at: s.tick };
+    if (!c.paidTold) {
+      c.paidTold = true;
+      log(s, `The ${c.name} sent their first tribute to ${seat.name}: ${Math.round(food)} food${silver >= 1 ? ` and ${Math.round(silver)} in ${econStage(c) === 3 ? 'coin' : econStage(c) === 2 ? 'silver' : 'goods'}` : ''}.`, 'rule');
+    }
   }
 }
 
@@ -4054,6 +4283,19 @@ function act(s, p, task) {
         return true;
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
+      const to = s.settlements[r.to - 1];
+      // an army at a walled town lays siege, and each man pitches his tent in the ring round the walls
+      if (r.army && !r.battle && (r.siege || walled(to))) {
+        if (!r.siege) startSiege(s, r);
+        if (!task.camp) {
+          const a = hash(p.id, 57, s.seed) * Math.PI * 2, d = ringOf(to) + 2.5 + hash(p.id, 58, s.seed) * 1.5;
+          task.camp = true;
+          task.tx = to.x + Math.cos(a) * d;
+          task.ty = to.y + Math.sin(a) * d;
+        }
+        if (p.hunger < 45) p.hunger = 75; // the camp lives on what it brought and what it takes from the land
+        return false;
+      }
       // the first to arrive starts the fight: the defenders run out to meet them, and it lasts a while
       if (!r.battle) startBattle(s, r, p.x, p.y);
       if (s.tick < r.battle.until) return false;
@@ -5097,6 +5339,8 @@ function dailyEvents(s) {
   demoDay(s);
   sicknessDay(s);
   conflictDay(s);
+  siegeDay(s);
+  tributeDay(s);
   rejoinDay(s);
   driftDay(s);
   rulersDay(s);
@@ -5670,7 +5914,7 @@ function die(s, p, cause) {
   peopleIndex.delete(s.people);
   s.died++;
   histCount(s, 'died');
-  if (/raid|defending/.test(cause)) histCount(s, 'war');
+  if (/raid|defending|siege|storming|battle/.test(cause)) histCount(s, 'war');
   else if (cause === 'hunger' || /cold/.test(cause)) {
     histCount(s, 'hunger');
     const home = s.settlements[p.settle - 1];
@@ -6266,6 +6510,8 @@ function economyView(s, clanId) {
           house: c.house || null, reign: c.reign || 0, tribute: c.techs.chiefdom ? c.tribute || 0 : null, nobles: (c.nobles || []).length,
           god: godOf(s, c), piety: piety == null ? null : Math.round(piety),
           priests: s.people.filter((p) => ids.has(p.settle) && p.job === 'priest').length,
+          lord: lordOf(s, c) ? lordOf(s, c).name : null, paid: c.lord && c.paid ? c.paid : null,
+          subjects: tributaries(s, c).map((o) => o.name),
           unrest: (() => {
             const big = sts.filter((x) => x.pop >= 12);
             if (!big.length) return null;
@@ -6403,7 +6649,8 @@ function snapshot(s) {
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
     settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
-    raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle ? 1 : 0]),
+    raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0]),
+    sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1]; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day]; }),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
     battles: (s.raids || []).filter((r) => r.battle && (!r.done || s.tick - r.battle.until < 60)).map((r) => [r.battle.x, r.battle.y, r.done ? (r.won ? 2 : 3) : 1]),
     trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
@@ -6514,4 +6761,5 @@ module.exports = {
   _onRoad: (s, x, y) => onRoad(s, x, y),
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
+  _war: (s, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
 };
