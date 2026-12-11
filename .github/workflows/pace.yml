@@ -1,0 +1,86 @@
+name: Growth check
+
+# Runs 32 fresh worlds for 8 hours of game time, on this commit and on the last release, side by side,
+# and reports how many people each world has. Start it from the Actions tab, through the API,
+# or by putting [pace] in a commit message.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Tag or commit to compare against (blank = the latest release before this version)
+        default: ''
+      hours:
+        description: Hours of game time
+        default: '8'
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[pace]')
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.b.outputs.base }}
+      hours: ${{ steps.b.outputs.hours }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: b
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE: ${{ github.event.inputs.base }}
+          HOURS: ${{ github.event.inputs.hours }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          if [ -z "$BASE" ]; then
+            BASE=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft == false and .tag_name != \"v$V\")][0].tag_name")
+          fi
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "hours=${HOURS:-8}" >> "$GITHUB_OUTPUT"
+          echo "::notice title=pace::comparing $GITHUB_SHA (v$V) with $BASE over ${HOURS:-8} hours"
+
+  run:
+    needs: setup
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        side: [head, base]
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        if: matrix.side == 'base'
+        with:
+          ref: ${{ needs.setup.outputs.base }}
+          path: base
+      - name: Run four worlds at once
+        env:
+          SIDE: ${{ matrix.side }}
+          CHUNK: ${{ matrix.chunk }}
+          HOURS: ${{ needs.setup.outputs.hours }}
+        run: |
+          SIM=src/sim.js
+          [ "$SIDE" = base ] && SIM=base/src/sim.js
+          mkdir -p out
+          seq $((CHUNK * 4 + 1)) $((CHUNK * 4 + 4)) | xargs -P 4 -I{} sh -c "node tools/pace.js $HOURS {} $SIM > out/seed-{}.txt"
+          cat out/*.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pace-${{ matrix.side }}-${{ matrix.chunk }}
+          path: out/
+
+  summary:
+    needs: run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pace-head-*
+          path: head
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pace-base-*
+          path: base
+      - run: node tools/pace-summary.js head base

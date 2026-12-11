@@ -8,7 +8,31 @@ permissions:
   contents: write # needed to publish GitHub Releases that the app updates from
 
 jobs:
+  # A push that does not change the version (work in progress, test tools) builds nothing:
+  # the installer for that version is already out.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.c.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: c
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          D=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"v$V\") | .draft" | head -1)
+          if [ "$EVENT" = push ] && [ "$D" = false ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v$V is already released; nothing to build"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
