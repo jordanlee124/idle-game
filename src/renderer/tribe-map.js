@@ -109,7 +109,7 @@ const TribeMap = (() => {
 
   function drawTree(c, x, y, i, r) {
     const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * TPX, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * TPX;
-    const rad = TPX * (0.42 + 0.05 * Math.min(5, r) + h(i, 63) * 0.12);
+    const rad = TPX * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.12); // a young or cut-back tree is smaller
     const conifer = h(i, 64) < 0.3;
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();

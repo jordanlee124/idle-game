@@ -2729,22 +2729,95 @@ function wildfire(s, at) {
   log(s, `Wildfire. ${drought ? `In the drought ${big}` : cap1(big)} near ${at.name} caught fire and burned for days${lost ? `, and ${lost === 1 ? 'a home' : `${lost} homes`} at the edge of the trees burned with them` : ''}.`, 'hurt');
   if (burned.length >= 60) histMark(s, 'land', `Wildfire near ${at.name}`);
 }
-// burned woods come back: scrub springs up in the ash, and young trees a few years on, unless the
-// ground was taken for fields, homes or roads meanwhile
-function regrowScars(s) {
-  const a = s.burnScars;
-  if (!a || !a.length) return;
-  s.burnScars = a.filter(([i, at]) => {
-    const age = s.tick - at;
-    if (s.tiles[i] !== T.GRASS && s.tiles[i] !== T.BUSH) return false; // farmed or built on
+// ---- the woods come back ----
+// Woods are a crop that grows back, slowly. A tree cut part way regrows its wood over a few years. A
+// felled tree's stump sprouts again unless the ground is ploughed, built on, trodden or grazed. Out
+// beyond the land any living place works, the woods creep back where they once stood: the grass at
+// their edge turns to scrub and the scrub to young trees, and seeds blown further start thickets in
+// the open, so the fields of a dead town are woods again within a lifetime or two. Land that was
+// open grass before anyone came (the plains and the steppe) stays grass. Burned woods come back too.
+const WOOD_REGROW = 1 / 16; // a day's chance that a cut-back tree grows one more load (about one every four years)
+const STUMP_SPROUT = YEAR * 3; // a stump left alone this long is a young tree
+const FIELD_WILD = YEAR * 2; // fields nobody holds go to grass after this long
+function wildDay(s) {
+  const own = landOwner(s), wild = wildWoods(s), wear = wearOf(s);
+  const built = new Set();
+  for (const b of s.buildings) built.add(b.y * W + b.x);
+  const live = s.settlements.filter((t) => t.pop && !t.nomad);
+  const graze = live.filter((t) => t.herd && t.pasture).map((t) => t.pasture);
+  // ground people use: built on, trodden, a road or street, the village green, grazed
+  const used = (i, x, y) => built.has(i) || wear[i] > WEAR_SEEN || onRoad(s, x, y) || inTown(s, x, y)
+    || graze.some((g) => Math.abs(g.x - x) <= 4 && Math.abs(g.y - y) <= 4)
+    || (own[i] && Math.hypot(x + 0.5 - s.settlements[own[i] - 1].x, y + 0.5 - s.settlements[own[i] - 1].y) < 5);
+  // stumps and burned ground
+  const scars = s.burnScars;
+  if (scars && scars.length) s.burnScars = scars.filter(([i, at, stump]) => {
+    const age = s.tick - at, x = i % W, y = (i / W) | 0;
+    if (s.tiles[i] !== T.GRASS && s.tiles[i] !== T.BUSH) return false; // ploughed, built on, or grown already
+    if (stump) {
+      if (age < STUMP_SPROUT || rnd(s) > 0.1) return age < YEAR * 12;
+      if (!used(i, x, y)) setTile(s, i, T.TREE, 1);
+      return false;
+    }
     if (age > YEAR * 2 && s.tiles[i] === T.GRASS && rnd(s) < 0.15) setTile(s, i, T.BUSH, 1);
     if (age > YEAR * 4 && rnd(s) < 0.12) {
-      if (s.buildings.some((b) => b.x === i % W && b.y === ((i / W) | 0)) || onRoad(s, i % W, (i / W) | 0)) return false;
-      setTile(s, i, T.TREE, 3);
+      if (!used(i, x, y)) setTile(s, i, T.TREE, 1);
       return false;
     }
     return age < YEAR * 15;
   });
+  const idle = (s.fieldIdle = s.fieldIdle || {});
+  const near = (x, y, kind) => {
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && inMap(x + dx, y + dy) && s.tiles[(y + dy) * W + x + dx] === kind) return true;
+    return false;
+  };
+  for (let i = 0; i < W * H; i++) {
+    const t = s.tiles[i];
+    if (t === T.TREE) {
+      if (s.res[i] < 3 && rnd(s) < WOOD_REGROW) {
+        s.res[i]++;
+        s.dirty.push(i);
+      }
+      continue;
+    }
+    if (t === T.FIELD) {
+      // a field nobody has sown for a couple of years goes back to grass (and, out beyond the land
+      // anyone works, on to scrub and woods)
+      if (s.res[i] >= 1) {
+        if (idle[i]) delete idle[i];
+      } else if (!idle[i]) idle[i] = s.tick;
+      else if (s.tick - idle[i] >= FIELD_WILD) {
+        delete idle[i];
+        setTile(s, i, T.GRASS, 0);
+        const F = s.fieldOwner;
+        if (F && F[i] != null) delete F[i];
+        const x = i % W, y = (i / W) | 0;
+        let st = own[i] ? s.settlements[own[i] - 1] : null, bd = 25;
+        if (!st) for (const q of live) {
+          const d = Math.hypot(q.x - x, q.y - y);
+          if (d < bd) (bd = d), (st = q);
+        }
+        if (st) st.fields = Math.max(0, (st.fields || 0) - 1);
+      }
+      continue;
+    }
+    if (own[i] || (t !== T.GRASS && t !== T.BUSH)) continue; // within a living place's land, only stumps grow back
+    const x = i % W, y = (i / W) | 0;
+    if (wild[i]) {
+      // where woods once stood: scrub at the edge and in the open, then trees
+      const edge = near(x, y, T.TREE);
+      const ch = t === T.GRASS ? (edge ? 0.04 : near(x, y, T.BUSH) ? 0.01 : 0.002) : edge ? 0.03 : 0.004;
+      if (rnd(s) >= ch || used(i, x, y)) continue;
+      if (t === T.GRASS) setTile(s, i, T.BUSH, 1);
+      else setTile(s, i, T.TREE, 1);
+    } else if (t === T.GRASS && rnd(s) < 0.0007) {
+      // open country: now and then a thicket or a lone tree beside the ones already there
+      if (used(i, x, y)) continue;
+      if (near(x, y, T.TREE)) setTile(s, i, T.TREE, 1);
+      else if (near(x, y, T.BUSH)) setTile(s, i, T.BUSH, 1);
+    }
+  }
 }
 function storm(s, at) {
   const kind = coastOf(s, at);
@@ -6080,11 +6153,11 @@ function act(s, p, task) {
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.TREE) return true;
         if ((task.work = (task.work || 0) + STRIDE) < 18 * workMul(s, kx, p) * fxOf(kx).chop) return false;
-        // where a forge burns charcoal, foresters coppice: they cut the tree back to the stump and it
-        // sprouts again, so the woods are cropped rather than cleared
-        if (!(p.job === 'forester' && (st.smelt || 0) > 1 && rnd(s) < 0.5)) s.res[task.i] -= 1;
-        if (s.res[task.i] <= 0) setTile(s, task.i, T.GRASS, 0);
-        else s.dirty.push(task.i);
+        s.res[task.i] -= 1;
+        if (s.res[task.i] <= 0) {
+          setTile(s, task.i, T.GRASS, 0);
+          (s.burnScars = s.burnScars || []).push([task.i, s.tick, 1]); // the stump, to sprout again
+        } else s.dirty.push(task.i);
         p.carry = { kind: 'wood', n: 3 };
         st.chopD = +(0.9 * (st.chopD || 0) + 0.1 * Math.hypot(task.tx - st.x, task.ty - st.y)).toFixed(2); // how far the woods are now
         task.stage = 'return';
@@ -7492,18 +7565,7 @@ function dailyEvents(s) {
   estateDay(s);
   moveBands(s);
   splitSettlements(s);
-  regrowScars(s);
-  for (let k = 0; k < 30; k++) {
-    // forests creep back
-    const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
-    const i = idx(x, y);
-    if (s.tiles[i] !== T.GRASS || s.settlements.some((st) => Math.hypot(x - st.x, y - st.y) < 10)) continue;
-    const near = (kind) => NB4.some(([a, b]) => inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] === kind);
-    if (s.buildings.some((b) => b.x === x && b.y === y) || onRoad(s, x, y) || wearOf(s)[i] > WEAR_SEEN) continue;
-    // abandoned ground goes back to scrub and then to woods: berry thickets first, trees after
-    if (near(T.TREE)) setTile(s, i, T.TREE, 3);
-    else if (near(T.BUSH)) setTile(s, i, T.BUSH, 1);
-  }
+  wildDay(s);
 }
 
 // Before the Bronze age people live in camps and villages. From Bronze on, big villages become
@@ -8943,4 +9005,6 @@ module.exports = {
   _desperate: (s, st) => desperate(s, st, new Set(livingClans(s).map((c) => c.ruler).filter(Boolean))),
   _bandSite: bandSite,
   _shaky: shaky,
+  _landOwner: landOwner,
+  _wildDay: (s) => wildDay(s),
 };
