@@ -176,8 +176,10 @@ const Economy = (() => {
       fact('Children a woman has', L.kids == null ? '·' : `${L.kids}`);
       fact('Children · adults · over 60', `${L.children} · ${L.adults} · ${L.old}`);
       fact('Years between children', `about ${Math.round(L.spacing + 1)}`);
+      if (L.endemic && L.endemic.length) fact('Sicknesses that never leave its cities', L.endemic.map((e) => `${e.name} (${e.places.join(', ')})`).join(' · '));
+      if (L.never && L.never.length) fact('Loose in the world, never met', L.never.join(' · '));
       sl.appendChild(g);
-      sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child.'));
+      sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child. Some sicknesses live only by passing from person to person: they die out in a small place once everyone has had them, but never leave a city, where they become sicknesses of childhood. A people that has never met one of them suffers worst when travellers bring it, all falling ill at once.'));
       box.appendChild(sl);
     }
     const s2 = section('Trades', p.market ? 'what each trade earns a day, its savings and mood' : 'average savings and mood');
@@ -222,6 +224,7 @@ const Economy = (() => {
       if (t.short.length) top.appendChild(el('span', 'e-short', 'short of ' + t.short.join(', ')));
       if (t.left) top.appendChild(el('span', 'e-short', `${t.left} moved away`));
       if (t.outbreak) top.appendChild(el('span', 'e-short', `⚠ ${t.outbreak.name}: ${t.outbreak.ill} ill, ${t.outbreak.dead} dead`));
+      if (t.endemic && t.endemic.length) top.appendChild(el('span', 'muted', `never free of ${t.endemic.map((e) => e.name).join(' and ')}${t.endemic.some((e) => e.dead) ? ` · ${t.endemic.reduce((n, e) => n + e.dead, 0)} died of it` : ''}`));
       row.appendChild(top);
       if (openTown === t.id) row.appendChild(goodsTable(t, t));
       row.addEventListener('click', () => {

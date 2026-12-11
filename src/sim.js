@@ -2137,14 +2137,30 @@ function resolveRaid(s, r) {
 // Diseases need crowds. Bands rarely catch anything; towns do, and dirty water makes the flux worse.
 // An outbreak runs through a settlement, can travel along roads and with traders to its neighbours,
 // and leaves its survivors immune. Wells, aqueducts, medicine and healers all help.
+// Crowd diseases: some sicknesses have no home but people. They first jump from the herds to the
+// crowded places that keep them (the red rash from cattle, the grippe from pigs and fowl), or arrive
+// with traders from beyond the known world (the spotted plague), and once loose they live only by
+// passing from person to person. A small place soon runs out of people who have not had it and the
+// sickness dies out there; a city is big enough that there is always someone new (its children,
+// newcomers), so it never leaves: it becomes a sickness of childhood there, caught young and less
+// often deadly. A people that has never met a sickness suffers worst: everyone falls ill at once, with
+// nobody left to nurse them. Traders and travellers from the cities carry these sicknesses out to the
+// villages and to other peoples. The black swelling comes with rats in the grain on ships and caravans
+// to big trading cities, and kills like nothing else.
 const DISEASES = {
   // lethal: the share of grown, well-fed adults it kills without help (the very young and old fare worse)
   flux: { name: 'the bloody flux', spread: 0.06, lethal: 0.08, days: 0.6, water: true, season: 1 },
   fever: { name: 'a marsh fever', spread: 0.05, lethal: 0.05, days: 0.5, season: 1 },
   cough: { name: 'the coughing sickness', spread: 0.08, lethal: 0.02, days: 0.8, season: 3 },
-  pox: { name: 'the spotted plague', spread: 0.1, lethal: 0.18, days: 1, trade: true },
+  pox: { name: 'the spotted plague', spread: 0.1, lethal: 0.18, days: 1, trade: true, crowd: true },
+  rash: { name: 'the red rash', spread: 0.16, lethal: 0.06, days: 0.6, crowd: true, herd: 'cattle' },
+  grippe: { name: 'the grippe', spread: 0.15, lethal: 0.03, days: 0.4, season: 3, crowd: true, herd: 'pigs and fowl' },
+  swelling: { name: 'the black swelling', spread: 0.07, lethal: 0.5, days: 0.7, rats: true },
 };
 const SICK_NAMES = new Set(Object.values(DISEASES).map((d) => d.name));
+const ENDEMIC_POP = 50; // a city (and no smaller place) always has someone who has not had a crowd disease yet
+const ENDEMIC_MILD = 0.25; // caught young, where it lives, it kills fewer
+const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
 function sanitation(s, st, c) {
   // how much dirty water and crowding there is: lower is better
   let w = 1;
@@ -2152,14 +2168,76 @@ function sanitation(s, st, c) {
   if (c.techs.aqueducts) w *= 0.35;
   return w;
 }
+// the sicknesses a people has known (a people from before this was kept has known the spotted plague if it trades)
+const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}));
+// is a sickness loose anywhere in the world (an outbreak, or living in a city)?
+const looseAnywhere = (s, k) => s.settlements.some((t) => t.pop && ((t.outbreak && t.outbreak.k === k) || (t.endemic && t.endemic[k])));
+function startOutbreak(s, o, k, from) {
+  const c = clanOfSt(s, o), d = DISEASES[k];
+  const fresh = d.crowd && !metOf(s, c)[k]; // (nobody anywhere is spared the black swelling)
+  o.outbreak = { k, cases: 0, dead: 0, from: from ? from.name : null, day: dayOf(s), fresh };
+  if (!fresh) metOf(s, c)[k] = s.tick;
+  if (from) {
+    const other = from.clan !== o.clan;
+    log(s, fresh && other ? `Travellers from ${from.name} brought ${d.name} to ${o.name}. Nobody among the ${c.name} has ever had it.` : `${cap1(d.name)} spread from ${from.name} to ${o.name}.`, 'hurt');
+    if (fresh && other) histMark(s, 'plague', `${cap1(d.name)} reached the ${c.name}`);
+  }
+}
+// one person falls ill; whether it kills them depends on age, food, who can nurse them, and whether
+// their people have ever met it
+function catchIt(s, st, c, p, k, res, mild) {
+  const d = DISEASES[k], ob = st.outbreak && st.outbreak.k === k ? st.outbreak : null;
+  const a = ageYears(s, p);
+  const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
+  const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1);
+  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * healer * care * Math.pow(0.85, lvl(s, 'mercy')) * (mild || 1);
+  if (ob && ob.fresh) cfr *= 2 * (ob.many ? 1.4 : 1); // never met before: all at once, and nobody to nurse them
+  const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
+  p.sick = { k, until: s.tick + len, len, fatal: rnd(s) < Math.min(0.9, cfr) };
+}
 function sicknessDay(s) {
   const season = seasonOf(s);
+  const traded = new Map(); // place -> places of other peoples it traded with in the last day
+  for (const t of s.trades || []) {
+    if (s.tick - t[4] > DAY) continue;
+    (traded.get(t[0]) || traded.set(t[0], []).get(t[0])).push(t[1]);
+    (traded.get(t[1]) || traded.set(t[1], []).get(t[1])).push(t[0]);
+  }
+  const linkedTo = (st, o, c) => o.parent === st.id || st.parent === o.id || Math.hypot(o.x - st.x, o.y - st.y) < (c.techs.barter ? 45 : 25) || (traded.get(st.id) || []).includes(o.id);
+  const canCatch = (o, k) => o.pop && !o.outbreak && !(o.endemic && o.endemic[k]) && !(o.immuneTo && o.immuneTo[k] > s.tick);
   for (const st of s.settlements) {
     if (!st.pop) continue;
     const c = clanOfSt(s, st);
     const res = s.people.filter((p) => p.settle === st.id);
     const crowd = Math.min(3, 0.4 + st.pop / 35) * (st.nomad ? 0.3 : 1);
     const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1);
+    // crowd diseases at home in a city: each child (and each newcomer who never had it) catches it sooner or later
+    if (st.endemic) for (const k of Object.keys(st.endemic)) {
+      const d = DISEASES[k];
+      if (st.pop < ENDEMIC_POP * 0.6) {
+        delete st.endemic[k];
+        log(s, `${cap1(d.name)} has died out in ${st.name}: too few are left there who have not had it.`, 'hurt');
+        continue;
+      }
+      metOf(s, c)[k] = s.tick;
+      let ill = 0;
+      for (const p of res) {
+        if (p.sick) {
+          if (p.sick.k === k) ill++;
+          continue;
+        }
+        if (p.immune && p.immune[k]) continue;
+        if (rnd(s) < 0.08 * Math.min(1.5, crowd / 2)) {
+          catchIt(s, st, c, p, k, res, ENDEMIC_MILD);
+          ill++;
+        }
+      }
+      // and the city sends it out along its roads and with its traders
+      if (ill >= 2) for (const o of s.settlements) {
+        if (o === st || !canCatch(o, k) || o.pop < 8 || !linkedTo(st, o, c)) continue;
+        if (rnd(s) < 0.012 * Math.min(1, ill / 4)) startOutbreak(s, o, k, st);
+      }
+    }
     const ob = st.outbreak;
     if (ob) {
       const d = DISEASES[ob.k];
@@ -2167,34 +2245,41 @@ function sicknessDay(s) {
       let newly = 0;
       for (const p of res) {
         if (p.sick || (p.immune && p.immune[ob.k])) continue;
-        if (rnd(s) < d.spread * crowd * water * care * 3) {
-          // whether it kills them depends on age, food, and who can nurse them
-          const a = ageYears(s, p);
-          const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
-          const cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * healer * care * Math.pow(0.85, lvl(s, 'mercy'));
-          const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
-          p.sick = { k: ob.k, until: s.tick + len, len, fatal: rnd(s) < cfr };
+        if (rnd(s) < d.spread * crowd * water * care * 3 * (ob.fresh ? 1.5 : 1)) {
+          catchIt(s, st, c, p, ob.k, res);
           newly++;
         }
       }
       ob.cases += newly;
       const ill = res.filter((p) => p.sick).length;
+      if (ob.fresh && !ob.many && ill >= res.length * 0.4 && res.length >= 6) {
+        ob.many = true;
+        c.manyTold = c.manyTold || {};
+        if (!c.manyTold[ob.k]) {
+          c.manyTold[ob.k] = s.tick;
+          log(s, `Half of ${st.name} lies sick with ${d.name} at once, and there is hardly anyone well enough to fetch water or nurse them.`, 'hurt');
+        }
+      }
       // it travels with people along the roads and with traders
       if (ill > 2) {
         for (const o of s.settlements) {
-          if (o === st || !o.pop || o.outbreak || (o.immuneTo && o.immuneTo[ob.k] > s.tick)) continue;
-          const linked = o.parent === st.id || st.parent === o.id || Math.hypot(o.x - st.x, o.y - st.y) < (c.techs.barter ? 45 : 25);
-          if (linked && rnd(s) < 0.12 * Math.min(1, ill / 10)) {
-            o.outbreak = { k: ob.k, cases: 0, dead: 0, from: st.name, day: dayOf(s) };
-            log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} spread from ${st.name} to ${o.name}.`, 'hurt');
-          }
+          if (o === st || !canCatch(o, ob.k) || !linkedTo(st, o, c)) continue;
+          if (rnd(s) < 0.12 * Math.min(1, ill / 10)) startOutbreak(s, o, ob.k, st);
         }
       }
       if (!ill && !newly) {
-        log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}.` : 'Nobody died of it.'}`, 'hurt');
+        const end = `${cap1(d.name)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}.` : 'Nobody died of it.'}`;
+        metOf(s, c)[ob.k] = s.tick;
         st.outbreak = null;
-        st.immuneTo = st.immuneTo || {};
-        st.immuneTo[ob.k] = s.tick + YEAR * 2; // the survivors will not catch it again soon
+        if (d.crowd && st.pop >= ENDEMIC_POP && tierOf(s, st) === 'city') {
+          // a city always has someone new to catch it: it stays, a sickness of childhood
+          (st.endemic = st.endemic || {})[ob.k] = s.tick;
+          log(s, `${end} But it has not gone: ${st.name} is big enough that there is always someone who has not had it yet, so it lingers and comes back for each new crop of children.`, 'hurt');
+        } else {
+          log(s, end, 'hurt');
+          st.immuneTo = st.immuneTo || {};
+          st.immuneTo[ob.k] = s.tick + YEAR * 2; // the survivors will not catch it again soon
+        }
       }
       continue;
     }
@@ -2202,12 +2287,31 @@ function sicknessDay(s) {
     // a new outbreak: more likely the bigger and dirtier the place
     for (const [k, d] of Object.entries(DISEASES)) {
       if (st.immuneTo && st.immuneTo[k] > s.tick) continue;
-      if (d.trade && !(c.techs.barter && st.pop >= 40)) continue;
-      let q = 0.003 * Math.pow(st.pop / 15, 1.3) * (d.season === season ? 2 : 1) * (d.water ? sanitation(s, st, c) * 1.6 : 1);
+      if (st.endemic && st.endemic[k]) continue;
+      let q;
+      if (d.herd) {
+        // a new sickness jumps from the herds, once, to a crowded place that keeps them
+        if (st.pop < 60 || !c.techs.husbandry || (st.herd || 0) < 20 || (s.emerged && s.emerged[k]) || looseAnywhere(s, k)) continue;
+        q = 0.0015 * (st.pop / 60) * (d.season === season ? 2 : 1);
+      } else if (d.rats) {
+        // rats in the grain of a great trading city, off the ships and caravans
+        if (tierOf(s, st) !== 'city' || !st.granary || !c.techs.barter || !(c.techs.sailing || c.techs.roads) || looseAnywhere(s, k)) continue;
+        q = 0.00015 * (c.techs.sailing ? 1.5 : 1); // once in many lifetimes
+      } else {
+        if (d.trade && !(c.techs.barter && st.pop >= 40)) continue;
+        if (d.crowd && looseAnywhere(s, k)) continue; // it comes from where it already lives
+        q = 0.003 * Math.pow(st.pop / 15, 1.3) * (d.season === season ? 2 : 1) * (d.water ? sanitation(s, st, c) * 1.6 : 1);
+      }
       if (rnd(s) < q) {
-        st.outbreak = { k, cases: 0, dead: 0, day: dayOf(s) };
-        log(s, `${d.name[0].toUpperCase() + d.name.slice(1)} broke out in ${st.name}.`, 'hurt');
-        if (d.trade) histMark(s, 'plague', `${d.name[0].toUpperCase() + d.name.slice(1)} broke out in ${st.name}`);
+        startOutbreak(s, st, k, null);
+        if (d.herd) {
+          (s.emerged = s.emerged || {})[k] = s.tick;
+          log(s, `A new sickness, ${d.name}, has come out of the ${d.herd} kept at ${st.name}. Nobody has seen it before.`, 'hurt');
+          histMark(s, 'plague', `${cap1(d.name)} came out of the herds at ${st.name}`);
+        } else {
+          log(s, `${cap1(d.name)} broke out in ${st.name}.${d.rats ? ' It came with the rats in the grain off the boats and caravans.' : ''}`, 'hurt');
+          if (d.trade || d.rats) histMark(s, 'plague', `${cap1(d.name)} broke out in ${st.name}`);
+        }
         break;
       }
     }
@@ -2227,7 +2331,8 @@ function sickTick(s, p, kx) {
   if (p.sick.fatal) p.health -= (105 / (p.sick.len || DAY)) * STRIDE;
   else p.health = Math.max(12, p.health - (35 * STRIDE) / (p.sick.len || DAY));
   if (p.health <= 0) {
-    if (st.outbreak) st.outbreak.dead++;
+    if (st.outbreak && st.outbreak.k === p.sick.k) st.outbreak.dead++;
+    else if (st.endemic && st.endemic[p.sick.k]) (st.endemicDead = st.endemicDead || {})[p.sick.k] = (st.endemicDead[p.sick.k] || 0) + 1;
     die(s, p, d.name);
     return true;
   }
@@ -4935,7 +5040,7 @@ function dailyEvents(s) {
       if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
       if (healers.has(p.settle)) h *= 0.9;
       // crowded towns and cities, with their dirt and fevers, buried more of their children
-      h *= st.tierName === 'city' ? 1.3 : st.tierName === 'town' ? 1.15 : 1;
+      h *= st.tierName === 'city' || st.tierName === 'town' ? 1.15 : 1; // (the crowd diseases of cities are counted on their own)
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     h *= Math.pow(0.85, lvl(s, 'health'));
@@ -6181,6 +6286,9 @@ function economyView(s, clanId) {
           kids: d.mothers >= 1 ? +(d.kids / d.mothers).toFixed(1) : null,
           children: ages.filter((a) => a < 15).length, adults: ages.filter((a) => a >= 15 && a < 60).length, old: ages.filter((a) => a >= 60).length,
           spacing: nursingYears(c), wed: all.filter((p) => p.partner && ageYears(s, p) >= 16).length,
+          // crowd diseases: which live in this people's cities, which it has met, which are loose in the world and it has not
+          endemic: Object.keys(DISEASES).filter((k) => DISEASES[k].crowd).map((k) => ({ name: DISEASES[k].name, places: sts.filter((t) => t.endemic && t.endemic[k]).map((t) => t.name) })).filter((e) => e.places.length),
+          never: Object.keys(DISEASES).filter((k) => (DISEASES[k].crowd || DISEASES[k].rats) && !metOf(s, c)[k] && looseAnywhere(s, k)).map((k) => DISEASES[k].name),
         };
       })(),
     },
@@ -6189,7 +6297,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -6217,6 +6325,7 @@ function personView(s, p) {
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
     sick: p.sick ? DISEASES[p.sick.k].name : null,
+    had: Object.keys(p.immune || {}).filter((k) => DISEASES[k]).map((k) => DISEASES[k].name),
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
     owes: Math.round(owedOf(p)), bound: (() => { const q = p.bond && byId(s, p.bond); return q ? q.name : null; })(),
     land: (() => {
@@ -6404,4 +6513,5 @@ module.exports = {
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
   _unrestDay: (s) => unrestDay(s),
+  _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
 };

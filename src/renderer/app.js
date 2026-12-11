@@ -178,7 +178,7 @@ async function refreshPerson() {
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
-  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : '');
+  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : p.had && p.had.length ? ` · has had ${p.had.join(', ')}` : '');
   $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth}${p.land ? ` · ${p.land} field${p.land > 1 ? 's' : ''}` : ''}${p.owes ? ` · owes ${p.owes}` : ''})${p.bound ? ` · in debt bondage to ${p.bound}` : ''}${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
