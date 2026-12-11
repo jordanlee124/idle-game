@@ -6563,13 +6563,17 @@ function addKnowledge(s, n, p, kind) {
   if (kind) inspire(s, c, p, kind, k);
 }
 
-const SPARK = 0.006;
+const SPARK = 0.006, WILD_IDEAS = 3;
 // Knowledge is split across tribe groups now, so each person's learning counts a little more.
 const KNOW_BOOST = 2; // chance per related job of a named moment of insight (once per technology)
 function inspire(s, c, p, kind, k) {
   const related = openOf(c).filter((t) => t.learnBy.includes(kind));
+  // gathering among wide stands of wild wheat and barley, people come to understand the seed and the sowing
+  const at = kind === 'forage' && s.grainLands && p.settle && s.settlements[p.settle - 1];
+  const wild = at && s.grainLands.some((g) => Math.hypot(g.x - at.x, g.y - at.y) <= g.r + 14);
   for (const t of related) {
     let gain = (k * 0.8) / related.length; // one person's ideas are spread over everything their work touches
+    if (wild && (t.id === 'seeds' || t.id === 'farming')) gain *= WILD_IDEAS;
     if (!c.sparked[t.id] && rnd(s) < SPARK) {
       c.sparked[t.id] = true;
       gain += t.cost * 0.08;
@@ -9278,10 +9282,13 @@ function settleAmongFarmers(s) {
     }
     if (isMine(clanOfSt(s, to))) s.joined = (s.joined || 0) + fam.length;
     const host = clanOfSt(s, to);
+    // word comes back along the kin ties: the band left behind learns to sow as well
+    const farm = BY_ID.farming;
+    if (rnd(s) < WORD_BACK && openOf(kin).includes(farm)) learn(s, kin, farm, `Word came back from the ${host.name} fields at ${to.name}, and the ${kin.name} began to sow grain of their own.`);
     log(s, fam.length > 1 ? `A family of the ${kin.name} (${fam.length}) left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.` : `${fam[0].name} of the ${kin.name} left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.`, 'join');
   }
 }
-const ABSORB_R = 70, ABSORB_RATE = 0.25;
+const ABSORB_R = 45, ABSORB_RATE = 0.25, WORD_BACK = 0.25;
 function spreadKnowledge(s) {
   const live = livingClans(s);
   if (s.grainLands) for (const c of live) {
