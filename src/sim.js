@@ -2677,7 +2677,7 @@ function diplomacyDay(s) {
       if (rel.wed || rel.t >= 0.5 || s.tick < (rel.wedAt || 0) + YEAR * 3 || a.lord === b.id || b.lord === a.id) continue;
       // a common enemy makes a match more likely
       const foe = live.some((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
-      if (rnd(s) > (foe ? 0.02 : 0.008) || !near(a, b, 120)) continue;
+      if (rnd(s) > (foe ? 0.01 : 0.004) || !near(a, b, 120)) continue;
       // a son or daughter (or brother or sister) of each ruler, of an age to marry
       const can = (p) => !p.partner && !(p.mourning > s.tick) && ageYears(s, p) >= 16 && ageYears(s, p) < 40 && !p.unfree;
       const ha = houseOf(s, a).filter(can), hb = houseOf(s, b).filter(can);
