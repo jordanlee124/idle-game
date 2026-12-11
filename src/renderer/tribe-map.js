@@ -1802,6 +1802,8 @@ const TribeMap = (() => {
           ctx.stroke();
         }
       }
+      // market stalls round the square, once a people uses coins
+      if (st.stalls && sqLv && s > 5) drawStalls(st, pl, s, x, y);
       if (st.wall) {
         // the wall being built (or standing), and an outgrown older wall inside it until it comes down
         drawWall(st, pl, st.wall.r, st.wall.f, s, x, y);
@@ -1809,6 +1811,37 @@ const TribeMap = (() => {
       }
     }
     ctx.restore();
+  }
+
+  // small stalls with striped awnings in a ring inside the square, their backs to the edge
+  const AWNING = [['#b8483a', '#e8dcc0'], ['#3f6f8f', '#e8dcc0'], ['#c08a2e', '#efe3c4'], ['#5d7d3e', '#e8dcc0']];
+  function drawStalls(st, pl, s, x, y) {
+    const n = st.stalls, r = Math.max(0.7, pl.sq * 0.8) * s, w = s * 0.85, d = s * 0.5;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (st.id % 7) * 0.4;
+      ctx.save();
+      ctx.translate(x + Math.cos(a) * r, y + Math.sin(a) * r);
+      ctx.rotate(a + Math.PI / 2);
+      // the table, then the awning over it in two-colour stripes, with a thin shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillRect(-w / 2 + 1, -d / 2 + 1.5, w, d);
+      ctx.fillStyle = '#8a6a44';
+      ctx.fillRect(-w / 2, -d / 2, w, d);
+      const [c1, c2] = AWNING[(st.id + i) % AWNING.length], k = 4;
+      for (let j = 0; j < k; j++) {
+        ctx.fillStyle = j % 2 ? c2 : c1;
+        ctx.fillRect(-w / 2 + (w / k) * j, -d / 2, w / k + 0.5, d * 0.62);
+      }
+      if (s > 12) {
+        // a few goods on the table
+        ctx.fillStyle = '#d9b26a';
+        ctx.beginPath();
+        ctx.arc(-w * 0.18, d * 0.28, s * 0.05, 0, Math.PI * 2);
+        ctx.arc(w * 0.15, d * 0.3, s * 0.045, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
   }
 
   // bare, trodden earth around each lived-in place, growing with its people

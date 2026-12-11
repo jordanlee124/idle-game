@@ -2141,6 +2141,12 @@ const kinW = new WeakMap(); // world -> (parent id -> their children), rebuilt e
 // for its creditor, until a just ruler or one with laws proclaims the debts forgiven.
 const DUES = 0.1, RATIONED = new Set(['builder', 'priest', 'healer']), INTEREST = Math.pow(1.2, 1 / 4) - 1; // a fifth a year, four days to a year
 const lendW = new WeakMap(); // world -> (settlement id -> people who lend, richest first), rebuilt each day
+// The age of coins: trade is easier, so peoples who both use coins trade half as much again. The
+// treasury pays its builders, priests and healers a daily wage in coin instead of rations. Tenants keep
+// their whole harvest and pay a fixed rent in coin (so a bad year falls on them, and rent they cannot
+// pay becomes a debt to the landlord). Money is lent at an eighth a year, and where there are written
+// laws nobody may be bound for debt.
+const COIN_RENT = 2.4, COMMON_COIN_RENT = 1.4, COIN_INTEREST = Math.pow(1.125, 1 / 4) - 1;
 const owedOf = (p) => (p.loans ? Object.values(p.loans).reduce((a, b) => a + b, 0) : 0);
 // ---- land and rent ----
 // Once a people trades in a market, fields are owned. The fields a place already had are shared out
@@ -2165,6 +2171,20 @@ function reap(s, st, p, n, i) {
   if (o > 0 && !byId(s, o)) o = F[i] = 0; // an owner long gone: common land
   st.harvToday = (st.harvToday || 0) + n;
   if (o == null || ownHouse(s, p, o)) return made(s, st, p, 'food', n);
+  if (stageOf(s, st) === 3) {
+    // a fixed rent in coin, whatever the harvest: what the tenant cannot pay is owed to the landlord
+    made(s, st, p, 'food', n);
+    const w = payerOf(s, p) || p, due = o > 0 ? COIN_RENT : COMMON_COIN_RENT, paid = Math.min(due, Math.max(0, w.wealth || 0));
+    w.wealth = (w.wealth || 0) - paid;
+    const q = o > 0 && byId(s, o);
+    if (q) {
+      earn(q, paid);
+      if (due > paid) (w.loans = w.loans || {})[q.id] = (w.loans[q.id] || 0) + due - paid;
+    } else st.chest = (st.chest || 0) + paid;
+    st.tenToday = (st.tenToday || 0) + n;
+    st.rentToday = (st.rentToday || 0) + due;
+    return;
+  }
   const rent = n * (o > 0 ? RENT : COMMON_RENT);
   made(s, st, p, 'food', n - rent);
   st.food += rent; // the common land's share is the chest's, as nobody holds a claim on it
@@ -2284,17 +2304,28 @@ function loansDay(s) {
     }
     if (!p.loans) continue;
     let all = 0, top = null;
+    const pc = p.settle && s.settlements[p.settle - 1] ? clanOfSt(s, s.settlements[p.settle - 1]) : null;
+    const coins = pc && econStage(pc) === 3;
     for (const k in p.loans) {
       if (!byId(s, +k)) {
         delete p.loans[k]; // the lender is dead and the debt dies with them
         continue;
       }
-      p.loans[k] *= 1 + INTEREST;
+      p.loans[k] *= 1 + (coins ? COIN_INTEREST : INTEREST);
       all += p.loans[k];
       if (!top || p.loans[k] > p.loans[top]) top = k;
     }
     if (!top) {
       delete p.loans;
+      delete p.bond;
+      continue;
+    }
+    if (coins && pc.techs.law) {
+      // written laws in an age of coins: nobody may be bound for debt
+      if (!pc.noBondTold) {
+        pc.noBondTold = true;
+        log(s, `The laws of the ${pc.name} now forbid anyone to be bound for debt. Debts must still be paid, but no one works only for a creditor.`, 'rule');
+      }
       delete p.bond;
       continue;
     }
@@ -2419,7 +2450,7 @@ function buy(s, st, p, g, n, how) {
   const cost = n * priceOf(st, g), who = how === 'chest' ? null : payerOf(s, p);
   const stage = stageOf(s, st);
   // those who work for the storehouse, and their children, eat on its rations
-  if (stage >= 2 && g === 'food' && !how && who && RATIONED.has(who.job) && (st.chest || 0) >= cost) {
+  if (stage === 2 && g === 'food' && !how && who && RATIONED.has(who.job) && (st.chest || 0) >= cost) {
     st.chest -= cost;
     st.rationToday = (st.rationToday || 0) + cost;
     const e = ((st.sale = st.sale || {})[g] = (st.sale[g] || [0, 0]));
@@ -2670,7 +2701,16 @@ function economyDay(s) {
       // serve it (builders, priests, healers), or failing them gives a little to its poorest
       const spare = (st.chest || 0) - (10 + st.pop * 2);
       st.pubPay = 0;
-      if (spare > 1 && adults.length) {
+      const serve = adults.filter((p) => RATIONED.has(p.job));
+      if (stageOf(s, st) === 3 && serve.length) {
+        // the treasury pays those who serve the town a wage in coin, a little above the going rate
+        const inc = adults.map((p) => p.income || 0).sort((a, b) => a - b), wage = Math.max(2, inc[inc.length >> 1] * 1.1);
+        const pay = Math.min(wage * serve.length, Math.max(0, st.chest || 0));
+        st.chest -= pay;
+        st.pubPay = +pay.toFixed(1);
+        st.wage = +wage.toFixed(1);
+        for (const p of serve) earn(p, pay / serve.length);
+      } else if (spare > 1 && adults.length) {
         const pay = spare * 0.25;
         let to = adults.filter((p) => p.job === 'builder' || p.job === 'priest' || p.job === 'healer');
         if (!to.length) to = adults.slice().sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(adults.length / 3));
@@ -2946,7 +2986,7 @@ function countryDay(s) {
       };
       const ab = best(A, B), ba = best(B, A);
       if (!ab || !ba) continue;
-      const v = Math.min(ab.v, ba.v, tradeCap(a) * 3, tradeCap(b) * 3);
+      const v = Math.min(ab.v, ba.v, tradeCap(a) * 3, tradeCap(b) * 3) * (econStage(a) === 3 && econStage(b) === 3 ? 1.5 : 1); // coins make trade easier
       if (v < 2) continue;
       const move = (from, to, g, cf, ct) => {
         const n = v / BASE_PRICE[g];
@@ -5790,7 +5830,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -5894,7 +5934,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
     raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle ? 1 : 0]),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
     battles: (s.raids || []).filter((r) => r.battle && (!r.done || s.tick - r.battle.until < 60)).map((r) => [r.battle.x, r.battle.y, r.done ? (r.won ? 2 : 3) : 1]),
