@@ -665,10 +665,17 @@ function grainHome(s, st, c) {
   log(s, `Wild wheat and barley stand thick around ${st.name}: one reason the band stayed. They gather its grain, and in time they may learn to sow it.`, 'tech');
   c.grainSeen = true;
 }
+// a band settles for good only on ground about as good as the best it has camped on lately
+function goodToStay(s, st, c) {
+  if (!SETTLE_Q) return true;
+  const v = (x, y) => landValue(s, Math.floor(x), Math.floor(y), c.techs);
+  const best = Math.max(0, ...(st.trail || []).slice(-10).map((t) => v(t.x, t.y)));
+  return v(st.x, st.y) >= best * SETTLE_Q;
+}
 function othersNear(s, st, x, y, r) {
   return s.settlements.some((t) => t !== st && t.pop && t.clan !== st.clan && Math.hypot(t.x - x, t.y - y) < r);
 }
-const KEEP_APART = +(process.env.KEEP_APART || 26), FREE_MUL = +(process.env.FREE_MUL || 2.5), RAID_MIN = +(process.env.RAID_MIN || 10);
+const SETTLE_Q = +(process.env.SETTLE_Q || 0), KEEP_APART = +(process.env.KEEP_APART || 26), FREE_MUL = +(process.env.FREE_MUL || 2.5), RAID_MIN = +(process.env.RAID_MIN || 10);
 function grainPull(s, x, y) {
   let m = 1;
   for (const g of s.grainLands || []) {
@@ -8053,7 +8060,7 @@ function moveBands(s) {
     const kx = clanOfSt(s, st);
     const want = kx.stranger ? 26 : SETTLE_POP;
     // nobody settles for good in sight of another people's village: they move on first, unless they are many
-    if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || !othersNear(s, st, st.x, st.y, KEEP_APART * 0.8))) {
+    if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || (!othersNear(s, st, st.x, st.y, KEEP_APART * 0.8) && goodToStay(s, st, kx)))) {
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
