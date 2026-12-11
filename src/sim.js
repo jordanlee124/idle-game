@@ -1330,6 +1330,10 @@ function marketJobs(s, st, c, adults, want, have, give) {
 }
 
 // ---------- decisions ----------
+const homeAt = (s, p) => {
+  const h = homeSpot(s, p);
+  return { tx: h.x, ty: h.y };
+};
 function homeSpot(s, p) {
   const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
   if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 0.6, y: h.y + 0.5 + (rnd(s) - 0.5) * 0.6 };
@@ -4126,6 +4130,7 @@ function unrestDay(s) {
     if (c.ruler && c.rulerTrait === 'just') calm += 8;
     if (c.techs.law) calm += 3;
     if (st.cathedral) calm += 6;
+    if (st.aleDay >= 0.15) calm += 3; // a mug of ale at the end of the day
     if (st.feast > 0) calm += 5;
     if (c.easeUntil > s.tick) calm += 8;
     const pi = ad.filter((p) => p.piety != null);
@@ -5209,6 +5214,7 @@ function economyDay(s) {
   migrate(s, people);
   housing(s);
   upkeepDay(s);
+  foodDay(s);
   countryDay(s);
 }
 
@@ -6233,6 +6239,7 @@ function decide(s, p) {
     if (rnd(s) < Math.min(0.75, 0.15 + (age - 6) * 0.1)) {
       const r = rnd(s);
       if (p.sex === 'm' && age >= 8 && st.herd > 0 && !st.steppe && r < 0.4) return { type: 'herd', ...pasture(s, st), t: 40, child: true };
+      if (p.sex === 'f' && age >= 9 && r < 0.4 && (st.grain || 0) >= 2 && !st.milled && readyOf(st) < st.pop * 4) return { type: 'grind', ...homeAt(s, p), child: true };
       if (r > 0.75 && kx.techs.fire) {
         const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE || s.tiles[i] === T.BUSH, 10);
         if (tree) return { type: 'kindle', tx: tree.x + 0.5, ty: tree.y + 0.5 };
@@ -6259,6 +6266,11 @@ function decide(s, p) {
     if (st.worn) options.push({ w: p.job === 'builder' ? 1.2 : 0.25, type: 'mend', make: () => mendSite(s, st, p) });
     const home = p.home && s.buildings.find((b) => b.id === p.home);
     if (home && home.built && (home.wear || 0) >= 60 && !(home.mending > s.tick)) options.push({ w: 1.6, type: 'mend', make: () => ((home.mending = s.tick + 60), { type: 'mend', b: home.id, tx: home.x + 0.5, ty: home.y + 1.2 }) });
+  }
+  // grinding: hours at the quern every day wherever there is grain and no mill; women's work above all
+  if ((st.grain || 0) >= 2 && !st.milled && !st.nomad) {
+    const ready = readyOf(st), w = ready < pop ? 5 : ready < pop * 3 ? 2.5 : ready < pop * 6 ? 0.8 : 0;
+    if (w) options.push({ w: w * (p.sex === 'f' ? 1 : 0.2), type: 'grind', make: () => ({ type: 'grind', ...homeAt(s, p) }) });
   }
   // food
   const foodNeed = foodDays < 1 ? 6 : foodDays < 3 ? 3 : foodDays < 6 ? 1.2 : 0.3;
@@ -6384,10 +6396,93 @@ function deliver(s, p) {
   const st = stOf(s, p);
   const t = p.task && p.task.type;
   if (t === 'trade') st[p.carry.kind] = (st[p.carry.kind] || 0) + p.carry.n; // a trader turned back: the goods go home
-  else if (p.carry.field != null && marketOf(s, st)) reap(s, st, p, p.carry.n, p.carry.field);
-  else made(s, st, p, p.carry.kind, p.carry.n);
+  else {
+    if (p.carry.field != null && marketOf(s, st)) reap(s, st, p, p.carry.n, p.carry.field);
+    else made(s, st, p, p.carry.kind, p.carry.n);
+    // what the table holds: the harvest comes in as grain, which must be ground before it is eaten
+    if (p.carry.kind === 'food') {
+      const k = p.carry.field != null ? 'grain' : t === 'hunt' ? 'meat' : t === 'fish' ? 'fish' : t === 'forage' ? 'wild' : null;
+      if (k === 'grain') st.grain = (st.grain || 0) + p.carry.n;
+      if (k) dietAdd(st, k, p.carry.n);
+    }
+  }
   p.carry = null;
   addKnowledge(s, 0.5, p, p.task && p.task.type);
+}
+
+// ---- the food chain ----
+// Grain keeps for years in a dry store, but it has to be ground before it can be eaten: rubbed on a
+// quern or pounded in a mortar, hours of work every day in every household, mostly by women and
+// girls. A place with a water- or windmill (its own or a neighbour's of the same people) has its
+// grain ground there. Grain eaten unground, boiled whole or parched, is slow to cook and feeds less.
+// Meat, fish, berries and milk are eaten as they come and rot within days. A people with ovens and
+// ale brews some grain every day. And a place that lives almost on grain alone, with little meat,
+// fish or milk, raises smaller and sicklier children: the price the first farmers paid.
+const GRIND_UNIT = 4; // grain ground in one spell at the mortar (a quern doubles it)
+const WHOLE_GRAIN = 0.75; // what unground grain is worth as food
+const readyOf = (st) => st.food - Math.min(st.food, st.grain || 0);
+function dietAdd(st, k, n) {
+  if (!(n > 0)) return;
+  const d = (st.dietToday = st.dietToday || {});
+  d[k] = (d[k] || 0) + n;
+}
+function millOf(s, st) {
+  if (st.nomad || st.steppe) return null;
+  for (const b of s.buildings) {
+    if (!b.built || (b.type !== 'mill' && b.type !== 'windmill')) continue;
+    const t = s.settlements[b.settle - 1];
+    if (t && t.pop && t.clan === st.clan && (t === st || Math.hypot(t.x - st.x, t.y - st.y) <= 16)) return t;
+  }
+  return null;
+}
+function foodDay(s) {
+  for (const st of s.settlements) {
+    if (!st.pop) {
+      st.grain = 0;
+      continue;
+    }
+    const c = clanOfSt(s, st);
+    st.grain = Math.min(st.food, st.grain || 0);
+    st.groundDay = Math.round(st.groundToday || 0);
+    st.groundToday = 0;
+    // at the mill: what the next day and a half will need, less the miller's sixteenth
+    const mill = millOf(s, st);
+    st.milled = mill ? mill.id : 0;
+    st.milledDay = 0;
+    if (mill && st.grain > 0) {
+      const g = Math.min(st.grain, Math.max(0, st.pop * 6 - readyOf(st)));
+      st.grain -= g;
+      st.food -= g / 16;
+      st.grain = Math.min(st.grain, st.food);
+      st.milledDay = Math.round(g);
+    }
+    // ale: a little grain brewed every day, drunk fresh (it sours within days)
+    st.aleDay = 0;
+    if (c.techs.baking && !st.nomad) {
+      const b = Math.min(st.pop * 0.12, (st.grain || 0) * 0.05);
+      if (b > 0) {
+        st.grain -= b;
+        st.food -= b;
+        st.ale = (st.ale || 0) + b * 2;
+      }
+      const drunk = Math.min(st.ale || 0, st.pop * 0.25);
+      st.ale = Math.max(0, ((st.ale || 0) - drunk) * 0.6);
+      st.aleDay = drunk / st.pop;
+    }
+    // the table over the last fortnight or so
+    const t = st.dietToday || {}, sum = Object.values(t).reduce((a, b) => a + b, 0);
+    if (sum > st.pop * 0.5) {
+      const d = (st.diet = st.diet || {});
+      for (const k of ['grain', 'meat', 'fish', 'milk', 'wild']) d[k] = +((d[k] == null ? (t[k] || 0) / sum : 0.88 * d[k] + 0.12 * ((t[k] || 0) / sum))).toFixed(3);
+    }
+    st.dietToday = {};
+    const g = st.diet ? st.diet.grain : 0;
+    st.poorDiet = g > 0.8 && st.pop >= 12;
+    if (st.poorDiet && !st.dietTold) {
+      st.dietTold = true;
+      log(s, `The people of ${st.name} live almost on grain alone: porridge or bread every day, and little meat, fish or milk. Their children grow up smaller and sicklier than their grandparents did.`, 'hurt');
+    }
+  }
 }
 
 // Execute one tick of a person's task. Returns true when the task is finished.
@@ -6403,6 +6498,7 @@ function act(s, p, task) {
       return false;
     case 'eat':
       if (!walk(s, p, task.tx, task.ty)) return false;
+      if (task.cook > 0) return (task.cook -= STRIDE) <= 0; // boiling a pot of whole grain
       {
         // when the stores run low everyone goes on short rations: thin gruel stretches the grain,
         // and people grow thin and weak instead of starving outright
@@ -6413,12 +6509,23 @@ function act(s, p, task) {
         const mk = marketOf(s, st), who = mk && payerOf(s, p);
         let full = lean ? 70 : 90;
         if (mk && lean && (!who || (who.wealth || 0) < priceOf(st, 'food'))) full = 50;
+        let whole = 0;
         while (p.hunger < full && st.food >= 1) {
           if (task.steal) st.stolen = (st.stolen || 0) + 1; // outlaws take what they eat
           else if (mk) buy(s, st, p, 'food', 1);
+          const raw = readyOf(st) < 1 && st.grain >= 1; // nothing ground: the grain goes in the pot whole
           st.food -= 1;
+          if (raw) {
+            st.grain -= 1;
+            whole++;
+          } else st.grain = Math.min(st.grain || 0, st.food);
           tally(st, 'us', 'food', 1);
-          p.hunger += 12 * fxOf(kx).meal * (kx.techs.fire ? 1 : 0.8) * (lean ? 1.5 : 1);
+          p.hunger += 12 * fxOf(kx).meal * (kx.techs.fire ? 1 : 0.8) * (lean ? 1.5 : 1) * (raw ? WHOLE_GRAIN : 1);
+        }
+        if (whole) {
+          st.wholeToday = (st.wholeToday || 0) + whole;
+          task.cook = 12;
+          return false;
         }
       }
       return true;
@@ -6471,6 +6578,17 @@ function act(s, p, task) {
       }
       if (!walk(s, p, st.x, st.y)) return false;
       deliver(s, p);
+      return true;
+    }
+    case 'grind': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if ((task.work = (task.work || 0) + STRIDE) < 30 * workMul(s, kx, p) * (task.child ? 1.4 : 1)) return false;
+      const g = Math.min(st.grain || 0, GRIND_UNIT * fxOf(kx).grind);
+      if (g > 0) {
+        st.grain -= g;
+        st.groundToday = (st.groundToday || 0) + g;
+      }
+      addKnowledge(s, 0.15, p, 'farm');
       return true;
     }
     case 'kindle': {
@@ -7890,6 +8008,7 @@ function dailyEvents(s) {
       if (healers.has(p.settle)) h *= 0.9;
       // a grandmother close by feeds and minds the small ones while their mother works
       h *= granny(s, p) ? 0.9 : 1.05;
+      if (stOf(s, p).poorDiet) h *= 1.12;
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     h *= Math.pow(0.85, lvl(s, 'health'));
@@ -7922,6 +8041,8 @@ function dailyEvents(s) {
     }
     const lush = summerOn(s, st) ? 1.15 : 1; // the sweet grass of the high pastures
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care * lush);
+    dietAdd(st, 'milk', st.pop * 0.7 * herdPart * care * lush);
+    dietAdd(st, 'meat', st.pop * 0.7 * (fxOf(c).passive - herdPart));
     // in a market the milk and meat belong to those who minded the flocks, and each household's
     // snares and kitchen plot feed it: the catch is theirs, shared among the grown people
     if (marketOf(s, st)) {
@@ -8922,9 +9043,16 @@ function step(s) {
     const c = clanOfSt(s, st);
     const potless = (c.techs.pottery && (st.pots || 0) < st.pop * 0.3 ? 1.5 : 1) * (st.salted ? 0.85 : 1); // nothing to keep it in; salt keeps it
     const before = st.food;
-    st.food *= 1 - (0.12 * fxOf(c).spoil * potless * Math.pow(0.8, lvl(s, 'caves'))) / DAY;
+    const caves = Math.pow(0.8, lvl(s, 'caves'));
+    const grain = Math.min(st.food, st.grain || 0);
+    // dry grain keeps for years in a granary, less well in pots, worst in a heap (rats and damp)
+    st.grain = grain * (1 - (0.02 * (st.granary ? 0.2 : (st.pots || 0) >= st.pop * 0.3 ? 0.5 : 1) * caves) / DAY);
+    st.food = (st.food - grain) * (1 - (0.12 * fxOf(c).spoil * potless * caves) / DAY) + st.grain;
     const cap = storeCap(s, st);
-    if (st.food > cap) st.food -= ((st.food - cap) * 0.35) / DAY;
+    if (st.food > cap) {
+      st.food -= ((st.food - cap) * 0.35) / DAY;
+      if (st.grain > st.food) st.grain = st.food;
+    }
     st.rot = (st.rot || 0) + before - st.food;
   }
 
@@ -9056,7 +9184,7 @@ const TASK_LABEL = {
   dues: 'Carrying grain to town',
   pray: 'Tending the shrine',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
-  forage: 'Gathering berries', kindle: 'Fetching kindling', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
+  forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
 };
@@ -9204,7 +9332,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,

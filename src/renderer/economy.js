@@ -240,6 +240,8 @@ const Economy = (() => {
       else if (fl) top.appendChild(el('span', 'muted', fl));
       if (t.foul >= 10) top.appendChild(el('span', t.foul >= 80 ? 'e-short' : 'muted', `crowded, its water fouled: the flux kills ${t.foul}% more than in the country`));
       if (t.drawn) top.appendChild(el('span', 'muted', `${t.drawn} young ${t.drawn > 1 ? 'people have' : 'person has'} come from the villages to find work`));
+      if (t.diet && t.diet.length) top.appendChild(el('span', t.poorDiet ? 'e-short' : 'muted', `eats ${t.diet.map((d) => `${d.k} ${d.n}%`).join(' · ')}${t.poorDiet ? ' (almost grain alone: children grow up small and sickly)' : ''}`));
+      if (t.grain >= 5 || t.ground || t.milled) top.appendChild(el('span', 'muted', `${t.grain.toLocaleString()} grain in store${t.milled ? ` · ground at ${t.milled.at ? `the mill of ${t.milled.at}` : 'its own mill'}${t.milled.n ? ` (${t.milled.n} today)` : ''}` : t.ground ? ` · ${t.ground} ground by hand today` : ''}${t.ale ? ' · ale every day' : ''}`));
       if (t.mended || t.fellOld) top.appendChild(el('span', t.fellOld >= 3 ? 'e-short' : 'muted', `${t.mended ? `${t.mended} house${t.mended > 1 ? 's' : ''} mended` : ''}${t.mended && t.fellOld ? ' · ' : ''}${t.fellOld ? `${t.fellOld} fell in from neglect` : ''}`));
       if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
       if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
@@ -279,6 +281,7 @@ const Economy = (() => {
       list.appendChild(row);
     }
     s.appendChild(list);
+    s.appendChild(el('p', 'muted small-text', 'The harvest comes in as grain, which keeps for years in a dry granary but must be ground before it is eaten: hours at the quern every day in every household, mostly women\'s work, until a water- or windmill nearby grinds it for them. Grain boiled whole when nothing is ground feeds less. Meat, fish, berries and milk rot within days. Ale is brewed from a little grain every day where there are ovens. A place living almost on grain alone raises smaller, sicklier children.'));
     s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
     box.appendChild(s);
   }
