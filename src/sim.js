@@ -2134,6 +2134,14 @@ const STAGES = ['Sharing', 'Swaps in kind', 'Storehouse and silver', 'Coins'];
 const econStage = (c) => (!c.techs.barter ? 0 : c.techs.coinage ? 3 : c.techs.writing && (c.techs.chiefdom || c.techs.temples) ? 2 : 1);
 const stageOf = (s, st) => econStage(clanOfSt(s, st));
 const kinW = new WeakMap(); // world -> (parent id -> their children), rebuilt each day
+// The storehouse age: the chief's or the temple's storehouse takes a tenth of what everyone brings
+// in, feeds those who work for it (builders, priests, healers) on rations, and pays them in silver
+// from what it has over. Savings are silver, which keeps, so the rich lend to those who cannot pay at
+// a fifth a year; a household that owes more than it can ever pay falls into debt bondage, working
+// for its creditor, until a just ruler or one with laws proclaims the debts forgiven.
+const DUES = 0.1, RATIONED = new Set(['builder', 'priest', 'healer']), INTEREST = Math.pow(1.2, 1 / 4) - 1; // a fifth a year, four days to a year
+const lendW = new WeakMap(); // world -> (settlement id -> people who lend, richest first), rebuilt each day
+const owedOf = (p) => (p.loans ? Object.values(p.loans).reduce((a, b) => a + b, 0) : 0);
 // ---- land and rent ----
 // Once a people trades in a market, fields are owned. The fields a place already had are shared out
 // among its households (the ruling house keeps a quarter of the fields at its seat), and new ground
@@ -2264,6 +2272,63 @@ function feastDay(s, st, adults) {
   }
   st.feast = Math.round(st.feast);
 }
+// Loans grow by a fifth a year. Whoever owes more than a dozen days' earnings (and at least 40) is in
+// debt bondage: everything they earn goes to their creditor. When many are bound, a just ruler or one
+// with written laws may proclaim every debt forgiven, as the old kings did.
+function loansDay(s) {
+  const bound = new Map(), adults = new Map();
+  for (const p of s.people) {
+    if (ageYears(s, p) >= 16) {
+      const c = p.settle && clanOfSt(s, s.settlements[p.settle - 1]);
+      if (c) adults.set(c.id, (adults.get(c.id) || 0) + 1);
+    }
+    if (!p.loans) continue;
+    let all = 0, top = null;
+    for (const k in p.loans) {
+      if (!byId(s, +k)) {
+        delete p.loans[k]; // the lender is dead and the debt dies with them
+        continue;
+      }
+      p.loans[k] *= 1 + INTEREST;
+      all += p.loans[k];
+      if (!top || p.loans[k] > p.loans[top]) top = k;
+    }
+    if (!top) {
+      delete p.loans;
+      delete p.bond;
+      continue;
+    }
+    if (all > Math.max(40, 12 * (p.income || 0))) {
+      if (!p.bond) {
+        const q = byId(s, +top), st = s.settlements[p.settle - 1];
+        if (st && !st.bondTold && q) {
+          st.bondTold = true;
+          log(s, `${p.name} of ${st.name} owes ${q.name} more than can ever be repaid, and now works only to pay the debt.`, 'work');
+        }
+      }
+      p.bond = +top;
+      const c = p.settle && clanOfSt(s, s.settlements[p.settle - 1]);
+      if (c) bound.set(c.id, (bound.get(c.id) || 0) + 1);
+    } else delete p.bond;
+  }
+  for (const c of livingClans(s)) {
+    const n = bound.get(c.id) || 0;
+    c.bound = n;
+    const r = rulerOf(s, c);
+    if (!r || n < 3 || n < (adults.get(c.id) || 0) * 0.08 || s.tick < (c.cleanSlate || 0) || econStage(c) < 2) continue;
+    if (!(c.rulerTrait === 'just' || c.techs.law) || rnd(s) > 0.15) continue;
+    let freed = 0;
+    for (const p of s.people) {
+      if (!p.loans || !inClan(s, c, p)) continue;
+      if (p.bond) freed++;
+      delete p.loans;
+      delete p.bond;
+    }
+    c.cleanSlate = s.tick + YEAR * 3;
+    log(s, `${c.rulerTitle || 'Elder'} ${r.name} proclaimed every debt among the ${c.name} forgiven, and ${freed} bondsmen went home free.`, 'rule');
+    histMark(s, 'rule', `${r.name} forgave the debts of the ${c.name}`);
+  }
+}
 // what a dead person owned: to the partner, else the children, else the ruler or the town
 function inheritLand(s, p) {
   const F = s.fieldOwner;
@@ -2286,7 +2351,7 @@ function made(s, st, p, g, n, inputs = 0) {
   st[g] = (st[g] || 0) + n;
   tally(st, 'mk', g, n);
   if (!p) return;
-  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n); // a child's work is its family's
+  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n * (stageOf(s, st) >= 2 ? 1 - DUES : 1)); // a child's work is its family's; the storehouse's tenth is nobody's
   else earn(p, n * priceOf(st, g) - inputs);
 }
 function addClaim(st, g, id, n) {
@@ -2308,6 +2373,22 @@ function earn(p, v) {
       if (v <= 0) break;
     }
     if (!Object.keys(p.owes).length) delete p.owes;
+    if (v <= 0) return;
+  }
+  // then loans, to the lender
+  if (p.loans && earnS) {
+    for (const k in p.loans) {
+      const q = byId(earnS, +k), r = Math.min(v, p.loans[k]);
+      if (q) q.wealth = (q.wealth || 0) + r;
+      p.loans[k] -= r;
+      v -= r;
+      if (!(p.loans[k] > 0.01) || !q) delete p.loans[k];
+      if (v <= 0) break;
+    }
+    if (!Object.keys(p.loans).length) {
+      delete p.loans;
+      delete p.bond;
+    }
     if (v <= 0) return;
   }
   if (p.debt > 0 && earnS) {
@@ -2336,6 +2417,16 @@ function payerOf(s, p) {
 function buy(s, st, p, g, n, how) {
   if (!(n > 0) || !marketOf(s, st)) return 1;
   const cost = n * priceOf(st, g), who = how === 'chest' ? null : payerOf(s, p);
+  const stage = stageOf(s, st);
+  // those who work for the storehouse, and their children, eat on its rations
+  if (stage >= 2 && g === 'food' && !how && who && RATIONED.has(who.job) && (st.chest || 0) >= cost) {
+    st.chest -= cost;
+    st.rationToday = (st.rationToday || 0) + cost;
+    const e = ((st.sale = st.sale || {})[g] = (st.sale[g] || [0, 0]));
+    e[0] += n;
+    e[1] += cost;
+    return 1;
+  }
   let own = who ? Math.min(cost, Math.max(0, who.wealth || 0)) : 0;
   if (who) who.wealth -= own;
   // a household shares one purse for its bread and keep: husband or wife makes up what the other lacks
@@ -2357,6 +2448,19 @@ function buy(s, st, p, g, n, how) {
       own += m;
       (who.owes = who.owes || {})[q.id] = (who.owes[q.id] || 0) + m;
       st.favourToday = (st.favourToday || 0) + m;
+    }
+  }
+  // where there is silver, the rich lend what is lacking, at interest
+  if (who && own < cost && stage >= 2 && how !== 'own' && how !== 'credit') {
+    const lenders = (lendW.get(s) || new Map()).get(st.id) || [];
+    for (const q of lenders) {
+      if (own >= cost) break;
+      if (q === who || q.id === who.partner || !((q.wealth || 0) > 80)) continue;
+      const m = Math.min(cost - own, q.wealth - 60);
+      q.wealth -= m;
+      own += m;
+      (who.loans = who.loans || {})[q.id] = (who.loans[q.id] || 0) + m;
+      st.lentToday = (st.lentToday || 0) + m;
     }
   }
   const help = how === 'own' ? 0 : Math.min(cost - own, Math.max(0, st.chest || 0)); // nobody gets comforts on charity
@@ -2467,6 +2571,9 @@ function economyDay(s) {
   const kids = new Map();
   for (const q of s.people) for (const id of [q.mother, q.father]) if (id) (kids.get(id) || kids.set(id, []).get(id)).push(q.id);
   kinW.set(s, kids);
+  const lend = new Map();
+  lendW.set(s, lend);
+  loansDay(s);
   const people = new Map();
   for (const p of s.people) {
     if (!p.settle) continue;
@@ -2480,6 +2587,10 @@ function economyDay(s) {
     st.rot = 0;
     st.favour = Math.round(st.favourToday || 0); // what kin made up for each other yesterday
     st.favourToday = 0;
+    st.ration = Math.round(st.rationToday || 0); // what the storehouse fed its workers
+    st.rationToday = 0;
+    st.lent = Math.round(st.lentToday || 0);
+    st.lentToday = 0;
     // an empty store in a sizeable place is a hungry time, and the chronicle says so
     if (st.pop >= 8 && st.food < st.pop * 0.5 && !st.hungry) {
       st.hungry = true;
@@ -2503,6 +2614,7 @@ function economyDay(s) {
     const res = people.get(st.id) || [];
     const adults = res.filter((p) => ageYears(s, p) >= 16);
     const mk = marketOf(s, st);
+    if (mk && stageOf(s, st) >= 2) lend.set(st.id, adults.filter((p) => (p.wealth || 0) > 80).sort((a, b) => b.wealth - a.wealth).slice(0, 6));
     // in a market each grown person pays their share of what the place used up today: firewood,
     // clothes, pots and the wear on tools
     if (mk && adults.length) for (const [g, n] of Object.entries(st.used || {})) if (n > 0) for (const p of adults) buy(s, st, p, g, n / adults.length);
@@ -2594,6 +2706,7 @@ function economyDay(s) {
       t += ((p.piety ?? 50) - 50) * 0.08; // the devout find comfort
       if (nobles.has(p.id)) t += 6;
       if (p.alms > s.tick - DAY) t -= 6; // living partly on charity
+      if (p.bond) t -= 10; // working off a debt that can never be paid
       t = Math.max(0, Math.min(100, t));
       p.content = p.content == null ? t : p.content + (t - p.content) * 0.3;
       sum += p.content;
@@ -5641,6 +5754,8 @@ function economyView(s, clanId) {
       owed: Math.round(adults.reduce((n, p) => n + Object.values(p.owes || {}).reduce((a, b) => a + b, 0), 0)),
       owing: adults.filter((p) => p.owes).length,
       kinHelp: sts.reduce((n, t) => n + (t.favour || 0), 0), feast: sts.reduce((n, t) => n + (t.feast || 0), 0),
+      loans: Math.round(adults.reduce((n, p) => n + owedOf(p), 0)), borrowers: adults.filter((p) => p.loans).length, bound: adults.filter((p) => p.bond).length,
+      lent: sts.reduce((n, t) => n + (t.lent || 0), 0), ration: sts.reduce((n, t) => n + (t.ration || 0), 0), store: sts.reduce((n, t) => n + Math.round(t.chest || 0), 0),
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
       jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
@@ -5675,7 +5790,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -5704,6 +5819,7 @@ function personView(s, p) {
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
     sick: p.sick ? DISEASES[p.sick.k].name : null,
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
+    owes: Math.round(owedOf(p)), bound: (() => { const q = p.bond && byId(s, p.bond); return q ? q.name : null; })(),
     land: (() => {
       let n = 0;
       if (s.fieldOwner) for (const k in s.fieldOwner) if (s.fieldOwner[k] === p.id && s.tiles[+k] === T.FIELD) n++;
