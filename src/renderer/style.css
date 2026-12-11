@@ -164,7 +164,7 @@ body.widget {
 .w-faith { color: var(--faith); font-size: 13px; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .w-event { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-event.w-alert { color: var(--text); font-weight: 600; }
-.w-event.w-war, .w-event.w-famine { color: #f0a08a; }
+.w-event.w-war, .w-event.w-famine, .w-event.w-unrest { color: #f0a08a; }
 .w-event.w-plague { color: #9cc7f2; }
 .w-event.w-age, .w-event.w-rule { color: #f2d38a; }
 body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }

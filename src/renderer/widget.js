@@ -1,8 +1,8 @@
 const $ = (id) => document.getElementById(id);
 
-// Big moments (a new age, a plague, a famine, a conquest, a new ruler or people) flash the widget
+// Big moments (a new age, a plague, a famine, a conquest, a new ruler or people, a riot or uprising) flash the widget
 // and stay on its second line for a minute and a half; a battle under way shows while it lasts.
-const ICON = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑' };
+const ICON = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊' };
 const SHOW_MS = 90000;
 let seenTick = null, alertAt = 0, alertNow = null;
 function alertLine(snap) {

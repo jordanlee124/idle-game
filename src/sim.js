@@ -2148,6 +2148,187 @@ const lendW = new WeakMap(); // world -> (settlement id -> people who lend, rich
 // laws nobody may be bound for debt.
 const COIN_RENT = 2.4, COMMON_COIN_RENT = 1.4, COIN_INTEREST = Math.pow(1.125, 1 / 4) - 1;
 const owedOf = (p) => (p.loans ? Object.values(p.loans).reduce((a, b) => a + b, 0) : 0);
+// ---- unrest ----
+// Each settled place of a dozen or more has a level of unrest (0-100) that drifts towards what its
+// people have to complain of: hunger, living on charity, debts and debt bondage, the wealth of a few,
+// heavy dues and a greedy ruler, raids and sickness, hard lives. Festivals, feasts, a just ruler, laws
+// and faith calm it. An angry place riots (the storehouse is looted, the rich are robbed, houses burn,
+// someone may die); with many in debt bondage the debtors rise and wipe out every debt; a just or wise
+// ruler may ease the dues first. When the ruler's own seat boils over the ruler is overthrown: the
+// ruling house loses its land to the landless and its place to a leader of the common people. A far
+// place that is angry enough breaks away.
+const GRIEF = { hunger: 'empty stores', poverty: 'living on charity', debt: 'their debts', inequality: 'the wealth of the few', burden: 'the dues they pay', fear: 'raids and sickness', misery: 'hard lives' };
+const unrestWord = (u) => (u >= 70 ? 'on the brink' : u >= 50 ? 'angry' : u >= 30 ? 'uneasy' : 'calm');
+function unrestDay(s) {
+  const byPlace = new Map();
+  for (const p of s.people) if (p.settle && ageYears(s, p) >= 16) (byPlace.get(p.settle) || byPlace.set(p.settle, []).get(p.settle)).push(p);
+  for (const st of s.settlements) {
+    const ad = byPlace.get(st.id) || [];
+    if (!st.pop || st.nomad || st.pop < 12 || ad.length < 6) {
+      st.unrest = 0;
+      st.why = null;
+      continue;
+    }
+    const c = clanOfSt(s, st);
+    const g = {};
+    if (st.hungry) g.hunger = 45;
+    else if (st.food < st.pop * 3) g.hunger = 25;
+    if (st.starvedAt > s.tick - DAY * 2) g.hunger = (g.hunger || 0) + 15; // people have starved to death here
+    const charity = ad.filter((p) => p.alms > s.tick - DAY).length / ad.length;
+    if (charity > 0.03) g.poverty = charity * 150;
+    const bound = ad.filter((p) => p.bond).length;
+    const owing = ad.filter((p) => p.loans).length;
+    if (bound || owing) g.debt = (bound / ad.length) * 300 + Math.min(10, (owing / ad.length) * 40);
+    if (econStage(c) >= 1) {
+      const w = ad.map((p) => Math.max(0, p.wealth || 0)).sort((a, b) => b - a), all = w.reduce((a, b) => a + b, 0);
+      const top = w.slice(0, Math.max(1, Math.ceil(w.length / 10))).reduce((a, b) => a + b, 0);
+      const share = all > 0 ? (100 * top) / all : 0;
+      if (share > 30) g.inequality = share - 30;
+    }
+    let burden = 0;
+    if (c.techs.chiefdom && c.ruler && c.rulerTrait === 'greedy') burden += 12;
+    if (econStage(c) >= 2) burden += c.easeUntil > s.tick ? 2 : 4;
+    if (c.techs.chiefdom && rankOf(s, c, st) === 0) burden += c.easeUntil > s.tick ? 2 : 4; // a village owes a tithe of its harvest
+    if (burden) g.burden = burden;
+    if ((st.raided && s.tick - st.raided < DAY * 2) || st.outbreak) g.fear = (st.raided && s.tick - st.raided < DAY * 2 ? 10 : 0) + (st.outbreak ? 8 : 0);
+    const poorer = ad.slice().sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(ad.length / 2));
+    const mood = poorer.reduce((n, p) => n + (p.content ?? 50), 0) / poorer.length;
+    if (mood < 55) g.misery = (55 - mood) * 0.8;
+    let calm = 0;
+    if (st.feastUntil > s.tick - DAY * 2) calm += 10;
+    if (c.ruler && c.rulerTrait === 'just') calm += 8;
+    if (c.techs.law) calm += 3;
+    if (st.feast > 0) calm += 5;
+    if (c.easeUntil > s.tick) calm += 8;
+    const pi = ad.filter((p) => p.piety != null);
+    if (pi.length && pi.reduce((n, p) => n + p.piety, 0) / pi.length > 60) calm += 3;
+    const target = Math.max(0, Object.values(g).reduce((a, b) => a + b, 0) - calm);
+    st.grief = { ...Object.fromEntries(Object.entries(g).map(([k, v]) => [k, Math.round(v)])), calm };
+    st.unrest = +((st.unrest || 0) + (Math.min(100, target) - (st.unrest || 0)) * 0.3).toFixed(1);
+    st.why = Object.entries(g).sort((a, b) => b[1] - a[1]).slice(0, 2).filter(([, v]) => v >= 5).map(([k]) => k);
+    const why = st.why.map((k) => GRIEF[k]).join(' and ') || 'their lot';
+    const u = st.unrest;
+    if (u >= 35 && !(st.grumbleAt > s.tick - YEAR * 2)) {
+      st.grumbleAt = s.tick;
+      log(s, `The people of ${st.name} grumble about ${why}.`, 'rule');
+    }
+    if (u < 45 || s.tick < (st.riotAt || 0) + DAY * 3) continue;
+    // a just or wise ruler, or one with laws, may ease the dues before it comes to blows
+    const r = rulerOf(s, c);
+    if (r && c.techs.chiefdom && !(c.easeUntil > s.tick) && (c.rulerTrait === 'just' || c.rulerTrait === 'wise' || c.techs.law) && rnd(s) < 0.25) {
+      c.easeUntil = s.tick + YEAR * 2;
+      log(s, `${c.rulerTitle || 'Chief'} ${r.name} eased the dues to calm the people of ${st.name}.`, 'rule');
+      continue;
+    }
+    if (u >= 60 && bound && rnd(s) < 0.35) debtRevolt(s, st, ad);
+    else if (u >= 50 && rnd(s) < 0.3) riot(s, st, ad, why);
+  }
+  for (const c of livingClans(s)) rebellion(s, c);
+}
+function riot(s, st, ad, why) {
+  st.riotAt = s.tick;
+  st.riots = (st.riots || 0) + 1;
+  const rich = ad.slice().sort((a, b) => (b.wealth || 0) - (a.wealth || 0)), poor = rich.slice(Math.floor(rich.length / 2));
+  let loot = Math.max(0, st.chest || 0) * 0.5;
+  st.chest = (st.chest || 0) - loot;
+  for (const p of rich.slice(0, Math.max(1, Math.ceil(rich.length / 10)))) {
+    const t = Math.max(0, p.wealth || 0) * 0.25;
+    p.wealth -= t;
+    loot += t;
+  }
+  for (const p of poor) p.wealth = (p.wealth || 0) + loot / poor.length;
+  st.food *= 0.9; // trampled and spoilt
+  const home = s.buildings.find((b) => b.built && b.owner === rich[0].id);
+  const burnt = burnSome(s, st, home ? home.x : st.x, home ? home.y : st.y, st.pop > 60 ? 2 : 1);
+  let dead = null;
+  if (rnd(s) < 0.3) {
+    dead = rich[Math.floor(rnd(s) * Math.min(rich.length, 4))];
+    if (dead) die(s, dead, 'wounds taken in a riot');
+  }
+  st.unrest = Math.max(0, st.unrest - 25);
+  log(s, `A riot broke out in ${st.name} over ${why}. The storehouse was looted${burnt ? ` and ${burnt === 1 ? 'a house' : 'houses'} burned` : ''}${dead ? `, and ${dead.name} was killed` : ''}.`, 'war');
+  histMark(s, 'unrest', `Riot in ${st.name}`);
+}
+function debtRevolt(s, st, ad) {
+  let n = 0, all = 0;
+  for (const p of ad) {
+    if (!p.loans) continue;
+    if (p.bond) n++;
+    all += owedOf(p);
+    delete p.loans;
+    delete p.bond;
+  }
+  st.riotAt = s.tick;
+  st.riots = (st.riots || 0) + 1;
+  st.unrest = Math.max(0, st.unrest - 40);
+  burnSome(s, st, st.x, st.y, 1);
+  log(s, `The debtors of ${st.name} rose up and burned the tallies of what they owed. ${Math.round(all)} in debts was wiped out and ${n} bondsmen went free.`, 'war');
+  histMark(s, 'unrest', `Debt revolt in ${st.name}`);
+}
+// when the ruler's own seat boils over, or most of the people are angry, the ruler falls
+function rebellion(s, c) {
+  const r = rulerOf(s, c);
+  if (!r || !c.techs.chiefdom || s.tick < (c.rebelAt || 0)) return;
+  const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+  const seat = stOf(s, r), pop = mine.reduce((n, t) => n + t.pop, 0);
+  const angry = mine.filter((t) => (t.unrest || 0) >= 50).reduce((n, t) => n + t.pop, 0);
+  if (!((seat.unrest || 0) >= 70 || angry >= pop * 0.4) || rnd(s) > 0.25) {
+    // a far, angry place may go its own way instead
+    for (const t of mine) {
+      if (t === seat || (t.unrest || 0) < 70 || mine.length < 3 || Math.hypot(t.x - seat.x, t.y - seat.y) < 30 || rnd(s) > 0.08) continue;
+      const n = newClan(s, c.id);
+      n.god = c.god;
+      t.clan = n.id;
+      t.unrest = 30;
+      s.rel = s.rel || {};
+      s.rel[relKey(c, n)] = { t: 0.6, truce: 0, raids: 0, taken: 0 };
+      c.rebelAt = s.tick + YEAR;
+      log(s, `${t.name}, angry at ${GRIEF[(t.why || [])[0]] || 'its lot'}, threw off the rule of ${r.name}. Its people now call themselves the ${n.name}.`, 'rule');
+      histMark(s, 'unrest', `${t.name} broke away from the ${c.name}`);
+      return;
+    }
+    return;
+  }
+  // the house falls: its land goes to the landless, its place to a leader of the common people
+  const old = r.name, title = c.rulerTitle || 'Chief', house = new Set([r.id, ...(c.nobles || [])]);
+  const people = s.people.filter((p) => inClan(s, c, p) && ageYears(s, p) >= 16);
+  const commons = people.filter((p) => !house.has(p.id) && p.settle === seat.id);
+  if (!commons.length) return;
+  const leader = commons.slice().sort((a, b) => respect(s, b) - respect(s, a) - ((b.wealth || 0) - (a.wealth || 0)) * 0.02)[0];
+  const F = s.fieldOwner || {}, landless = people.filter((p) => !house.has(p.id)).filter((p) => !Object.values(F).includes(p.id));
+  let k = 0, fields = 0;
+  if (landless.length) for (const key in F) if (house.has(F[key])) {
+    F[key] = landless[k++ % landless.length].id;
+    fields++;
+  }
+  let seized = 0;
+  for (const id of house) {
+    const q = byId(s, id);
+    if (!q || !(q.wealth > 0)) continue;
+    seized += q.wealth * 0.5;
+    q.wealth *= 0.5;
+  }
+  const poor = people.filter((p) => !house.has(p.id)).sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(people.length / 2));
+  for (const p of poor) p.wealth = (p.wealth || 0) + seized / Math.max(1, poor.length);
+  for (const p of people) {
+    delete p.loans;
+    delete p.bond;
+  }
+  const killed = rnd(s) < 0.4;
+  if (killed) die(s, r, 'the uprising');
+  c.ruler = leader.id;
+  c.rulerSince = s.tick;
+  c.rulerTrait = traitOf(s, leader);
+  c.rulerTitle = titleOf(s, c, leader);
+  c.house = leader.name;
+  c.reign = 1;
+  c.nobles = [];
+  c.rebelAt = s.tick + YEAR * 3;
+  c.easeUntil = s.tick + YEAR; // the new ruler starts by easing the dues
+  for (const t of mine) t.unrest = Math.max(0, (t.unrest || 0) - 50);
+  log(s, `The people of ${seat.name} rose against ${title} ${old}${killed ? ', who was killed' : ', who fled'}. ${leader.name} now leads the ${c.name}${fields ? `; the old house's ${fields} field${fields === 1 ? '' : 's'} went to the landless` : ''}, and every debt was wiped out.`, 'rule');
+  histMark(s, 'unrest', `${leader.name} overthrew ${title} ${old}`);
+}
 // ---- land and rent ----
 // Once a people trades in a market, fields are owned. The fields a place already had are shared out
 // among its households (the ruling house keeps a quarter of the fields at its seat), and new ground
@@ -2382,7 +2563,7 @@ function made(s, st, p, g, n, inputs = 0) {
   st[g] = (st[g] || 0) + n;
   tally(st, 'mk', g, n);
   if (!p) return;
-  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n * (stageOf(s, st) >= 2 ? 1 - DUES : 1)); // a child's work is its family's; the storehouse's tenth is nobody's
+  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n * (stageOf(s, st) >= 2 ? 1 - DUES * (clanOfSt(s, st).easeUntil > s.tick ? 0.5 : 1) : 1)); // a child's work is its family's; the storehouse's tenth is nobody's
   else earn(p, n * priceOf(st, g) - inputs);
 }
 function addClaim(st, g, id, n) {
@@ -4628,6 +4809,7 @@ function dailyEvents(s) {
     useGoods(s, st, c);
   }
   economyDay(s);
+  unrestDay(s);
   supplyDay(s);
   for (const c of s.clans) {
     c.deathAvg = c.deathAvg * 0.7 + c.deathsToday;
@@ -5218,7 +5400,11 @@ function die(s, p, cause) {
   s.died++;
   histCount(s, 'died');
   if (/raid|defending/.test(cause)) histCount(s, 'war');
-  else if (cause === 'hunger' || /cold/.test(cause)) histCount(s, 'hunger');
+  else if (cause === 'hunger' || /cold/.test(cause)) {
+    histCount(s, 'hunger');
+    const home = s.settlements[p.settle - 1];
+    if (home && cause === 'hunger') home.starvedAt = s.tick;
+  }
   else if (SICK_NAMES.has(cause)) histCount(s, 'sick');
   // before writing, what the old knew dies with them
   const c = kp(s, p);
@@ -5809,6 +5995,13 @@ function economyView(s, clanId) {
           house: c.house || null, reign: c.reign || 0, tribute: c.techs.chiefdom ? c.tribute || 0 : null, nobles: (c.nobles || []).length,
           god: godOf(s, c), piety: piety == null ? null : Math.round(piety),
           priests: s.people.filter((p) => ids.has(p.settle) && p.job === 'priest').length,
+          unrest: (() => {
+            const big = sts.filter((x) => x.pop >= 12);
+            if (!big.length) return null;
+            const pop = big.reduce((n, x) => n + x.pop, 0), u = big.reduce((n, x) => n + (x.unrest || 0) * x.pop, 0) / pop;
+            const worst = big.reduce((a, b) => ((b.unrest || 0) > (a.unrest || 0) ? b : a));
+            return { avg: Math.round(u), word: unrestWord(u), worst: worst.name, worstU: Math.round(worst.unrest || 0), why: (worst.why || []).map((k) => GRIEF[k]), eased: c.easeUntil > s.tick };
+          })(),
           shrines: s.buildings.filter((b) => b.built && ids.has(b.settle) && (b.type === 'shrine' || b.type === 'temple')).length,
         };
       })(),
@@ -5830,7 +6023,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -6044,4 +6237,5 @@ module.exports = {
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
+  _unrestDay: (s) => unrestDay(s),
 };
