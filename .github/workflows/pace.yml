@@ -12,6 +12,9 @@ on:
       hours:
         description: Hours of game time
         default: '8'
+      first:
+        description: First seed (32 seeds from here)
+        default: '1'
   push:
 
 permissions:
@@ -24,6 +27,7 @@ jobs:
     outputs:
       base: ${{ steps.b.outputs.base }}
       hours: ${{ steps.b.outputs.hours }}
+      first: ${{ steps.b.outputs.first }}
     steps:
       - uses: actions/checkout@v4
       - id: b
@@ -31,6 +35,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BASE: ${{ github.event.inputs.base }}
           HOURS: ${{ github.event.inputs.hours }}
+          FIRST: ${{ github.event.inputs.first }}
         run: |
           V=$(node -p "require('./package.json').version")
           if [ -z "$BASE" ]; then
@@ -43,6 +48,7 @@ jobs:
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "hours=${HOURS:-8}" >> "$GITHUB_OUTPUT"
+          echo "first=${FIRST:-1}" >> "$GITHUB_OUTPUT"
           echo "::notice title=pace::comparing $GITHUB_SHA (v$V) with $BASE over ${HOURS:-8} hours"
 
   run:
@@ -64,11 +70,12 @@ jobs:
           SIDE: ${{ matrix.side }}
           CHUNK: ${{ matrix.chunk }}
           HOURS: ${{ needs.setup.outputs.hours }}
+          FIRST: ${{ needs.setup.outputs.first }}
         run: |
           SIM=src/sim.js
           [ "$SIDE" = base ] && SIM=base/src/sim.js
           mkdir -p out
-          seq $((CHUNK * 4 + 1)) $((CHUNK * 4 + 4)) | xargs -P 4 -I{} sh -c "node tools/pace.js $HOURS {} $SIM > out/seed-{}.txt"
+          seq $((FIRST + CHUNK * 4)) $((FIRST + CHUNK * 4 + 3)) | xargs -P 4 -I{} sh -c "node tools/pace.js $HOURS {} $SIM > out/seed-{}.txt"
           cat out/*.txt
       - uses: actions/upload-artifact@v4
         with:
