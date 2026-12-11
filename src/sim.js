@@ -1426,7 +1426,7 @@ function springFloods(s) {
       }
     st.floods = (st.floods || 0) + 1;
     if (!severe) {
-      if (lost || plain.length < 40) plain.push(st.name);
+      if (lost || st.fields > 0) plain.push(st.name); // nobody remarks on a river rising where nothing is sown
       plainLost += lost;
       continue;
     }
