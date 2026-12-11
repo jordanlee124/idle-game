@@ -2129,6 +2129,35 @@ const TribeMap = (() => {
   }
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
   const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'], salt: ['#e8e6de', '#cfcbbd'], amber: ['#d99a2b', '#f2c25a'], dye: ['#7a2e6e', '#b0407a'] };
+  // stands of wild wheat and barley: pale gold ears nodding in the grass
+  function drawGrain(s) {
+    if (!world.grain || !world.grain.length || s < 2.5) return;
+    ctx.save();
+    ctx.lineWidth = Math.max(1, s * 0.07);
+    for (const g of world.grain) {
+      for (let y = Math.floor(g.y - g.r); y <= g.y + g.r; y++)
+        for (let x = Math.floor(g.x - g.r); x <= g.x + g.r; x++) {
+          if (x < 0 || y < 0 || x >= world.W || y >= world.H || world.tiles[y * world.W + x] !== T.GRASS) continue;
+          const d = Math.hypot(x - g.x, y - g.y) / g.r;
+          if (d > 1 || h(x * 3, y * 5) > 0.75 - d * 0.55) continue;
+          const px = sx(x + h(x, y * 7)), py = sy(y + h(x * 11, y));
+          if (px < -10 || py < -10 || px > W + 10 || py > H + 10) continue;
+          for (let k = 0; k < 3; k++) {
+            const ox = (k - 1) * s * 0.14, top = py - s * (0.32 + 0.1 * h(k + x, y));
+            ctx.strokeStyle = 'rgba(200,170,90,0.75)';
+            ctx.beginPath();
+            ctx.moveTo(px + ox, py);
+            ctx.lineTo(px + ox + s * 0.05, top);
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(226,196,110,0.9)';
+            ctx.beginPath();
+            ctx.ellipse(px + ox + s * 0.05, top, s * 0.045, s * 0.11, 0.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+    }
+    ctx.restore();
+  }
   function drawLodes(s) {
     if (!world.lodes || !world.lodes.length || s < 3) return;
     ctx.save();
@@ -2618,6 +2647,7 @@ const TribeMap = (() => {
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
     drawErosion(s);
+    drawGrain(s);
     drawLodes(s);
     drawClamps(s, t);
     drawBands(s, t);
@@ -2862,7 +2892,7 @@ const TribeMap = (() => {
       land = { canvas: c, w: m.w, h: m.h, cell: m.cell };
     },
     setWorld(w) {
-      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [] };
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [] };
       buildTerrain();
       wearPaths = null;
       if (w.wear) setWear(w.wear);
@@ -2878,6 +2908,7 @@ const TribeMap = (() => {
     },
     update(s) {
       if (!world) return;
+      if (s.grain) world.grain = s.grain;
       if (s.tileChanges) {
         if (s.tileChanges.length) overDirty = true;
         for (const [i, t, r] of s.tileChanges) {

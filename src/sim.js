@@ -50,7 +50,7 @@ const freshKnowledge = () => ({ techs: {}, research: null, insight: {}, sparked:
 const UPGRADES = [
   { id: 'devotion', name: 'Devotion', base: 15, max: 15, desc: (l) => `+${20 * l}% faith from believers` },
   { id: 'fertile', name: 'Fertile land', base: 20, max: 10, desc: (l) => `Berry bushes regrow ${30 * l}% faster` },
-  { id: 'wanderers', name: 'Guiding smoke', base: 25, max: 8, desc: (l) => `Wanderers find the tribe ${Math.round((Math.pow(1.4, l) - 1) * 100)}% more often` },
+  { id: 'wanderers', name: 'Guiding smoke', base: 25, max: 8, desc: (l) => `Newcomers from other bands come ${Math.round((Math.pow(1.4, l) - 1) * 100)}% more often` },
   { id: 'wisdom', name: 'Bright minds', base: 30, max: 10, desc: (l) => `Knowledge grows ${Math.round((Math.pow(1.2, l) - 1) * 100)}% faster` },
   { id: 'hearths', name: 'Warm hearths', base: 35, max: 10, desc: (l) => `Children are ${Math.round((Math.pow(1.15, l) - 1) * 100)}% more likely` },
   { id: 'game', name: 'Plentiful game', base: 30, max: 8, desc: (l) => `${3 * l} more deer roam; hunts succeed ${5 * l}% more` },
@@ -558,11 +558,130 @@ function newTribe(now = Date.now(), seed) {
   a.partner = b.id;
   b.partner = a.id;
   a.gen = b.gen = 1;
+  s.peopled = true;
+  s.grainLands = wildGrain(s);
+  peopleTheLand(s);
   countSettlements(s);
   for (let i = 0; i < 6; i++) spawnDeer(s);
-  log(s, `${a.name} and ${b.name} arrive in an untouched land with nothing but each other. They wander, sleeping where the food is. The nights are cold and dark.`, 'start');
+  log(s, `${a.name} and ${b.name} arrive in a wide land with nothing but each other. Other bands roam it, strangers who speak other tongues. The two wander, sleeping where the food is. The nights are cold and dark.`, 'start');
   return s;
 }
+
+// ---- the other bands ----
+// The land is not empty when the first pair arrive: a handful of other bands roam it, each its own
+// people with its own tongue. They know no more than the newcomers, and they grow, settle, learn,
+// trade, marry and fight like anyone else. Young people pass between neighbouring bands as husbands
+// and wives; nobody walks in out of empty country.
+const BANDS = 4;
+const BAND_KNOWS = ['fire', 'plantlore', 'knapping', 'cordage', 'digging', 'cooking', 'spears', 'snares'];
+function peopleTheLand(s) {
+  const placed = [s.start], cand = [];
+  for (let k = 0; k < 600; k++) {
+    const x = 12 + Math.floor(hash(k, 17, s.seed + 63) * (W - 24)), y = 12 + Math.floor(hash(k, 18, s.seed + 63) * (H - 24));
+    const v = landValue(s, x, y);
+    if (v > 0) cand.push({ x, y, v });
+  }
+  cand.sort((p, q) => q.v - p.v);
+  for (const q of cand) {
+    if (placed.length > BANDS) break;
+    if (Math.hypot(q.x - s.start.x, q.y - s.start.y) < 50 || placed.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 45)) continue;
+    placed.push(q);
+    const c = newClan(s);
+    c.stranger = true;
+    // hunters and gatherers who have lived here for generations: they keep fire, knap stone, twist
+    // cord, cook, and know the plants, the snares and the spear
+    for (const id of BAND_KNOWS) c.techs[id] = true;
+    const st = foundSettlement(s, q.x, q.y, c.id, null);
+    st.nomad = true;
+    st.lastMove = 0;
+    st.trail = [];
+    st.food = 40;
+    st.wood = 6;
+    // a few families and a grandparent or two
+    const size = 14 + Math.floor(rnd(s) * 8);
+    let n = 0;
+    while (n < size) {
+      if (n && rnd(s) < 0.12) {
+        addPerson(s, rnd(s) < 0.6 ? 'f' : 'm', -(45 + Math.floor(rnd(s) * 15)) * YEAR, null, null, st.id).gen = 1;
+        n++;
+        continue;
+      }
+      const wa = 18 + Math.floor(rnd(s) * 18), ha = wa + 1 + Math.floor(rnd(s) * 5);
+      const wife = addPerson(s, 'f', -wa * YEAR - Math.floor(rnd(s) * YEAR), null, null, st.id), man = addPerson(s, 'm', -ha * YEAR - Math.floor(rnd(s) * YEAR), null, null, st.id);
+      wife.partner = man.id;
+      man.partner = wife.id;
+      wife.gen = man.gen = 1;
+      n += 2;
+      const kids = Math.min(size - n, Math.floor(rnd(s) * Math.min(4, (wa - 16) / 3 + 1)));
+      for (let k = 0; k < kids; k++) {
+        const kid = addPerson(s, rnd(s) < 0.5 ? 'f' : 'm', -Math.floor(rnd(s) * Math.min(14, wa - 16)) * YEAR - Math.floor(rnd(s) * YEAR), wife, man, st.id);
+        wife.children++;
+        man.children++;
+        kid.x = st.x + (rnd(s) - 0.5) * 3;
+        kid.y = st.y + (rnd(s) - 0.5) * 3;
+        n++;
+      }
+    }
+  }
+}
+// Stands of wild wheat and barley: one a few days' walk from where the first pair arrive, and one or
+// two far away. Farming began where they grew. A people far from any learns it much more slowly,
+// unless a neighbour who farms teaches them.
+const FAR_GRAIN = 2.5;
+function wildGrain(s) {
+  const far = [];
+  for (let k = 0; k < 800; k++) {
+    const x = 10 + Math.floor(hash(k, 27, s.seed + 64) * (W - 20)), y = 10 + Math.floor(hash(k, 28, s.seed + 64) * (H - 20));
+    if (s.tiles[idx(x, y)] !== T.GRASS) continue;
+    const v = landValue(s, x, y);
+    if (v <= 0) continue;
+    const d = Math.hypot(x - s.start.x, y - s.start.y);
+    if (d > 70) far.push({ x, y, v });
+  }
+  far.sort((p, q) => q.v - p.v);
+  const out = [];
+  for (const q of far) {
+    if (out.length >= 2) break;
+    if (out.every((o) => Math.hypot(o.x - q.x, o.y - q.y) > 60)) out.push(q);
+  }
+  return out.map((q) => ({ x: q.x, y: q.y, r: 12 }));
+}
+// The first villages grew up where wild wheat and barley stood thick enough to live on: where the
+// spirit's own band settles for good, such a stand grows, if none is near already.
+function grainHome(s, st, c) {
+  if (!s.grainLands || s.grainHome) return;
+  s.grainHome = true;
+  if (nearGrain(s, c)) return;
+  let best = null;
+  for (let k = 0; k < 60; k++) {
+    const a = hash(k, 29, s.seed) * Math.PI * 2, r = 3 + hash(k, 30, s.seed) * 8;
+    const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
+    if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.GRASS) continue;
+    best = { x, y, r: 12 };
+    break;
+  }
+  if (!best) best = { x: Math.floor(st.x), y: Math.floor(st.y), r: 12 };
+  s.grainLands.push(best);
+  log(s, `Wild wheat and barley stand thick around ${st.name}: one reason the band stayed. They gather its grain, and in time they may learn to sow it.`, 'tech');
+  c.grainSeen = true;
+}
+function grainPull(s, x, y) {
+  let m = 1;
+  for (const g of s.grainLands || []) {
+    const d = Math.hypot(g.x - x, g.y - y);
+    if (d < GRAIN_SEEN) m = Math.max(m, d <= g.r ? 1.8 : 1 + 0.8 * (GRAIN_SEEN - d) / (GRAIN_SEEN - g.r));
+  }
+  return m;
+}
+const GRAIN_SEEN = 45;
+function nearGrain(s, c) {
+  if (!s.grainLands) return true; // a world from before: grain everywhere, as it was
+  return s.settlements.some((t) => t.clan === c.id && t.pop && s.grainLands.some((g) => Math.hypot(g.x - t.x, g.y - t.y) <= g.r + 14));
+}
+const costOf = (s, c, t) => t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1);
+// the player's own people: everyone not of a stranger band (or a people sprung from one)
+const isMine = (c) => !!c && !c.stranger;
+const minePeople = (s) => s.people.filter((p) => isMine(s.clans[(s.settlements[p.settle - 1] || {}).clan - 1]));
 
 // ---------- settlements and clans ----------
 const PLACE_A = ['Ash', 'Bel', 'Cor', 'Dun', 'El', 'Fen', 'Gar', 'Hol', 'Ir', 'Kel', 'Lor', 'Mar', 'Nor', 'Os', 'Pell', 'Rav', 'Sel', 'Tor', 'Ul', 'Ves', 'Wyn', 'Yar'];
@@ -582,6 +701,7 @@ function newClan(s, parent) {
   }
   const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
   const from = parent && s.clans[parent - 1];
+  if (from && from.stranger) c.stranger = true;
   if (from) {
     // they are still the same people, with the same tongue, until the years make them strangers
     c.folk = folkOfClan(from);
@@ -1040,6 +1160,7 @@ function walk(s, p, tx, ty) {
   }
   // a moving target can pull the straight way over water after the route was planned: plan again
   if (!p.path.length && s.tiles[idx(Math.floor(nx), Math.floor(ny))] === T.WATER && s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] !== T.WATER && !canBoat(kp(s, p))) {
+    p.steer = 0; // a sidestep onto a track must never lead into the water: go straight again
     if (p.wetWait > s.tick) return false;
     p.path = findPath(s, p.x, p.y, tx, ty, false) || [];
     if (!p.path.length) p.wetWait = s.tick + 20; // no dry way there: wait a while before looking again
@@ -2562,6 +2683,7 @@ function conflictDay(s) {
       rel.t = Math.max(0, Math.min(1, rel.t + dt));
       if (rel.t < 0.6 || s.tick < rel.truce || rnd(s) > 0.3) continue;
       if (!a.techs.canoes && !b.techs.canoes && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
+      if (Math.min(A.pop, B.pop) < 10 && !isState(a) && !isState(b)) continue; // a handful of people moves off rather than fight
       // the bolder, stronger side strikes first
       const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
@@ -3190,6 +3312,7 @@ function spawnHorde(s) {
   if (!at) return null;
   const c = newClan(s, null);
   c.steppe = true;
+  c.stranger = true;
   c.folk = c.id;
   // everything hunters know, and the herder's arts
   for (const t of TECHS) if (t.era <= 1 && t.id !== 'canoes') c.techs[t.id] = true;
@@ -7924,12 +8047,16 @@ function moveBands(s) {
       continue;
     }
     const kx = clanOfSt(s, st);
-    if (st.pop >= SETTLE_POP) {
+    if (st.pop >= (kx.stranger ? 26 : SETTLE_POP)) {
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
-      log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
-      histMark(s, 'found', `The band settled at ${st.name}`);
+      if (kx.stranger) log(s, `The ${kx.name} have grown to ${st.pop}. They stop wandering and settle at ${st.name}.`, 'found');
+      else {
+        log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
+        histMark(s, 'found', `The band settled at ${st.name}`);
+        grainHome(s, st, kx);
+      }
       continue;
     }
     const days = (s.tick - (st.lastMove || 0)) / DAY;
@@ -7945,7 +8072,8 @@ function moveBands(s) {
       if (v <= 0) continue;
       // fresh ground with ripe berries, and not straight back to where they just were
       const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
-      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back;
+      // wide stands of wild grain feed a band for weeks: they come back to them, and in time they stay
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y);
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
@@ -7961,6 +8089,17 @@ function moveBands(s) {
 
 function dailyEvents(s) {
   const pop = s.people.length;
+  if (s.peopled) {
+    s.minePop = minePeople(s).length;
+    // the spirit's own people are gone: it watches over the largest people left instead
+    if (!s.minePop && s.people.length) {
+      const live = livingClans(s), size = (c) => s.settlements.reduce((n, t) => n + (t.clan === c.id ? t.pop : 0), 0);
+      const c = live.reduce((a, b) => (size(b) > size(a) ? b : a));
+      for (const k of s.clans) if (k === c || k.parent === c.id) k.stranger = false;
+      s.minePop = minePeople(s).length;
+      log(s, `The last of the spirit's own people are gone. It turns to the ${c.name}, and watches over them now.`, 'start');
+    }
+  }
   const fertile = s.fertilityUntil > s.tick ? 3 : 1;
   // pairing
   // women marry from 16, men a little later once they can keep a family; widows and widowers marry again
@@ -8028,10 +8167,11 @@ function dailyEvents(s) {
   }
   // a small people left with fewer than two women or men of an age to have children cannot go on:
   // a family from another band that has broken up joins them, as small bands really did
-  if (s.people.length && s.people.length < 30 && !(s.lastRescue > s.tick - DAY * 2)) {
-    const adults = (sex, lo, hi) => s.people.filter((p) => p.sex === sex && ageYears(s, p) >= lo && ageYears(s, p) <= hi).length;
+  const ours = s.peopled ? minePeople(s) : s.people;
+  if (ours.length && ours.length < 30 && !(s.lastRescue > s.tick - DAY * 2)) {
+    const adults = (sex, lo, hi) => ours.filter((p) => p.sex === sex && ageYears(s, p) >= lo && ageYears(s, p) <= hi).length;
     if (adults('f', 16, 38) < 2 || adults('m', 16, 50) < 2) {
-      const st = s.settlements.filter((t) => t.pop).reduce((a, b) => (b.pop > a.pop ? b : a));
+      const st = s.settlements.filter((t) => t.pop && (!s.peopled || isMine(s.clans[t.clan - 1]))).reduce((a, b) => (b.pop > a.pop ? b : a));
       const ma = 20 + Math.floor(rnd(s) * 10), fa = 18 + Math.floor(rnd(s) * 10);
       const man = addPerson(s, 'm', s.tick - ma * YEAR, null, null, st.id), wife = addPerson(s, 'f', s.tick - fa * YEAR, null, null, st.id);
       man.partner = wife.id;
@@ -8052,17 +8192,41 @@ function dailyEvents(s) {
   // wanderers: lonely adults with no possible partner attract newcomers; well-fed tribes attract more
   for (const st of s.settlements) {
     if (!st.pop) continue;
-    const lonely = s.people.filter((p) => p.settle === st.id && !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
-    let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
+    let lonely = s.people.filter((p) => p.settle === st.id && !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
+    // in a peopled land only those with nobody to marry at home look abroad (brothers and sisters cannot wed)
+    if (s.peopled) lonely = lonely.filter((p) => !lonely.some((o) => o.sex !== p.sex && !kin(s, p, o)));
+    // in a peopled land nobody comes from nowhere: someone moves only to marry, or to a place known to eat well
+    let joinChance = s.peopled ? (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.002 : 0) : 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
     if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
     const k = st.nomad ? 0 : crowdOf(s, st);
     joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(pop);
     // a tiny people is part of a wider web of bands that trade members; the fewer they are, the more often someone comes
-    if (pop < 12) joinChance += 0.05 * (12 - pop) / 12;
+    const cpop = s.peopled ? s.settlements.reduce((n, t) => n + (t.clan === st.clan ? t.pop : 0), 0) : pop;
+    if (cpop < 12) joinChance += 0.05 * (12 - cpop) / 12;
     if (rnd(s) >= joinChance) continue;
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
+    if (s.peopled) {
+      // a young man or woman of a neighbouring people, come to marry or to live among them
+      const q = joinFrom(s, st, want);
+      if (q) {
+        const from = s.settlements[q.settle - 1];
+        cancel(q);
+        q.carry = null;
+        q.settle = st.id;
+        q.home = null;
+        q.job = null;
+        q.came = { from: from.clan, at: s.tick };
+        wedNewcomer(s, q, lonely);
+        teachBy(s, q, s.clans[from.clan - 1], s.clans[st.clan - 1]);
+        s.joined = (s.joined || 0) + 1;
+        log(s, `${q.name} of the ${s.clans[from.clan - 1].name} left ${from.name} for ${st.name}${lonely.length ? ', to marry' : ''}.`, 'join');
+        continue;
+      }
+      // nobody on this land to wed: now and then one comes from a band beyond the hills, off the map
+      if (!lonely.length || rnd(s) >= BEYOND_WED) continue;
+    }
     const age = 17 + Math.floor(rnd(s) * 12);
     const n = addPerson(s, want, s.tick - age * YEAR - Math.floor(rnd(s) * YEAR), null, null, st.id);
     // they walk in from somewhere on the same land
@@ -8080,7 +8244,11 @@ function dailyEvents(s) {
     }
     n.gen = 1;
     s.joined = (s.joined || 0) + 1;
-    log(s, `${n.name}, a wanderer, saw the smoke of ${st.name} and joined.`, 'join');
+    if (s.peopled) {
+      n.came = { from: 0, at: s.tick };
+      wedNewcomer(s, n, lonely);
+      log(s, `${n.name} came from a band beyond the hills to marry into ${st.name}.`, 'join');
+    } else log(s, `${n.name}, a wanderer, saw the smoke of ${st.name} and joined.`, 'join');
   }
   // conception
   for (const p of s.people) {
@@ -8195,6 +8363,7 @@ function dailyEvents(s) {
   siegeDay(s);
   tributeDay(s);
   rejoinDay(s);
+  fuseBands(s);
   driftDay(s);
   rulersDay(s);
   beliefDay(s);
@@ -8832,6 +9001,30 @@ function birth(s, mother) {
   }
   if (rnd(s) < birthRisk(kx, s.people.some((p) => p.job === 'healer' && p.settle === mother.settle))) die(s, mother, 'childbirth');
 }
+// someone of another people, unmarried and young, from a place of at least eight within a long walk
+function joinFrom(s, st, sex) {
+  let best = null, bd = 100;
+  const spare = {};
+  for (const p of s.people) {
+    if (p.sex !== sex || p.partner || p.outlaw || p.unfree || p.settle === st.id) continue;
+    if (p.came && s.tick - p.came.at < CAME_STAY) continue; // newly come: they stay and wed where they came to
+    const a = ageYears(s, p);
+    if (a < 16 || a > 35) continue;
+    const t = s.settlements[p.settle - 1];
+    if (!t || t.clan === st.clan || t.pop < 8) continue;
+    const c = s.clans[t.clan - 1];
+    if (c.ruler === p.id || (c.nobles || []).includes(p.id)) continue;
+    // one with nobody to marry at home goes most readily; one who could wed at home goes only now and then
+    if (spare[t.id] === undefined) spare[t.id] = s.people.filter((o) => o.settle === t.id && !o.partner && !o.unfree && o.sex !== sex && ageYears(s, o) >= 16 && ageYears(s, o) < 45);
+    const free = !spare[t.id].some((o) => !kin(s, p, o));
+    const d = Math.hypot(t.x - st.x, t.y - st.y) * (free ? 1 : 2.5);
+    if (d < bd) {
+      bd = d;
+      best = p;
+    }
+  }
+  return best;
+}
 // a living grandmother of working age in the same place
 function granny(s, p) {
   for (const id of [p.mother, p.father]) {
@@ -8887,14 +9080,14 @@ function chooseResearch(s, c) {
   let open = available(c.techs);
   if (!open.length) return null;
   const w = needs(s, c);
-  const min = Math.min(...open.map((t) => t.cost));
-  open = open.filter((t) => t.cost <= min * 4); // a small tribe does not chase ideas far beyond its reach
+  const min = Math.min(...open.map((t) => costOf(s, c, t)));
+  open = open.filter((t) => costOf(s, c, t) <= min * 4); // a small tribe does not chase ideas far beyond its reach
   // ideas people already had make a technology more tempting
   // something another group already knows will likely reach them anyway: better to work on something new
   const others = livingClans(s).filter((o) => o !== c);
   const scored = open.map((t) => ({
     t,
-    w: Math.pow(w[t.need], 2) * Math.pow(min / t.cost, 2) * (1 + (4 * (c.insight[t.id] || 0)) / t.cost) * (others.some((o) => o.techs[t.id]) ? 0.3 : 1),
+    w: Math.pow(w[t.need], 2) * Math.pow(min / costOf(s, c, t), 2) * (1 + (4 * (c.insight[t.id] || 0)) / costOf(s, c, t)) * (others.some((o) => o.techs[t.id]) ? 0.3 : 1),
   }));
   const total = scored.reduce((n, o) => n + o.w, 0);
   let r = rnd(s) * total;
@@ -8925,7 +9118,7 @@ function learn(s, c, t, how) {
 function clanResearch(s, c) {
   // enough ideas about something nobody was studying: it is discovered by accident
   for (const t of openOf(c)) {
-    if ((c.insight[t.id] || 0) >= t.cost) {
+    if ((c.insight[t.id] || 0) >= costOf(s, c, t)) {
       learn(s, c, t, `Without meaning to, the ${c.name} stumbled on ${t.name}. ${t.desc}`);
       break;
     }
@@ -8943,8 +9136,9 @@ function clanResearch(s, c) {
     startResearch(c, t);
   }
   const t = BY_ID[c.research.id];
-  if (c.research.progress < t.cost) return;
-  const extra = c.research.progress - t.cost;
+  const cost = costOf(s, c, t);
+  if (c.research.progress < cost) return;
+  const extra = c.research.progress - cost;
   c.research = null;
   learn(s, c, t);
   const next = chooseResearch(s, c);
@@ -8957,8 +9151,88 @@ function checkTech(s) {
 }
 
 // Tribe groups that live near each other, or trade, pick up each other's discoveries.
+// ways of living a neighbour can copy by watching (sown fields, tame herds), and how fast
+const SEEN_WAYS = ['seeds', 'farming', 'husbandry'], SEEN_RATE = 0.05;
+function t0(id) {
+  return id === 'husbandry' ? 'tame herds' : id === 'farming' ? 'sown fields' : 'gathered seed';
+}
+// the lonely one who sent for a newcomer weds them soon after they come
+function wedNewcomer(s, q, lonely) {
+  const mate = lonely.find((o) => o.sex !== q.sex && !o.partner && !kin(s, o, q) && Math.abs(ageYears(s, o) - ageYears(s, q)) < 12 && ageYears(s, o) >= (o.sex === 'f' ? 16 : 18) && ageYears(s, q) >= (q.sex === 'f' ? 16 : 18));
+  if (!mate) return;
+  mate.partner = q.id;
+  q.partner = mate.id;
+  const owned = s.buildings.find((b) => b.built && b.owner === mate.id);
+  q.home = mate.home = owned ? owned.id : null;
+}
+const BEYOND_WED = +(process.env.BEYOND || 0);
+// what a newcomer from another people teaches the people they marry into: most often a way they can see used
+function teachBy(s, q, from, to) {
+  const can = openOf(to).filter((t) => from.techs[t.id]);
+  if (!can.length || rnd(s) > MARRY_TEACH) return;
+  const t = can.find((x) => SEEN_WAYS.includes(x.id)) || pick(s, can);
+  learn(s, to, t, `${q.name}, who came from the ${from.name}, taught the ${to.name} ${t.name}.`);
+}
+const MARRY_TEACH = 0.3, CAME_STAY = YEAR * 3;
+// A band too small to live on its own (a few hunters and their families) breaks up, and its families
+// go to live among the nearest people who will take them, bringing what they know.
+function fuseBands(s) {
+  if (!s.peopled) return;
+  for (const c of livingClans(s)) {
+    if (isMine(c) || s.tick - (c.founded || 0) < DAY * 3) continue;
+    if (c.parent && livingClans(s).includes(s.clans[c.parent - 1])) continue; // a daughter people goes home instead
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop);
+    const pop = mine.reduce((n, t) => n + t.pop, 0);
+    if (pop >= FUSE_POP || rnd(s) > 0.25) continue;
+    const from = mine[0], region = regionAt(s, from.x, from.y);
+    let to = null, bd = FUSE_R;
+    for (const t of s.settlements) {
+      if (!t.pop || t.clan === c.id || t.pop < 6) continue;
+      const r = s.rel && s.rel[relKey(c, clanOfSt(s, t))];
+      if (r && r.t >= 0.6) continue;
+      if (!c.techs.canoes && regionAt(s, t.x, t.y) !== region) continue;
+      const d = Math.hypot(t.x - from.x, t.y - from.y);
+      if (d < bd) {
+        bd = d;
+        to = t;
+      }
+    }
+    if (!to) continue;
+    const host = clanOfSt(s, to);
+    const ids = new Set(mine.map((t) => t.id));
+    let n = 0;
+    for (const q of s.people) {
+      if (!ids.has(q.settle)) continue;
+      cancel(q);
+      q.settle = to.id;
+      q.home = null;
+      q.job = null;
+      q.path = null;
+      q.carry = null;
+      q.came = { from: c.id, at: s.tick };
+      n++;
+    }
+    c.ruler = null;
+    for (let k = 0; k < 2; k++) {
+      const can = openOf(host).filter((t) => c.techs[t.id]);
+      if (!can.length) break;
+      const t = can.find((x) => SEEN_WAYS.includes(x.id)) || pick(s, can);
+      learn(s, host, t, `The newcomers from the ${c.name} taught the ${host.name} ${t.name}.`);
+    }
+    log(s, `The last ${n} of the ${c.name}, too few to live on their own, went to live among the ${host.name} at ${to.name}.`, 'join');
+    histMark(s, 'move', `The last of the ${c.name} joined the ${host.name}`);
+  }
+}
+const FUSE_POP = 7, FUSE_R = 90;
 function spreadKnowledge(s) {
   const live = livingClans(s);
+  if (s.grainLands) for (const c of live) {
+    if (c.grainSeen || c.techs.farming || !nearGrain(s, c)) continue;
+    c.grainSeen = true;
+    const g = s.grainLands.find((q) => s.settlements.some((t) => t.clan === c.id && t.pop && Math.hypot(q.x - t.x, q.y - t.y) <= q.r + 14));
+    const t = g && s.settlements.filter((t) => t.clan === c.id && t.pop).sort((p, q) => Math.hypot(p.x - g.x, p.y - g.y) - Math.hypot(q.x - g.x, q.y - g.y))[0];
+    log(s, `The ${c.name} came upon wide stands of wild wheat and barley${t ? ` near ${t.name}` : ''}. They gather its grain, and in time they may learn to sow it.`, 'tech');
+  }
   for (const a of live) {
     for (const b of live) {
       if (a === b) continue;
@@ -8969,7 +9243,14 @@ function spreadKnowledge(s) {
       const contact = (1 - d / reach) * (a.techs.barter && b.techs.barter ? 2 : 1) * (b.techs.writing ? 1.5 : 1);
       // b can learn something a knows, if b already knows what it builds on
       const can = openOf(b).filter((t) => a.techs[t.id]);
-      if (!can.length || rnd(s) > 0.004 * contact) continue;
+      if (!can.length) continue;
+      // fields and flocks are there for any neighbour to see: within a few generations of meeting, they copy them
+      const seen = s.peopled && can.find((t) => SEEN_WAYS.includes(t.id));
+      if (seen && rnd(s) < SEEN_RATE * contact) {
+        learn(s, b, seen, `The ${b.name} saw the ${t0(seen.id)} of the ${a.name} and took up ${seen.name}.`);
+        continue;
+      }
+      if (rnd(s) > 0.004 * contact) continue;
       const t = pick(s, can);
       learn(s, b, t, `The ${b.name} learned ${t.name} from the ${a.name}.`);
     }
@@ -9199,6 +9480,12 @@ function step(s) {
       }
     }
     if (p.sick && sickTick(s, p, kx)) continue;
+    // someone far out and starving eats what they carry home before they starve beside it
+    if (p.hunger <= 5 && p.carry && p.carry.kind === 'food' && p.carry.n >= 1) {
+      p.carry.n -= 1;
+      p.hunger += 12 * fxOf(kx).meal;
+      if (p.carry.n < 1) p.carry = null;
+    }
     if (p.hunger <= 0) {
       p.hunger = 0;
       p.health -= 0.35 * K;
@@ -9240,7 +9527,7 @@ function step(s) {
   }
 
   // faith from believers
-  const f = 0.008 * Math.sqrt(s.people.length) * (1 + 0.2 * lvl(s, 'devotion')) * (0.7 + 0.006 * (s.piety ?? 50)); // faith comes from the devout
+  const f = 0.008 * Math.sqrt(s.peopled ? s.minePop ?? s.people.length : s.people.length) * (1 + 0.2 * lvl(s, 'devotion')) * (0.7 + 0.006 * (s.piety ?? 50)); // faith comes from the devout
   s.faith += f;
   s.faithEarned += f;
 }
@@ -9314,7 +9601,7 @@ function roadView(s, t) {
 function economyView(s, clanId) {
   const live = livingClans(s);
   const popOf = (k) => s.settlements.reduce((n, t) => n + (t.clan === k.id ? t.pop : 0), 0);
-  const c = s.clans[(clanId || 0) - 1] && live.includes(s.clans[clanId - 1]) ? s.clans[clanId - 1] : live.slice().sort((a, b) => popOf(b) - popOf(a))[0] || s.clans[0];
+  const c = s.clans[(clanId || 0) - 1] && live.includes(s.clans[clanId - 1]) ? s.clans[clanId - 1] : (live.some(isMine) ? live.filter(isMine) : live).slice().sort((a, b) => popOf(b) - popOf(a))[0] || s.clans[0];
   const sts = s.settlements.filter((t) => t.clan === c.id && t.pop);
   const ids = new Set(sts.map((t) => t.id));
   const adults = s.people.filter((p) => ids.has(p.settle) && ageYears(s, p) >= 16);
@@ -9508,13 +9795,14 @@ function snapshot(s) {
   // the side panel follows the largest tribe group; the tech screen can show any of them
   const clanPop = (c) => s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0);
   const live = livingClans(s);
-  const main = live.length ? live.reduce((a, b) => (clanPop(b) > clanPop(a) ? b : a)) : s.clans[0];
+  const pool = live.some(isMine) ? live.filter(isMine) : live;
+  const main = pool.length ? pool.reduce((a, b) => (clanPop(b) > clanPop(a) ? b : a)) : s.clans[0];
   const view = (c) => {
     const r = c.research && BY_ID[c.research.id];
     const known = TECHS.filter((t) => c.techs[t.id]);
     return {
       clan: c.id, name: c.name, color: c.color, alive: live.includes(c), pop: clanPop(c),
-      research: r ? { id: r.id, name: r.name, desc: r.desc, cost: r.cost, progress: Math.min(r.cost, c.research.progress), era: r.era } : null,
+      research: r ? { id: r.id, name: r.name, desc: r.desc, cost: Math.round(costOf(s, c, r)), progress: Math.min(costOf(s, c, r), c.research.progress), era: r.era, far: costOf(s, c, r) > r.cost } : null,
       known: known.map((t) => t.id),
       insight: Object.fromEntries(openOf(c).filter((t) => c.insight[t.id]).map((t) => [t.id, Math.min(1, c.insight[t.id] / t.cost)])),
       era: ERAS[known.reduce((n, t) => Math.max(n, t.era), 0)],
@@ -9522,7 +9810,8 @@ function snapshot(s) {
     };
   };
   const mv = view(main);
-  const adults = s.people.filter((p) => ageYears(s, p) >= 16).length;
+  const mineL = s.peopled ? minePeople(s) : s.people, mineN = mineL.length;
+  const adults = mineL.filter((p) => ageYears(s, p) >= 16).length;
   // what the largest group's people do for a living, and what it has in store
   const jobs = {}, jobIO = {};
   for (const p of s.people) {
@@ -9544,9 +9833,10 @@ function snapshot(s) {
   const homeWealth = new Map();
   for (const p of s.people) if (p.home) homeWealth.set(p.home, (homeWealth.get(p.home) || 0) + (p.wealth || 0));
   return {
+    grain: s.grainLands || null, // wild grain stands: one can appear where the band settles
     seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
-    pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
+    pop: mineN, world: s.people.length, joined: s.joined || 0, adults, children: mineN - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
     settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
     raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0]),
@@ -9594,7 +9884,7 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s) };
+  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
 }
 
 function takeDirty(s) {

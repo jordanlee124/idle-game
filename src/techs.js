@@ -59,7 +59,7 @@ const TECHS = [
   { id: 'seeds', learnBy: ['forage'], spark: 'saw grass sprouting where seeds had spilled from a basket.', era: 2, name: 'Seed gathering', cost: 180, req: ['plantlore', 'digging'], need: 'food',
     desc: 'Wild grass seeds are saved, and some are dropped near camp. Bushes regrow faster.', fx: { regrow: 1.3 } },
   { id: 'farming', learnBy: ['forage', 'till'], spark: 'pushed seeds into turned earth and waited.', era: 2, name: 'Farming', cost: 260, req: ['seeds'], need: 'food',
-    desc: 'Fields of grain are cleared and sown around each settlement. Villages can grow much larger.', fx: { split: 6 } },
+    desc: 'Fields of grain are cleared and sown around each settlement. Villages can grow much larger. Farming begins where wild grain grows: a people with none on its land takes far longer to work it out, unless a neighbour who farms teaches them.', fx: { split: 6 } },
   { id: 'pottery', learnBy: ['socialize', 'build'], spark: 'found that clay left in the fire turned hard as stone.', era: 2, name: 'Pottery', cost: 240, req: ['fire', 'digging'], need: 'food',
     desc: 'Fired clay pots keep food from rot and pests.', fx: { spoil: 0.6, split: 2 } },
   { id: 'grinding', learnBy: ['farm'], spark: 'crushed grain between two flat stones into soft flour.', era: 2, name: 'Grinding stones', cost: 280, req: ['seeds', 'knapping'], need: 'food',

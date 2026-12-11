@@ -11,11 +11,25 @@ function run(s, ticks) {
 test('a new tribe starts with two adult partners and knows nothing, not even fire', () => {
   const s = S.newTribe(T0, 42);
   assert.deepStrictEqual(s.clans[0].techs, {});
-  assert.strictEqual(s.people.length, 2);
-  const [a, b] = s.people;
+  const own = s.people.filter((p) => s.settlements[p.settle - 1].clan === 1);
+  assert.strictEqual(own.length, 2);
+  const [a, b] = own;
   assert.strictEqual(a.partner, b.id);
   assert.ok(S.ageYears(s, a) >= 18);
   assert.notStrictEqual(a.sex, b.sex);
+});
+
+test('other bands of strangers already live on the land, far from the two', () => {
+  const s = S.newTribe(T0, 42);
+  const bands = s.clans.filter((c) => c.stranger);
+  assert.ok(bands.length >= 3);
+  const home = s.settlements.find((t) => t.clan === 1);
+  for (const c of bands) {
+    const t = s.settlements.find((x) => x.clan === c.id);
+    assert.ok(t.pop >= 10 && Math.hypot(t.x - home.x, t.y - home.y) >= 50);
+    assert.ok(c.techs.fire, 'a band already keeps fire');
+  }
+  assert.ok(s.grainLands.length >= 1);
 });
 
 test('same seed gives the same history', () => {
