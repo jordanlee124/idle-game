@@ -1326,6 +1326,168 @@ function erodeField(s, c, i) {
   const loss = 1.2 * (0.25 + slopeOf(s, x, y)) * (1 - Math.min(1, treeCover(s, x, y) * 3)) * (c.techs.plough ? 1.5 : 1) * Math.pow(0.8, lvl(s, 'roots'));
   e[i] = Math.min(100, +(e[i] + loss).toFixed(1));
 }
+// ---- salt and flood ----
+// Water led onto the fields soaks in and dries off, leaving its salts behind. Where the land is flat
+// and the water stands near the surface it cannot drain away, so every irrigated harvest leaves a
+// little more salt; on sloping ground and fields far from the water (which the ditches cannot reach)
+// little or none builds up. Salty fields bear less; once the salt is bad, farmers sow barley instead
+// of wheat because it bears salt better, and fields that turn white are given up. Salt washes out
+// only slowly, over generations of lying fallow, or with the floods.
+// Floods: where the woods on the hills around a place have been cut, the rain runs straight off the
+// bare slopes, so the rivers rise more often and higher, washing out crops and sweeping away houses
+// by the water. Floodwater also leaves fresh silt on the fields and washes salt out of them.
+const SALT_GAIN = 1.5, SALT_QUIT = 55, SALT_TILL = 25, SALT_SEEN = 15;
+function saltOf(s) {
+  if (!s.salt || s.salt.length !== W * H) s.salt = new Array(W * H).fill(0);
+  return s.salt;
+}
+const saltAt = (s, i) => (s.salt ? s.salt[i] || 0 : 0);
+// what a field still bears for its salt: barley bears it better than wheat
+const saltYield = (s, st, i) => Math.max(0.1, 1 - (saltAt(s, i) / 100) * (st && st.barley ? 0.6 : 1));
+function waterNear(s, x, y, r) {
+  let best = Infinity;
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      const tx = x + dx, ty = y + dy;
+      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.WATER) best = Math.min(best, Math.hypot(dx, dy));
+    }
+  return best;
+}
+function saltField(s, c, i) {
+  if (!c.techs.irrigation) return;
+  const x = i % W, y = Math.floor(i / W), d = waterNear(s, x, y, 8);
+  if (d > 8) return; // too far for the ditches: rain-fed
+  const drain = Math.max(0.15, 1.2 - slopeOf(s, x, y) * 1.2) * (d <= 3 ? 1.3 : 1);
+  const a = saltOf(s);
+  a[i] = Math.min(100, +(a[i] + SALT_GAIN * drain).toFixed(1));
+}
+// the woods that stood on the land before anyone cut them (from the seed, like the soil)
+const woodsW = new WeakMap();
+function wildWoods(s) {
+  let w = woodsW.get(s);
+  if (w) return w;
+  w = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
+      const wet = fbm(x * 0.06, y * 0.06, s.seed + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+      if (wet <= 0.63 && fbm(x * 0.09, y * 0.09, s.seed + 23) > 0.56) w[idx(x, y)] = 1;
+    }
+  woodsW.set(s, w);
+  return w;
+}
+// how much of the woods that once stood around a place are still there (1 where there were few)
+function woodsLeft(s, x, y, r = 16) {
+  const w = wildWoods(s);
+  let was = 0, now = 0;
+  x = Math.round(x);
+  y = Math.round(y);
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      const tx = x + dx, ty = y + dy;
+      if (!inMap(tx, ty) || dx * dx + dy * dy > r * r) continue;
+      const i = idx(tx, ty);
+      if (!w[i]) continue;
+      was++;
+      if (s.tiles[i] === T.TREE) now++;
+    }
+  return was >= 20 ? now / was : 1;
+}
+function springFloods(s) {
+  const wetYear = rnd(s) < 0.25; // a wet spring swells every river at once
+  const plain = [];
+  let plainLost = 0, any = false;
+  const owner = landOwner(s), f = fertOf(s);
+  for (const st of s.settlements) {
+    if (!st.pop || st.nomad || waterNear(s, Math.round(st.x), Math.round(st.y), 8) > 8) continue;
+    const bare = 1 - woodsLeft(s, st.x, st.y);
+    if (rnd(s) > (wetYear ? 0.3 + 0.3 * bare : 0.03 + 0.12 * bare)) continue;
+    any = true;
+    const c = clanOfSt(s, st);
+    const severe = wetYear && bare >= 0.35 && rnd(s) < 0.3 * bare; // a flood of a lifetime
+    const reach = 2 + (bare >= 0.35 ? 1 : 0) + (bare >= 0.7 ? 1 : 0);
+    let lost = 0;
+    const R = 26, x0 = Math.round(st.x), y0 = Math.round(st.y);
+    for (let dy = -R; dy <= R; dy++)
+      for (let dx = -R; dx <= R; dx++) {
+        const x = x0 + dx, y = y0 + dy;
+        if (!inMap(x, y)) continue;
+        const i = idx(x, y);
+        if (s.tiles[i] !== T.FIELD || owner[i] !== st.id || waterNear(s, x, y, reach) > reach) continue;
+        // the water leaves fresh silt and carries salt away
+        f[i] = Math.min(100, f[i] + 8);
+        if (s.salt && s.salt[i]) s.salt[i] = Math.max(0, +(s.salt[i] - 12).toFixed(1));
+        if (s.res[i] <= 1) continue;
+        // ditches carry some of it off, though not a great flood
+        if (c.techs.irrigation && rnd(s) < (severe ? 0.3 : 0.6)) continue;
+        s.res[i] = 1;
+        s.dirty.push(i);
+        lost++;
+      }
+    st.floods = (st.floods || 0) + 1;
+    if (!severe) {
+      if (lost || plain.length < 40) plain.push(st.name);
+      plainLost += lost;
+      continue;
+    }
+    // a great flood: houses by the water are swept away, and someone may drown
+    const homes = s.buildings.filter((b) => b.built && b.settle === st.id && (!b.type || b.type === 'hut') && !b.fire && waterNear(s, Math.floor(b.x), Math.floor(b.y), 2) <= 1.5);
+    let swept = 0;
+    for (const b of homes) {
+      if (swept >= 3 || rnd(s) > 0.4) continue;
+      b.built = false;
+      b.wood = 0;
+      b.work = 0;
+      swept++;
+    }
+    let drowned = null;
+    if (rnd(s) < 0.3) {
+      const here = s.people.filter((p) => p.settle === st.id);
+      drowned = here.length ? here[Math.floor(rnd(s) * here.length)] : null;
+      if (drowned) die(s, drowned, 'drowned in a flood');
+    }
+    const what = [lost ? `${lost} field${lost > 1 ? 's' : ''} washed out` : '', swept ? `${swept} house${swept > 1 ? 's' : ''} swept away` : ''].filter(Boolean).join(' and ');
+    if (!what && !drowned) {
+      plain.push(st.name);
+      continue;
+    }
+    log(s, `A great flood at ${st.name}. With the woods on the hills around it cut down, the rain ran straight off the bare slopes and the river rose higher than anyone remembered${what ? `: ${what}` : ''}${drowned ? `, and ${drowned.name} drowned` : ''}.`, 'weather');
+    histMark(s, 'land', `Great flood at ${st.name}`);
+  }
+  if (any) s.weather = { kind: 'flood', until: s.tick + Math.floor(DAY * 0.5) };
+  if (plain.length) {
+    const where = plain.length <= 3 ? plain.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${plain.slice(0, 2).join(', ')} and ${plain.length - 2} other places`;
+    log(s, `Spring floods. The rivers rose at ${where}${plainLost ? ` and ${plainLost} field${plainLost > 1 ? 's were' : ' was'} washed out, though the water left fresh silt behind` : ', leaving fresh silt on the fields'}.`, 'weather');
+  }
+}
+// once a day: salt washes slowly out of land left fallow; each place's fields and woods are taken stock of
+function saltDay(s) {
+  if (s.salt) {
+    const a = s.salt;
+    for (let i = 0; i < a.length; i++) if (a[i] && s.tiles[i] !== T.FIELD) a[i] = a[i] <= 0.1 ? 0 : +(a[i] - 0.1).toFixed(1);
+  }
+  const owner = landOwner(s), sum = {}, n = {};
+  if (s.salt) for (let i = 0; i < W * H; i++) {
+    if (s.tiles[i] !== T.FIELD || !owner[i]) continue;
+    sum[owner[i]] = (sum[owner[i]] || 0) + s.salt[i];
+    n[owner[i]] = (n[owner[i]] || 0) + 1;
+  }
+  for (const st of s.settlements) {
+    if (!st.pop || st.nomad) continue;
+    const first = st.woods == null;
+    st.woods = Math.round(woodsLeft(s, st.x, st.y) * 100);
+    if (first && st.woods <= 30) st.bareTold = true; // cut long ago, before anyone thought to say so
+    if (st.woods <= 30 && !st.bareTold && st.fields > 0) {
+      st.bareTold = true;
+      log(s, `The woods around ${st.name} are nearly all cut. With nothing to hold it, the rain runs straight off the hills, carrying the soil with it, and the river floods more often.`, 'hurt');
+    }
+    st.salty = n[st.id] >= 4 ? Math.round(sum[st.id] / n[st.id]) : 0;
+    if (st.salty >= 20 && !st.barley) {
+      st.barley = true;
+      log(s, `The farmers of ${st.name} now sow barley instead of wheat. Barley bears the salt in their fields better, though its bread is coarser.`, 'farm');
+    }
+  }
+}
 // the soil a tile has left: its natural richness less what has washed away
 // ---- foot traffic ----
 // Every step wears the ground a little. Where people keep walking the grass dies back to a bare
@@ -1351,7 +1513,12 @@ function wearDay(s) {
 function erodeView(s) {
   const e = s.erode, out = [];
   if (!e) return out;
-  for (let i = 0; i < e.length; i++) if (e[i] >= 15) out.push(i, e[i] < 35 ? 1 : e[i] < 60 ? 2 : 3);
+  const a = s.salt;
+  for (let i = 0; i < e.length; i++) {
+    // salt crust (4-6) shows over washed-out soil
+    if (a && a[i] >= SALT_SEEN) out.push(i, a[i] < 30 ? 4 : a[i] < SALT_QUIT ? 5 : 6);
+    else if (e[i] >= 15) out.push(i, e[i] < 35 ? 1 : e[i] < 60 ? 2 : 3);
+  }
   return out;
 }
 // the worn tiles the map shows: [tile, level 1-4, ...]
@@ -1739,7 +1906,7 @@ function tileYield(s, c, fx, i, soil, fert, fishy) {
     y += 0.02 * (K > 0.5 ? Math.min(1, (s.game ? s.game[b] : K) / K) : 0);
   }
   if (t === T.GRASS || t === T.FIELD) {
-    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) + (c.techs.husbandry ? 0.008 : 0);
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) + (c.techs.husbandry ? 0.008 : 0);
     else y += 0.012;
   }
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
@@ -2315,7 +2482,7 @@ function rebellion(s, c) {
     delete p.bond;
   }
   const killed = rnd(s) < 0.4;
-  if (killed) die(s, r, 'the uprising');
+  if (killed) die(s, r, 'wounds taken in the uprising');
   c.ruler = leader.id;
   c.rulerSince = s.tick;
   c.rulerTrait = traitOf(s, leader);
@@ -3316,7 +3483,7 @@ function decide(s, p) {
   if (kx.techs.farming && !st.nomad) {
     if (st.fields < Math.ceil((pop / 2) * fxOf(kx).fieldsPer) + 2) {
       options.push({ w: 0.8, type: 'till', make: () => {
-        const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && fertOf(s)[i] >= 60 && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
+        const spot = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 4 && fertOf(s)[i] >= 60 && saltAt(s, i) < SALT_TILL && !inTown(s, x, y) && !onRoad(s, x, y) && !s.buildings.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) && !claimed.has(i), 20 + (planOf(s, st) ? planOf(s, st).R + 3 : 0));
         return spot && { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i };
       } });
     }
@@ -3603,11 +3770,22 @@ function act(s, p, task) {
         if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1), field: task.i };
+          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1) * saltYield(s, st, task.i), field: task.i };
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
           f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10));
           erodeField(s, kx, task.i);
-          if (f[task.i] < 35) {
+          saltField(s, kx, task.i);
+          if (saltAt(s, task.i) >= SALT_QUIT) {
+            // the ground has turned white: given up until the salt washes out
+            setTile(s, task.i, T.GRASS, 0);
+            st.fields = Math.max(0, (st.fields || 0) - 1);
+            st.saltLost = (st.saltLost || 0) + 1;
+            if (!st.saltTold) {
+              st.saltTold = true;
+              log(s, `The fields of ${st.name} are turning white with salt. Water led onto them year after year has left its salts behind, and the worst are given up.`, 'hurt');
+              histMark(s, 'land', `Salt in the fields of ${st.name}`);
+            }
+          } else if (f[task.i] < 35) {
             // worn out: left fallow to recover
             setTile(s, task.i, T.GRASS, 0);
             st.fields = Math.max(0, (st.fields || 0) - 1);
@@ -4576,23 +4754,10 @@ function seasonWeather(s) {
   } else if (se === 3 && rnd(s) < 0.18 * (1 - 0.1 * lvl(s, 'rains'))) {
     s.weather = { kind: 'harsh', until: s.tick + DAY };
     log(s, 'A harsh winter. Snow lies deep and the cold is bitter.', 'weather');
-  } else if (se === 0 && rnd(s) < 0.12) {
-    s.weather = { kind: 'flood', until: s.tick + Math.floor(DAY * 0.5) };
-    // fields close to water lose their crops; ditches drain some of it away
-    let lost = 0;
-    for (let i = 0; i < s.tiles.length; i++) {
-      if (s.tiles[i] !== T.FIELD || s.res[i] <= 1) continue;
-      const x = i % W, y = (i / W) | 0;
-      let wet = false;
-      for (let dy = -2; dy <= 2 && !wet; dy++) for (let dx = -2; dx <= 2; dx++) if (inMap(x + dx, y + dy) && s.tiles[idx(x + dx, y + dy)] === T.WATER) { wet = true; break; }
-      if (!wet) continue;
-      const near = s.settlements.filter((t) => t.pop).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
-      if (near && clanOfSt(s, near).techs.irrigation && rnd(s) < 0.6) continue;
-      s.res[i] = 1;
-      s.dirty.push(i);
-      lost++;
-    }
-    log(s, lost ? `Spring floods. The rivers rose and ${lost} field${lost > 1 ? 's were' : ' was'} washed out.` : 'Spring floods. The rivers rose, but no fields were lost.', 'weather');
+  }
+  if (se === 0 && s.floodYear !== Math.floor(s.tick / YEAR)) {
+    s.floodYear = Math.floor(s.tick / YEAR);
+    springFloods(s);
   }
 }
 
@@ -4819,6 +4984,7 @@ function dailyEvents(s) {
   watchFish(s);
   gameDay(s);
   erodeDay(s);
+  saltDay(s);
   wearDay(s);
   exploreDay(s);
   soilDay(s);
@@ -5440,7 +5606,7 @@ function die(s, p, cause) {
       q.mourning = s.tick + YEAR; // a year before they marry again
     }
   }
-  log(s, `${p.name} died of ${cause} at ${a}.`, 'death');
+  log(s, `${p.name} ${/^drowned/.test(cause) ? cause : `died of ${cause}`} at ${a}.`, 'death');
   if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
   else {
     const st = stOf(s, p);
@@ -6023,7 +6189,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,

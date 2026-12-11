@@ -165,7 +165,7 @@ body.widget {
 .w-event { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-event.w-alert { color: var(--text); font-weight: 600; }
 .w-event.w-war, .w-event.w-famine, .w-event.w-unrest { color: #f0a08a; }
-.w-event.w-plague { color: #9cc7f2; }
+.w-event.w-plague, .w-event.w-land { color: #9cc7f2; }
 .w-event.w-age, .w-event.w-rule { color: #f2d38a; }
 body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 @keyframes wflash { 0%, 100% { border-color: var(--accent-dim); box-shadow: none; } 50% { border-color: #f2d38a; box-shadow: inset 0 0 18px rgba(242, 211, 138, 0.35); } }

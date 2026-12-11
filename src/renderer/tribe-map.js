@@ -1960,10 +1960,11 @@ const TribeMap = (() => {
     c.height = world.H;
     const g = c.getContext('2d');
     const img = g.createImageData(world.W, world.H);
-    const A = [0, 150, 200, 235];
+    const A = [0, 150, 200, 235, 80, 130, 185];
     for (let k = 0; k < list.length; k += 2) {
       const i = list[k], l = list[k + 1];
-      img.data.set([170, 106, 62, A[l]], i * 4); // raw, reddish subsoil showing through
+      // raw, reddish subsoil showing through; or (4-6) a white crust of salt
+      img.data.set(l >= 4 ? [238, 234, 222, A[l]] : [170, 106, 62, A[l]], i * 4);
     }
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;

@@ -211,6 +211,10 @@ const Economy = (() => {
       if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
       if (t.game != null) top.appendChild(el('span', t.game < 0.25 ? 'e-short' : 'muted', t.game < 0.15 ? 'deer hunted out' : t.game < 0.4 ? 'deer growing scarce' : t.game < 0.7 ? 'some deer' : 'deer plentiful'));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
+      if (t.salty >= 10 || t.saltLost) top.appendChild(el('span', t.salty >= 30 || t.saltLost >= 5 ? 'e-short' : 'muted', `salt in its fields ${t.salty}%${t.barley ? ' · sows barley' : ''}${t.saltLost ? ` · ${t.saltLost} field${t.saltLost > 1 ? 's' : ''} given up to salt` : ''}`));
+      const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
+      if (t.woods != null && t.woods < 60) top.appendChild(el('span', t.woods <= 30 ? 'e-short' : 'muted', `${100 - t.woods}% of the woods around it cut${fl ? ` · ${fl}` : ''}`));
+      else if (fl) top.appendChild(el('span', 'muted', fl));
       if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
@@ -227,6 +231,7 @@ const Economy = (() => {
       list.appendChild(row);
     }
     s.appendChild(list);
+    s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
     box.appendChild(s);
   }
 
