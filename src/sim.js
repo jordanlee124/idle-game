@@ -299,6 +299,56 @@ function lodesOf(s) {
 // farther for each load, wood grows dear, and when it runs out the forge stands cold. Foresters keep
 // coppiced woods near a forge, and wood comes in by trade from places that still have trees.
 const smeltFuel = (c) => (c.techs.iron ? 4 : 2.5);
+// Arms. Before chiefs every man fights with his own hunting spear or bow. Once a people has chiefs
+// and wars, weapons are made for war (spears, swords, shields, helmets): the smiths forge them, the
+// town chest pays for them, and each place keeps arms for its fighting men. A man without them goes
+// to war with an axe or a club, and is worth about half as much. Arms rust and break slowly, are
+// lost with the men who carry them, and are taken by the victors.
+const UNARMED = 0.55;
+function armsDay(s, st, first) {
+  const c = clanOfSt(s, st);
+  const men = c.techs.chiefdom && !st.steppe ? fighters(s, st).length : 0;
+  st.armsWant = Math.round(men * (isState(c) ? 0.8 : 0.4));
+  if (first && st.armsWant) st.arms = st.armsWant * 0.8; // a world from before arms were counted: the men are armed already
+  st.arms = Math.max(0, (st.arms || 0) * 0.995);
+  st.armsMadeDay = st.armsMade || 0;
+  st.armsMade = 0;
+  st.smeltedDay = st.smelted || 0;
+  st.smelted = 0;
+  st.spunDay = +(st.spun || 0).toFixed(1);
+  st.spun = 0;
+  st.wovenDay = st.woven || 0;
+  st.woven = 0;
+  // wool and flax keep a while (moths), yarn longer
+  st.fibre = Math.min((st.fibre || 0) * 0.99, Math.max(10, st.pop * 3));
+  st.yarn = (st.yarn || 0) * 0.995;
+}
+// the share of a body of men with real weapons, from the arms kept in their home places
+function armedMul(s, c, men) {
+  if (!c.techs.chiefdom || c.steppe || !men.length) return 1;
+  const by = new Map();
+  for (const p of men) by.set(p.settle, (by.get(p.settle) || 0) + 1);
+  let armed = 0;
+  for (const [id, n] of by) {
+    const t = s.settlements[id - 1];
+    armed += Math.min(n, t ? t.arms || 0 : 0);
+  }
+  const a = armed / men.length;
+  return a + (1 - a) * UNARMED;
+}
+// the dead lose their weapons, and the winners pick some of them up
+function armsLost(s, dead, c, winnerAt) {
+  if (!c.techs.chiefdom) return;
+  let lost = 0;
+  for (const p of dead) {
+    const t = s.settlements[p.settle - 1];
+    if (t && (t.arms || 0) >= 1) {
+      t.arms -= 1;
+      lost++;
+    }
+  }
+  if (winnerAt && lost) winnerAt.arms = (winnerAt.arms || 0) + lost * 0.5;
+}
 function fuelDay(s, st) {
   st.smelt = +(0.6 * (st.smelt || 0) + 0.4 * (st.smeltToday || 0)).toFixed(1);
   st.smeltToday = 0;
@@ -320,9 +370,12 @@ function fuelDay(s, st) {
 function lodeDay(s) {
   const L = lodesOf(s), owner = landOwner(s);
   for (const c of livingClans(s)) c.tinOk = false;
+  const armFirst = !s.armed;
+  s.armed = true;
   for (const st of s.settlements) {
     if (!st.pop || st.nomad) continue;
     fuelDay(s, st);
+    armsDay(s, st, armFirst);
     const c = clanOfSt(s, st);
     const got = {};
     for (const m of L.list) {
@@ -1028,19 +1081,19 @@ const JOBS = {
   herder: { tasks: ['herd'], ok: (c, st) => !!c.techs.husbandry && !st.nomad, food: true },
   forester: { tasks: ['chop', 'plant'], ok: () => true },
   builder: { tasks: ['haul', 'build', 'mend'], ok: (c, st) => !!c.techs.shelter && !st.nomad },
-  toolmaker: { tasks: ['craft'], ok: (c) => !!c.techs.knapping },
+  toolmaker: { tasks: ['craft', 'smelt'], ok: (c) => !!c.techs.knapping },
   healer: { tasks: ['heal'], ok: (c) => !!c.techs.herbalism },
   tailor: { tasks: ['sew'], ok: (c) => !!c.techs.hides },
   potter: { tasks: ['pot'], ok: (c, st) => !!c.techs.pottery && !st.nomad },
-  miner: { tasks: ['mine'], ok: (c, st) => !!c.techs.mining && !st.nomad },
+  miner: { tasks: ['mine', 'smelt'], ok: (c, st) => !!c.techs.mining && !st.nomad },
   trader: { tasks: ['trade'], ok: (c, st) => !!c.techs.barter && !st.nomad },
   priest: { tasks: ['pray'], ok: (c, st) => !!c.techs.burial && !st.nomad },
 };
 // what each trade uses and what it makes (shown in the side panel)
 const JOB_IO = {
   gatherer: '→ food', hunter: '→ food, hides', fisher: '→ food', farmer: 'tools → food', herder: '→ milk, meat, wool',
-  forester: '→ wood', builder: 'wood → homes', toolmaker: 'wood (+ ore) → tools', healer: '→ health',
-  tailor: 'hides → clothes', potter: 'wood → pots', miner: '→ ore', trader: 'surplus here → shortage there', priest: '→ belief, festivals',
+  forester: '→ wood', builder: 'wood → homes', toolmaker: 'ore + charcoal → metal; metal + wood → tools, arms', healer: '→ health',
+  tailor: 'yarn or hides → clothes', potter: 'wood → pots', miner: '→ ore, metal', trader: 'surplus here → shortage there', priest: '→ belief, festivals',
 };
 function jobName(job, c) {
   if (job === 'toolmaker') return c.techs.iron ? 'Smith' : c.techs.copper ? 'Coppersmith' : c.techs.woodworking ? 'Toolmaker' : 'Flint knapper';
@@ -2576,20 +2629,18 @@ function resolveRaid(s, r) {
   if (!atk.length) return;
   const wall = wallNowOf(to);
   const help = allyHelp(s, cb, to, ca);
-  const sa = atk.length * arms(ca), sd = (Math.max(0.5, def.length) * arms(cb) + help.str) * 1.2 * (1 + wall * 0.9) * holdOf(s, to, cb);
+  const sa = atk.length * arms(ca) * armedMul(s, ca, atk), sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) + help.str) * 1.2 * (1 + wall * 0.9) * holdOf(s, to, cb);
   const won = rnd(s) < sa / (sa + sd);
   r.won = won;
   if (help.n && r.army) log(s, `The ${help.names.join(' and the ')}, allies of the ${cb.name}, sent ${help.n} men to help defend ${to.name}.`, 'war');
-  const kill = (list, share, cause) => {
-    let k = 0;
-    for (const p of list) if (rnd(s) < share) {
-      die(s, p, cause);
-      k++;
-    }
-    return k;
+  const kill = (list, share, cause, c, winnerAt) => {
+    const dead = list.filter(() => rnd(s) < share);
+    armsLost(s, dead, c, winnerAt);
+    for (const p of dead) die(s, p, cause);
+    return dead.length;
   };
-  const lostA = kill(atk, won ? 0.08 : 0.3, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`);
-  const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`);
+  const lostA = kill(atk, won ? 0.08 : 0.3, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`, ca, won ? null : to);
+  const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`, cb, won ? from : null);
   rel.raids++;
   to.raided = s.tick;
   if (r.army) {
@@ -3533,6 +3584,11 @@ function warWon(s, r, from, to, ca, cb, how) {
     to.chest -= silver;
     from.chest = (from.chest || 0) + silver;
   }
+  if ((to.arms || 0) > 0) {
+    const took = to.arms * 0.4; // the armoury is carried off
+    to.arms -= took;
+    from.arms = (from.arms || 0) + took;
+  }
   const burnt = burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
   // the victors lead away captives, to the households of the ruler's seat
   const took = takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
@@ -3636,18 +3692,15 @@ function siegeDay(s) {
     // try to storm the walls
     if (rnd(s) < 0.3) {
       const wall = wallNowOf(to);
-      const sa = men.length * arms(ca) * (ca.techs.mathematics ? 1.6 : 1); // siege engines
-      const sd = (Math.max(0.5, def.length) * arms(cb) + help.str) * 1.2 * (1 + wall * 2.5) * holdOf(s, to, cb);
+      const sa = men.length * arms(ca) * armedMul(s, ca, men) * (ca.techs.mathematics ? 1.6 : 1); // siege engines
+      const sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) + help.str) * 1.2 * (1 + wall * 2.5) * holdOf(s, to, cb);
       const won = rnd(s) < sa / (sa + sd);
-      let lostA = 0, lostD = 0;
-      for (const p of men) if (rnd(s) < (won ? 0.1 : 0.25)) {
-        die(s, p, `storming the walls of ${to.name}`);
-        lostA++;
-      }
-      for (const p of def) if (rnd(s) < (won ? 0.3 : 0.08)) {
-        die(s, p, `defending ${to.name}`);
-        lostD++;
-      }
+      const deadA = men.filter(() => rnd(s) < (won ? 0.1 : 0.25)), deadD = def.filter(() => rnd(s) < (won ? 0.3 : 0.08));
+      armsLost(s, deadA, ca, won ? null : to);
+      armsLost(s, deadD, cb, won ? from : null);
+      for (const p of deadA) die(s, p, `storming the walls of ${to.name}`);
+      for (const p of deadD) die(s, p, `defending ${to.name}`);
+      const lostA = deadA.length, lostD = deadD.length;
       if (won) {
         r.done = true;
         r.won = true;
@@ -6240,6 +6293,7 @@ function decide(s, p) {
       const r = rnd(s);
       if (p.sex === 'm' && age >= 8 && st.herd > 0 && !st.steppe && r < 0.4) return { type: 'herd', ...pasture(s, st), t: 40, child: true };
       if (p.sex === 'f' && age >= 9 && r < 0.4 && (st.grain || 0) >= 2 && !st.milled && readyOf(st) < st.pop * 4) return { type: 'grind', ...homeAt(s, p), child: true };
+      if (p.sex === 'f' && age >= 8 && r >= 0.4 && r < 0.6 && kx.techs.weaving && (st.fibre || 0) >= 1 && (st.yarn || 0) < st.pop * 0.3) return { type: 'spin', ...homeAt(s, p), child: true };
       if (r > 0.75 && kx.techs.fire) {
         const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE || s.tiles[i] === T.BUSH, 10);
         if (tree) return { type: 'kindle', tx: tree.x + 0.5, ty: tree.y + 0.5 };
@@ -6253,6 +6307,12 @@ function decide(s, p) {
   const foodDays = st.food / Math.max(1, pop * 5);
   const site = s.buildings.find((b) => !b.built && !b.slow && b.settle === st.id);
   const options = [];
+  // spinning: wool and flax into yarn, whenever a woman's hands are free; the old women and the
+  // mothers with babies above all
+  if (kx.techs.weaving && (st.fibre || 0) >= 1 && (st.yarn || 0) < st.pop * 0.3 && !st.steppe) {
+    const w = ((st.clothes || 0) < st.pop * 0.6 ? 1.4 : 0.6) * (p.sex === 'f' ? (age > 55 ? 2.2 : tiedHome(s, p) ? 1.6 : 1) : 0.1);
+    options.push({ w, type: 'spin', make: () => ({ type: 'spin', ...homeAt(s, p) }) });
+  }
   // laying streets and roads: builders mostly, anyone may lend a hand
   const work = age >= 16 && nextWork(s, st);
   if (work) options.push({ w: p.job === 'builder' ? 3 : 0.08, task: work });
@@ -6296,8 +6356,10 @@ function decide(s, p) {
   // trade work that only the trade does; from thirteen a child works at a parent's trade beside them
   const job = p.job || (age < 16 ? prenticeOf(s, p) : null);
   if (job === 'herder') options.push({ w: 2.5, task: { type: 'herd', ...pasture(s, st), t: 40 } });
-  if (job === 'toolmaker' && (st.tools || 0) < st.pop * 1.2 && st.wood >= 1) options.push({ w: 2.5, task: { type: 'craft', tx: st.x + 1.2, ty: st.y + 0.6 } });
-  if (job === 'tailor' && (st.hides || 0) >= 2 && (st.clothes || 0) < st.pop * 1.5) options.push({ w: 2.5, task: { type: 'sew', tx: st.x - 1.2, ty: st.y + 0.8 } });
+  if (job === 'toolmaker' && ((st.tools || 0) < st.pop * 1.2 || (st.arms || 0) < (st.armsWant || 0)) && st.wood >= 1) options.push({ w: 2.5, task: { type: 'craft', tx: st.x + 1.2, ty: st.y + 0.6 } });
+  // the bloomery, out by the charcoal: ore smelted into metal for the smiths
+  if ((job === 'toolmaker' || job === 'miner') && kx.techs.copper && (st.ore || 0) >= 1 && (st.metal || 0) < Math.max(3, st.pop * 0.12)) options.push({ w: job === 'miner' ? 2.2 : 1.6, task: { type: 'smelt', tx: (st.clamp ? st.clamp[0] + 1.5 : st.x - 2.5), ty: (st.clamp ? st.clamp[1] + 0.5 : st.y + 1.8) } });
+  if (job === 'tailor' && ((st.hides || 0) >= 2 || (kx.techs.weaving && (st.yarn || 0) >= 2)) && (st.clothes || 0) < st.pop * 1.5) options.push({ w: 2.5, task: { type: 'sew', tx: st.x - 1.2, ty: st.y + 0.8 } });
   if (job === 'trader' && st.orders && st.orders.length) options.push({ w: 3, task: { type: 'trade', stage: 0, tx: st.x, ty: st.y } });
   if (job === 'potter' && st.wood >= 1 && (st.pots || 0) < st.pop) options.push({ w: 2.5, task: { type: 'pot', tx: st.x + 0.8, ty: st.y - 1.3 } });
   // miners dig ore where the land holds it: tin first while there is little, then copper or iron
@@ -6404,6 +6466,8 @@ function deliver(s, p) {
       const k = p.carry.field != null ? 'grain' : t === 'hunt' ? 'meat' : t === 'fish' ? 'fish' : t === 'forage' ? 'wild' : null;
       if (k === 'grain') st.grain = (st.grain || 0) + p.carry.n;
       if (k) dietAdd(st, k, p.carry.n);
+      // a strip of flax by the fields, nettles and bast from the wild
+      if (kp(s, p).techs.weaving && (k === 'grain' || k === 'wild')) st.fibre = (st.fibre || 0) + p.carry.n * (k === 'grain' ? 0.04 : 0.03);
     }
   }
   p.carry = null;
@@ -6762,7 +6826,10 @@ function act(s, p, task) {
       }
       st.herdCare = (st.herdCare || 0) + 1;
       (st.herdBy = st.herdBy || {})[p.id] = (st.herdBy[p.id] || 0) + 1;
-      made(s, st, p, 'hides', 0.3); // wool and skins
+      if (kx.techs.weaving) {
+        st.fibre = (st.fibre || 0) + 0.3; // the fleece
+        made(s, st, p, 'hides', 0.1); // and a skin now and then
+      } else made(s, st, p, 'hides', 0.3); // wool and skins
       if (!marketOf(s, st)) earn(p, 1.5); // and the milk and meat the flocks give (in a market, sold: see the daily flocks)
       addKnowledge(s, 0.25, p, 'farm');
       return true;
@@ -6774,46 +6841,90 @@ function act(s, p, task) {
       if (st.wood < 1) return true;
       // with ore, metal tools that last far longer; without, stone and bone. Smelting takes charcoal,
       // a great deal of it for iron: where the woods are gone the forge stands cold
-      const hasOre = kx.techs.copper && (st.ore || 0) >= 1, fuel = hasOre ? smeltFuel(kx) : 0;
-      if (hasOre && st.wood < 1 + fuel) {
+      // metal from the bloomery makes tools that last far longer; without it, stone and bone
+      const metal = kx.techs.copper && (st.metal || 0) >= 1;
+      st.wood -= 1; // hafts and handles
+      tally(st, 'us', 'wood', 1);
+      buy(s, st, p, 'wood', 1);
+      if (metal) st.metal -= 1;
+      // the chest orders arms while its men lack them (if it can pay); tools come first when they run low
+      const price = priceOf(st, 'tools') * 2;
+      if ((st.arms || 0) < (st.armsWant || 0) && ((st.tools || 0) >= st.pop * 0.6 || rnd(s) < 0.35) && (!marketOf(s, st) || (st.chest || 0) >= price)) {
+        st.arms = (st.arms || 0) + 1;
+        st.armsMade = (st.armsMade || 0) + 1;
+        chestPay(s, st, p, price);
+      } else {
+        // bronze is copper with a tenth of tin: without tin the smith makes softer copper tools
+        const bronze = metal && kx.techs.bronzetools && !kx.techs.irontools && st.bronzeAt > s.tick - DAY * 2;
+        made(s, st, p, 'tools', metal ? (kx.techs.irontools ? 3 : bronze ? 2.5 : 2) : 1, priceOf(st, 'wood') + (metal ? priceOf(st, 'ore') * 1.5 : 0));
+      }
+      addKnowledge(s, 0.4, p, 'build');
+      return true;
+    }
+    case 'smelt': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + STRIDE;
+      if (task.work < 40 * workMul(s, kx, p)) return false;
+      if (!((st.ore || 0) >= 1)) return true;
+      // the charcoal, a great deal of it for iron: where the woods are gone the bloomery stands cold
+      const fuel = smeltFuel(kx);
+      if (st.wood < fuel) {
         st.coldForge = (st.coldForge || 0) + 1;
         if (st.coldForge >= 6 && !st.coldTold && st.pop >= 20) {
           st.coldTold = true;
           log(s, `The forge at ${st.name} stands cold for want of charcoal. ${(st.chopD || 0) >= 18 ? 'The woods nearby are cut, and wood is carried in from far off.' : 'The woodcutters cannot keep up with what the smiths burn.'}`, 'hurt');
         }
+        return true;
       }
-      const metal = hasOre && st.wood >= 1 + fuel;
-      const wood = 1 + (metal ? fuel : 0); // hafts and handles, and the charcoal for the smelt
-      st.wood -= wood;
-      tally(st, 'us', 'wood', wood);
-      buy(s, st, p, 'wood', wood);
-      if (metal) {
-        st.ore -= 1;
-        tally(st, 'us', 'ore', 1);
-        buy(s, st, p, 'ore', 1);
-        st.smeltToday = (st.smeltToday || 0) + fuel;
-      }
-      // bronze is copper with a tenth of tin: without tin the smith makes softer copper tools
-      const bronze = metal && kx.techs.bronzetools && !kx.techs.irontools && (st.tin || 0) >= 0.25;
-      if (bronze) {
+      st.wood -= fuel;
+      tally(st, 'us', 'wood', fuel);
+      buy(s, st, p, 'wood', fuel);
+      st.ore -= 1;
+      tally(st, 'us', 'ore', 1);
+      buy(s, st, p, 'ore', 1);
+      st.smeltToday = (st.smeltToday || 0) + fuel;
+      // bronze is copper with a tenth of tin, alloyed in the melt
+      if (kx.techs.bronzetools && !kx.techs.irontools && (st.tin || 0) >= 0.25) {
         st.tin -= 0.25;
         tally(st, 'us', 'tin', 0.25);
         buy(s, st, p, 'tin', 0.25);
         st.bronzeAt = s.tick;
       }
-      made(s, st, p, 'tools', metal ? (kx.techs.irontools ? 3 : bronze ? 2.5 : 2) : 1, priceOf(st, 'wood') * wood + (metal ? priceOf(st, 'ore') : 0) + (bronze ? priceOf(st, 'tin') * 0.25 : 0));
+      st.metal = (st.metal || 0) + 1;
+      st.smelted = (st.smelted || 0) + 1;
       addKnowledge(s, 0.4, p, 'build');
+      return true;
+    }
+    case 'spin': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + STRIDE;
+      if (task.work < 30 * workMul(s, kx, p) * (task.child ? 1.3 : 1)) return false;
+      const y = Math.min(st.fibre || 0, 0.2 * fxOf(kx).spin);
+      if (y > 0) {
+        st.fibre -= y;
+        st.yarn = (st.yarn || 0) + y;
+        st.spun = (st.spun || 0) + y;
+      }
+      addKnowledge(s, 0.15, p, 'spin');
       return true;
     }
     case 'sew': {
       if (!walk(s, p, task.tx, task.ty)) return false;
       task.work = (task.work || 0) + STRIDE;
       if (task.work < 28 * workMul(s, kx, p)) return false;
+      // cloth from yarn on the loom; leather and furs from hides
+      if (kx.techs.weaving && (st.yarn || 0) >= 2) {
+        st.yarn -= 2;
+        st.woven = (st.woven || 0) + 2;
+        made(s, st, p, 'clothes', 2, priceOf(st, 'hides'));
+        addKnowledge(s, 0.3, p, 'sew');
+        return true;
+      }
       if ((st.hides || 0) < 2) return true;
       st.hides -= 2;
       tally(st, 'us', 'hides', 2);
       buy(s, st, p, 'hides', 2);
-      made(s, st, p, 'clothes', kx.techs.weaving ? 2 : kx.techs.sewing ? 1.5 : 1, priceOf(st, 'hides') * 2);
+      made(s, st, p, 'clothes', kx.techs.sewing ? 1.5 : 1, priceOf(st, 'hides') * 2);
       addKnowledge(s, 0.3, p, 'hunt');
       return true;
     }
@@ -9184,7 +9295,7 @@ const TASK_LABEL = {
   pray: 'Tending the shrine',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
-  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
+  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
@@ -9331,7 +9442,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,

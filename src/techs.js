@@ -65,7 +65,7 @@ const TECHS = [
   { id: 'grinding', learnBy: ['farm'], spark: 'crushed grain between two flat stones into soft flour.', era: 2, name: 'Grinding stones', cost: 280, req: ['seeds', 'knapping'], need: 'food',
     desc: 'A saddle quern: grain rubbed to meal between two stones, twice as fast as pounding it in a mortar. Grinding is still hours of work every day, mostly women\'s.', fx: { grind: 2 } },
   { id: 'weaving', learnBy: ['forage', 'haul'], spark: 'crossed threads over and under and made a cloth.', era: 2, name: 'Weaving', cost: 300, req: ['baskets', 'sewing'], need: 'craft',
-    desc: 'Cloth on simple looms. Nets for fishing and warm bedding.', fx: { fish: 1.2, infant: 0.9 } },
+    desc: 'Cloth on simple looms, from wool and flax spun into yarn by hand. Spinning takes far longer than weaving, and nearly every woman and girl spins whenever her hands are free. Nets for fishing and warm bedding.', fx: { fish: 1.2, infant: 0.9 } },
   { id: 'canoes', learnBy: ['fish', 'chop'], spark: 'saw a hollow log float downstream and climbed in.', era: 2, name: 'Dugout canoes', cost: 320, req: ['woodworking', 'fishing'], need: 'food',
     desc: 'Hollowed logs take fishers onto open water. Much bigger catches.', fx: { fish: 1.5 } },
   { id: 'midwifery', learnBy: ['socialize'], spark: 'sat with a mother through a hard birth and learned what helps.', era: 2, name: 'Midwifery', cost: 340, req: ['herbalism'], need: 'health',
@@ -168,6 +168,8 @@ const TECHS = [
     desc: 'Bankers who take deposits and write bills that are paid in another town. Money is lent more cheaply and trade goes further.' },
   { id: 'cathedrals', learnBy: ['build', 'socialize'], spark: 'drew a church so tall and full of light that it would take their grandchildren to finish it.', era: 5, name: 'Cathedrals', cost: 12000, req: ['monasteries', 'masonry', 'mathematics'], need: 'spirit',
     desc: 'A great church in the chief city, raised over generations by masons paid from the treasury. Once it stands, the city is prouder and calmer, and faith flows strongly.' },
+  { id: 'spinwheel', learnBy: ['spin', 'socialize'], spark: 'set a spindle on its side and turned it with a wheel.', era: 5, name: 'Spinning wheel', cost: 8500, req: ['weaving', 'watermill'], need: 'craft',
+    desc: 'A great wheel turns the spindle: yarn is spun three times as fast, and cloth becomes cheap enough for everyone to have a change of clothes.', fx: { spin: 3 } },
   { id: 'universities', learnBy: ['socialize'], spark: 'gathered students from far away to hear masters argue law and medicine.', era: 5, name: 'Universities', cost: 14000, req: ['schools', 'philosophy', 'paper'], need: 'mind',
     desc: 'Masters and students in the great cities. The scholars there learn far faster, and trained physicians save more lives.', fx: { death: 0.95 } },
 ];
@@ -181,7 +183,7 @@ const ADD = new Set(['carry', 'hutWood', 'hutCap', 'gatherYield', 'harvest', 'pa
 const BASE = {
   work: 1, forage: 1, chop: 1, till: 1, walk: 1, // time and speed multipliers (lower work = faster)
   carry: 4, gatherYield: 0, hutWood: 8, hutCap: 5,
-  meal: 1, spoil: 1, regrow: 1, crop: 1, harvest: 8, fieldsPer: 1, fish: 1, passive: 0, grind: 1,
+  meal: 1, spoil: 1, regrow: 1, crop: 1, harvest: 8, fieldsPer: 1, fish: 1, passive: 0, grind: 1, spin: 1,
   hunt: 0, huntRange: 0, huntRisk: 1,
   heal: 1, death: 1, infant: 1, birth: 1, cold: 1,
   know: 1, faith: 1, split: 0, reach: 0,

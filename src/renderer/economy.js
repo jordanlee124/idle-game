@@ -242,6 +242,9 @@ const Economy = (() => {
       if (t.drawn) top.appendChild(el('span', 'muted', `${t.drawn} young ${t.drawn > 1 ? 'people have' : 'person has'} come from the villages to find work`));
       if (t.diet && t.diet.length) top.appendChild(el('span', t.poorDiet ? 'e-short' : 'muted', `eats ${t.diet.map((d) => `${d.k} ${d.n}%`).join(' · ')}${t.poorDiet ? ' (almost grain alone: children grow up small and sickly)' : ''}`));
       if (t.grain >= 5 || t.ground || t.milled) top.appendChild(el('span', 'muted', `${t.grain.toLocaleString()} grain in store${t.milled ? ` · ground at ${t.milled.at ? `the mill of ${t.milled.at}` : 'its own mill'}${t.milled.n ? ` (${t.milled.n} today)` : ''}` : t.ground ? ` · ${t.ground} ground by hand today` : ''}${t.ale ? ' · ale every day' : ''}`));
+      if (t.cloth && (t.cloth.fibre || t.cloth.yarn || t.cloth.spun)) top.appendChild(el('span', 'muted', `${t.cloth.fibre} wool and flax · ${t.cloth.spun} spun into yarn today · ${t.cloth.woven} cloth woven`));
+      if (t.metal) top.appendChild(el('span', 'muted', `${t.metal.made} metal smelted today · ${t.metal.n} in store`));
+      if (t.arms) top.appendChild(el('span', t.arms.have < t.arms.want * 0.5 ? 'e-short' : 'muted', `arms for ${Math.min(t.arms.have, t.arms.want)} of the ${t.arms.want} men it would arm${t.arms.made ? ` · ${t.arms.made} made today` : ''}`));
       if (t.mended || t.fellOld) top.appendChild(el('span', t.fellOld >= 3 ? 'e-short' : 'muted', `${t.mended ? `${t.mended} house${t.mended > 1 ? 's' : ''} mended` : ''}${t.mended && t.fellOld ? ' · ' : ''}${t.fellOld ? `${t.fellOld} fell in from neglect` : ''}`));
       if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
       if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
