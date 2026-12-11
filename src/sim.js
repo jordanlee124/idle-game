@@ -298,7 +298,7 @@ function lodesOf(s) {
 // or bronze, five for iron. A place with a busy forge eats its woods, the woodcutters walk ever
 // farther for each load, wood grows dear, and when it runs out the forge stands cold. Foresters keep
 // coppiced woods near a forge, and wood comes in by trade from places that still have trees.
-const smeltFuel = (c) => (c.techs.iron ? 4 : 2);
+const smeltFuel = (c) => (c.techs.iron ? 4 : 2.5);
 function fuelDay(s, st) {
   st.smelt = +(0.6 * (st.smelt || 0) + 0.4 * (st.smeltToday || 0)).toFixed(1);
   st.smeltToday = 0;
@@ -1202,9 +1202,6 @@ function payOf(s, st, c, adults) {
       const g = GOOD_OF[j];
       pay[j] = g ? mid * Math.min(2, priceOf(st, g) / BASE_PRICE[g]) : mid * 0.6;
     }
-    // a trade few follow here whose goods are dear here pays well here, whatever it pays elsewhere
-    const g = GOOD_OF[j], dear = g && here < 3 ? priceOf(st, g) / BASE_PRICE[g] : 0;
-    if (dear > 1.5) pay[j] = Math.max(pay[j], mid * Math.min(2, dear) * 0.8);
   }
   return pay;
 }
@@ -3943,7 +3940,7 @@ function unrestDay(s) {
     if (c.techs.chiefdom && rankOf(s, c, st) === 0) burden += c.easeUntil > s.tick ? 2 : 4; // a village owes a tithe of its harvest
     if (burden) g.burden = burden;
     if ((st.raided && s.tick - st.raided < DAY * 2) || st.outbreak) g.fear = (st.raided && s.tick - st.raided < DAY * 2 ? 10 : 0) + (st.outbreak ? 8 : 0);
-    if ((s.bands || []).some((b) => b.lastRob > s.tick - DAY * 2 && Math.hypot(b.x - st.x, b.y - st.y) < 30)) g.fear = (g.fear || 0) + 5; // outlaws on the roads
+    if ((s.bands || []).some((b) => b.lastRob > s.tick - DAY * 2 && Math.hypot(b.x - st.x, b.y - st.y) < 22)) g.fear = (g.fear || 0) + 4; // outlaws on the roads
     if (st.faithClash) g.faith = 8; // two faiths, each strong, in one town
     const poorer = ad.slice().sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(ad.length / 2));
     const mood = poorer.reduce((n, p) => n + (p.content ?? 50), 0) / poorer.length;
@@ -4378,18 +4375,18 @@ function reap(s, st, p, n, i) {
   if (stageOf(s, st) === 3) {
     // a fixed rent in coin, whatever the harvest: what the tenant cannot pay is owed to the landlord
     made(s, st, p, 'food', n);
-    const w = payerOf(s, p) || p, due = o ? COIN_RENT : COMMON_COIN_RENT, paid = Math.min(due, Math.max(0, w.wealth || 0));
+    const q = o > 0 && byId(s, o), lord = q && q.estate === st.id; // a lord's estate pays him the old common rent
+    const w = payerOf(s, p) || p, due = o && !lord ? COIN_RENT : COMMON_COIN_RENT, paid = Math.min(due, Math.max(0, w.wealth || 0));
     w.wealth = (w.wealth || 0) - paid;
-    const q = o > 0 && byId(s, o);
     if (q) {
       earn(q, paid);
-      if (due > paid) (w.loans = w.loans || {})[q.id] = (w.loans[q.id] || 0) + due - paid;
+      if (due > paid && !lord) (w.loans = w.loans || {})[q.id] = (w.loans[q.id] || 0) + due - paid;
     } else st.chest = (st.chest || 0) + paid;
     st.tenToday = (st.tenToday || 0) + n;
     st.rentToday = (st.rentToday || 0) + due;
     return;
   }
-  const rent = n * (o ? RENT : COMMON_RENT); // a landlord, or the temple, takes a third
+  const rent = n * (o && !(o > 0 && st.holder === o) ? RENT : COMMON_RENT); // a landlord, or the temple, takes a third; a lord on his estate what the town took
   made(s, st, p, 'food', n - rent);
   st.food += rent; // the common land's share is the chest's, as nobody holds a claim on it
   tally(st, 'mk', 'food', rent);
