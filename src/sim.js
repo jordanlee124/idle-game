@@ -572,7 +572,7 @@ function newTribe(now = Date.now(), seed) {
 // people with its own tongue. They know no more than the newcomers, and they grow, settle, learn,
 // trade, marry and fight like anyone else. Young people pass between neighbouring bands as husbands
 // and wives; nobody walks in out of empty country.
-const BANDS = 4;
+const BANDS = +(process.env.BANDS || 4);
 const BAND_KNOWS = ['fire', 'plantlore', 'knapping', 'cordage', 'digging', 'cooking', 'spears', 'snares'];
 function peopleTheLand(s) {
   const placed = [s.start], cand = [];
