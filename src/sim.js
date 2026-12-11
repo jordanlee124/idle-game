@@ -1162,6 +1162,20 @@ function foodTarget(s, p) {
     const few = stOf(s, p).pop < 8 && !kx.techs.archery;
     if (near && near.d < range) best = { type: 'hunt', deer: near.deer, d: near.d * (few ? 2 : 0.7) * mul('hunt') };
   }
+  // a household works its own fields first, and rents others' only when its own need nothing
+  const landBy = landByW.get(s);
+  if (kx.techs.farming && landBy && landBy.size) {
+    const w = payerOf(s, p) || p;
+    for (const o of new Set([p.id, p.partner, w.id, w.partner])) {
+      for (const i of (o && landBy.get(o)) || []) {
+        if (s.tiles[i] !== T.FIELD || !(s.res[i] >= 100 || s.res[i] === 0) || claimed.has(i)) continue;
+        const x = i % W, y = (i / W) | 0, d = Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y);
+        if (d > 20 || (reach !== null && regionAt(s, x + 0.5, y + 0.5) !== reach)) continue;
+        const sc = d * 0.3 * mul('farm');
+        if (!best || sc < best.d) best = { type: 'farm', tx: x + 0.5, ty: y + 0.5, i, d: sc };
+      }
+    }
+  }
   const searches = [{ type: 'forage', w: 1, r: 30, blk: fb.bush, ok: (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i) }];
   if (kx.techs.farming) searches.push({ type: 'farm', w: 0.5, r: 20, blk: fb.field, ok: (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i) });
   // a shore where the water in front still has fish
@@ -2107,6 +2121,131 @@ function tally(st, key, g, n) {
 // Before Barter, and in wandering bands, everything is shared and a worker's standing grows with
 // the worth of what they make.
 const marketOf = (s, st) => !!(st && st.pop && !st.nomad && clanOfSt(s, st).techs.barter);
+// ---- land and rent ----
+// Once a people trades in a market, fields are owned. The fields a place already had are shared out
+// among its households (the ruling house keeps a quarter of the fields at its seat), and new ground
+// belongs to whoever breaks it. Whoever farms another household's field gives the owner a third of the
+// harvest as rent; common land pays a fifth to the town chest. Land passes to a widow or widower, else
+// is shared among the children (a noble house's goes whole to the eldest), and land with no heir goes
+// to the ruler or back to the town. A household that cannot pay its way sells a field to whoever can
+// afford it, and the rich buy common land from the town, so over the years land gathers in fewer hands.
+const RENT = 1 / 3, COMMON_RENT = 0.2, LAND_PRICE = 30;
+const fieldsOf = (s) => s.fieldOwner || (s.fieldOwner = {});
+// does the owner belong to the same household as this person
+function ownHouse(s, p, o) {
+  if (o === p.id || o === p.partner) return true;
+  const w = payerOf(s, p);
+  return !!w && (o === w.id || o === w.partner);
+}
+// a harvest is brought in: the farmer keeps it, less the rent if the field is another's
+function reap(s, st, p, n, i) {
+  const F = fieldsOf(s);
+  let o = F[i];
+  if (o > 0 && !byId(s, o)) o = F[i] = 0; // an owner long gone: common land
+  st.harvToday = (st.harvToday || 0) + n;
+  if (o == null || ownHouse(s, p, o)) return made(s, st, p, 'food', n);
+  const rent = n * (o > 0 ? RENT : COMMON_RENT);
+  made(s, st, p, 'food', n - rent);
+  st.food += rent; // the common land's share is the chest's, as nobody holds a claim on it
+  tally(st, 'mk', 'food', rent);
+  if (o > 0) addClaim(st, 'food', o, rent);
+  st.tenToday = (st.tenToday || 0) + n;
+  st.rentToday = (st.rentToday || 0) + rent;
+}
+// who owns which fields, by owner, for the day
+function landIndex(s) {
+  const F = fieldsOf(s), by = new Map(), common = new Map(), own = landOwner(s);
+  for (const k in F) {
+    const i = +k;
+    if (s.tiles[i] !== T.FIELD && s.tiles[i] !== T.GRASS) {
+      delete F[k]; // built over or grown back into wood
+      continue;
+    }
+    if (s.tiles[i] !== T.FIELD) continue; // resting fallow: still theirs, but not counted
+    const o = F[k];
+    if (o > 0) (by.get(o) || by.set(o, []).get(o)).push(i);
+    else if (own[i]) (common.get(own[i]) || common.set(own[i], []).get(own[i])).push(i);
+  }
+  return { by, common };
+}
+// the first day a place has a market, its fields are shared out
+function shareLand(s, st, res) {
+  st.landShared = true;
+  const F = fieldsOf(s), own = landOwner(s), r = Math.ceil(terrRadius(st)) + 2, tiles = [];
+  for (let y = Math.max(0, Math.floor(st.y - r)); y <= Math.min(H - 1, Math.ceil(st.y + r)); y++)
+    for (let x = Math.max(0, Math.floor(st.x - r)); x <= Math.min(W - 1, Math.ceil(st.x + r)); x++) {
+      const i = y * W + x;
+      if (own[i] === st.id && s.tiles[i] === T.FIELD && F[i] == null) tiles.push(i);
+    }
+  const heads = res.filter((p) => ageYears(s, p) >= 16 && (p.sex === 'm' || !p.partner || !res.some((q) => q.id === p.partner)));
+  if (!tiles.length || !heads.length) return;
+  tiles.sort((a, b) => Math.hypot((a % W) - st.x, ((a / W) | 0) - st.y) - Math.hypot((b % W) - st.x, ((b / W) | 0) - st.y));
+  const c = clanOfSt(s, st), ruler = c.techs.chiefdom ? rulerOf(s, c) : null;
+  let k = 0;
+  for (let j = 0; j < tiles.length; j++) {
+    if (ruler && ruler.settle === st.id && j % 4 === 3) F[tiles[j]] = ruler.id; // crown land
+    else F[tiles[j]] = heads[k++ % heads.length].id;
+  }
+  if (tiles.length >= 4) log(s, `The fields of ${st.name} were shared out among its ${heads.length} households${ruler && ruler.settle === st.id ? `, and a quarter kept for the house of ${c.house}` : ''}.`, 'farm');
+}
+// each day: fields change hands when a household cannot pay its way, and the rich buy common land
+function landDay(s, st, adults, L) {
+  st.rent = Math.round(st.rentToday || 0);
+  st.tenancy = st.harvToday > 0 ? Math.round((100 * (st.tenToday || 0)) / st.harvToday) : null;
+  st.harv = st.harvToday || 0;
+  st.ten = st.tenToday || 0;
+  st.rentToday = st.harvToday = st.tenToday = 0;
+  if (adults.length < 2) return;
+  const F = fieldsOf(s), price = LAND_PRICE * priceOf(st, 'food');
+  const rich = adults.slice().sort((a, b) => (b.wealth || 0) - (a.wealth || 0));
+  const sell = (i, from, to) => {
+    F[i] = to.id;
+    to.wealth -= price;
+    if (from) earn(from, price);
+    else st.chest = (st.chest || 0) + price;
+    const a = L.by.get(to.id) || L.by.set(to.id, []).get(to.id);
+    a.push(i);
+    st.landSold = (st.landSold || 0) + 1;
+  };
+  // a household that lived on charity yesterday sells a field, to whoever has the money
+  const poor = adults.filter((p) => p.alms > s.tick - DAY && (L.by.get(p.id) || []).length);
+  for (const p of poor.slice(0, 2)) {
+    const buyer = rich.find((q) => !ownHouse(s, q, p.id) && (q.wealth || 0) >= price * 1.5);
+    if (!buyer) break;
+    const mine = L.by.get(p.id), i = mine.pop();
+    sell(i, p, buyer);
+    if (!st.landSaleTold) {
+      st.landSaleTold = true;
+      log(s, `${p.name} of ${st.name}, unable to pay for bread, sold a field to ${buyer.name}.`, 'farm');
+    }
+  }
+  // the town sells common land to those who can afford it
+  const common = L.common.get(st.id) || [];
+  if (common.length && (rich[0].wealth || 0) >= price * 3) sell(common.pop(), null, rich[0]);
+  // when one household holds a third of a place's land, the chronicle says so
+  const mine = (L.by.get(rich[0].id) || []).length, all = st.fields || 0;
+  if (!st.landLordTold && all >= 12 && mine >= all / 3) {
+    st.landLordTold = true;
+    log(s, `A third of the fields around ${st.name} now belong to ${rich[0].name}, and others farm them for rent.`, 'farm');
+  }
+}
+// what a dead person owned: to the partner, else the children, else the ruler or the town
+function inheritLand(s, p) {
+  const F = s.fieldOwner;
+  if (!F) return;
+  const mine = [];
+  for (const k in F) if (F[k] === p.id) mine.push(k);
+  if (!mine.length) return;
+  const partner = p.partner && byId(s, p.partner);
+  let heirs = partner ? [partner] : s.people.filter((q) => q.id !== p.id && (q.mother === p.id || q.father === p.id)).sort((a, b) => a.born - b.born);
+  const c = kp(s, p);
+  if (!partner && heirs.length > 1 && (c.ruler === p.id || (c.nobles || []).includes(p.id))) heirs = [heirs.find((q) => q.sex === 'm') || heirs[0]]; // a noble house keeps its land whole
+  if (!heirs.length) {
+    const r = c.techs.chiefdom && rulerOf(s, c);
+    heirs = r && r !== p ? [r] : [];
+  }
+  mine.forEach((k, j) => (F[k] = heirs.length ? heirs[j % heirs.length].id : 0));
+}
 // a worker made something: it goes into the stores, and is theirs to sell (or, before markets, they earn what it adds)
 function made(s, st, p, g, n, inputs = 0) {
   st[g] = (st[g] || 0) + n;
@@ -2259,7 +2398,10 @@ function keepOf(st, g) {
 
 // Once a day: prices, what each household could afford, how content people are, and the
 // trade routes for tomorrow. Better-off homes use more, so wealth turns into real demand.
+const landByW = new WeakMap(); // world -> (owner -> their fields), as of the start of the day
 function economyDay(s) {
+  const L = landIndex(s);
+  landByW.set(s, L.by);
   const people = new Map();
   for (const p of s.people) {
     if (!p.settle) continue;
@@ -2357,6 +2499,8 @@ function economyDay(s) {
         st.pubPay = +pay.toFixed(1);
         for (const p of to) earn(p, pay / to.length);
       }
+      if (!st.landShared) shareLand(s, st, res);
+      landDay(s, st, adults, L);
     }
     // contentment
     const foodDays = st.food / Math.max(1, st.pop * 5);
@@ -2826,6 +2970,7 @@ function deliver(s, p) {
   const st = stOf(s, p);
   const t = p.task && p.task.type;
   if (t === 'trade') st[p.carry.kind] = (st[p.carry.kind] || 0) + p.carry.n; // a trader turned back: the goods go home
+  else if (p.carry.field != null && marketOf(s, st)) reap(s, st, p, p.carry.n, p.carry.field);
   else made(s, st, p, p.carry.kind, p.carry.n);
   p.carry = null;
   addKnowledge(s, 0.5, p, p.task && p.task.type);
@@ -3003,6 +3148,8 @@ function act(s, p, task) {
       if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till) return false;
       setTile(s, task.i, T.FIELD, 1);
       st.fields++;
+      // where there is a market, ground nobody owned belongs to the household that broke it
+      if (marketOf(s, st) && fieldsOf(s)[task.i] == null) fieldsOf(s)[task.i] = (payerOf(s, p) || p).id;
       addKnowledge(s, 0.5, p, 'till');
       return true;
     }
@@ -3017,7 +3164,7 @@ function act(s, p, task) {
         if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1) };
+          p.carry = { kind: 'food', n: fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1), field: task.i };
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
           f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10));
           erodeField(s, kx, task.i);
@@ -4834,6 +4981,7 @@ function die(s, p, cause) {
     const heir = s.people.filter((q) => q.home === b.id && q !== p && (q.id === p.partner || q.mother === p.id || q.father === p.id)).sort((x, y) => (x.id === p.partner ? -1 : y.id === p.partner ? 1 : x.born - y.born))[0];
     b.owner = heir ? heir.id : null;
   }
+  inheritLand(s, p);
   // what they owned passes to their partner or children
   if (p.wealth > 0) {
     const heirs = s.people.filter((q) => q.id !== p.id && (q.id === p.partner || q.mother === p.id || q.father === p.id));
@@ -5348,11 +5496,42 @@ function economyView(s, clanId) {
   const sorted = adults.slice().sort((a, b) => (b.wealth || 0) - (a.wealth || 0));
   const total = sorted.reduce((n, p) => n + (p.wealth || 0), 0);
   const top = sorted.slice(0, Math.max(1, Math.ceil(sorted.length / 10))).reduce((n, p) => n + (p.wealth || 0), 0);
+  // land: who owns the fields of this people's places
+  const land = (() => {
+    if (!s.fieldOwner || !sts.some((t) => t.landShared)) return null;
+    const own = landOwner(s), held = new Map();
+    let fields = 0, common = 0;
+    for (const k in s.fieldOwner) {
+      const i = +k;
+      if (s.tiles[i] !== T.FIELD || !ids.has(own[i])) continue;
+      fields++;
+      const o = s.fieldOwner[k];
+      if (o > 0) held.set(o, (held.get(o) || 0) + 1);
+      else common++;
+    }
+    if (!fields) return null;
+    const house = new Set([c.ruler, ...(c.nobles || [])].filter(Boolean));
+    let crown = 0;
+    for (const [o, n] of held) if (house.has(o)) crown += n;
+    const counts = adults.map((p) => held.get(p.id) || 0).sort((a, b) => b - a);
+    const topL = counts.slice(0, Math.max(1, Math.ceil(counts.length / 10))).reduce((a, b) => a + b, 0);
+    const harv = sts.reduce((n, t) => n + (t.harv || 0), 0), ten = sts.reduce((n, t) => n + (t.ten || 0), 0);
+    return {
+      fields, common, crown: c.techs.chiefdom ? crown : null,
+      owners: counts.filter((n) => n > 0).length, landless: counts.filter((n) => n === 0).length,
+      topShare: Math.round((100 * topL) / fields), tenancy: harv > 0 ? Math.round((100 * ten) / harv) : null,
+      rent: sts.reduce((n, t) => n + (t.rent || 0), 0), sold: sts.reduce((n, t) => n + (t.landSold || 0), 0),
+      biggest: [...held].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([o, n]) => {
+        const q = byId(s, o);
+        return q ? { name: q.name, fields: n, place: stOf(s, q).name, noble: house.has(o) } : null;
+      }).filter(Boolean),
+    };
+  })();
   return {
     clan: c.id, name: c.name, color: c.color,
     clans: live.map((k) => ({ id: k.id, name: k.name, color: k.color })),
     people: {
-      n: adults.length, classes, moods, charity, market: sts.some((t) => marketOf(s, t)),
+      n: adults.length, classes, moods, charity, market: sts.some((t) => marketOf(s, t)), land,
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
       jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
@@ -5387,7 +5566,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -5416,6 +5595,11 @@ function personView(s, p) {
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
     sick: p.sick ? DISEASES[p.sick.k].name : null,
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
+    land: (() => {
+      let n = 0;
+      if (s.fieldOwner) for (const k in s.fieldOwner) if (s.fieldOwner[k] === p.id && s.tiles[+k] === T.FIELD) n++;
+      return n;
+    })(),
     job: p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? 'Too young to work' : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
     rank: (() => {
       const c = kp(s, p);

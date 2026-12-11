@@ -17,7 +17,7 @@ const civ = s.buildings.filter((b) => b.type && b.type !== 'hut');
 console.log(JSON.stringify({
   seed, hours: H, pop, end: s.people.length, settled,
   places: s.settlements.filter((t) => t.pop).length, groups: s.clans.filter((c) => s.settlements.some((t) => t.pop && t.clan === c.id)).length,
-  huts: s.buildings.filter((b) => b.built && !b.type).length, civics: civ.filter((b) => b.built).length,
+  huts: s.buildings.filter((b) => b.built && (!b.type || b.type === 'hut')).length, civics: civ.filter((b) => b.built).length,
   techs: Math.max(0, ...s.clans.map((c) => Object.keys(c.techs || {}).length)),
   msPerTick: +((Date.now() - t0) / (H * HOUR)).toFixed(3),
 }));

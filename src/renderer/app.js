@@ -179,7 +179,7 @@ async function refreshPerson() {
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
   $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : '');
-  $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth})${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
+  $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth}${p.land ? ` · ${p.land} field${p.land > 1 ? 's' : ''}` : ''})${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
   $('pHealth').classList.toggle('low', p.health < 40);

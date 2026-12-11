@@ -1,6 +1,6 @@
 name: Growth check
 
-# Runs 32 fresh worlds for 8 hours of game time, on this commit and on the last release, side by side,
+# Runs the automated tests, and 32 fresh worlds for 8 hours of game time, on this commit and on the last release, side by side,
 # and reports how many people each world has. Start it from the Actions tab, through the API,
 # or by putting [pace] in a commit message.
 on:
@@ -69,6 +69,21 @@ jobs:
         with:
           name: pace-${{ matrix.side }}-${{ matrix.chunk }}
           path: out/
+
+  test:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Automated tests
+        run: |
+          node --test test/*.test.js 2>&1 | tee test.txt
+          P=$(grep -E '^# pass' test.txt | awk '{print $3}'); F=$(grep -E '^# fail' test.txt | awk '{print $3}')
+          echo "::notice title=tests::$P passed, $F failed"
+          [ "$F" = 0 ]
 
   summary:
     needs: run

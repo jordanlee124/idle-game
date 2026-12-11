@@ -110,6 +110,26 @@ const Economy = (() => {
       ? `The richest tenth hold ${p.topShare}% of all savings. Goods are bought and sold: what a worker brings to the stores stays theirs until someone buys it, and they are paid as it sells, at the going price (so a good nobody needs earns its maker little). Everyone pays for their food, firewood, clothes, pots and the wear on their tools, a child's parents pay for them, and the better off buy comforts too. The town chest owns what nobody brought (snares, dues, the estates of those without heirs), pays builders and buys the stone and timber for public works, and pays for those who cannot pay, while it has money; what it holds beyond a small reserve goes to those who serve the town. A household keeps back a few days' bread before it buys comforts, husband and wife share one purse for their keep, and small children eat less than grown people. In a hungry time those who cannot pay get only a bowl of gruel, and the dear grain goes to those who can. Contented people work faster and have more children; living on charity makes people unhappy, and unhappy families move to better places.`
       : `The richest tenth hold ${p.topShare}% of all savings. Until a people knows Barter everything is shared: people's standing grows with the worth of what they make, they spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
     box.appendChild(s1);
+    const LD = p.land;
+    if (LD) {
+      const sl = section('Land', `${LD.fields.toLocaleString()} fields`);
+      const g = el('div', 'e-facts');
+      const fact = (k, val, bad) => {
+        const d = el('div');
+        d.append(el('span', 'muted', k), el('b', bad ? 'e-short' : '', val));
+        g.appendChild(d);
+      };
+      fact('Households with land', `${LD.owners} of ${LD.owners + LD.landless} adults own fields`);
+      fact('Held by the biggest tenth', `${LD.topShare}% of the fields`, LD.topShare >= 60);
+      if (LD.crown != null) fact('Held by the ruling house', `${LD.crown} fields`);
+      fact('Common land', `${LD.common} fields, rented from the town`);
+      if (LD.tenancy != null) fact('Harvest farmed for rent', `${LD.tenancy}% · ${LD.rent.toLocaleString()} food paid in rent yesterday`);
+      fact('Fields sold', `${LD.sold.toLocaleString()} so far`);
+      sl.appendChild(g);
+      if (LD.biggest.length) sl.appendChild(table(['Biggest landholders', 'Fields', 'Lives in'], LD.biggest.map((b) => [b.name + (b.noble ? ' (noble)' : ''), b.fields, b.place])));
+      sl.appendChild(el('p', 'muted small-text', 'Once a people trades in a market its fields are owned: the fields a place already had were shared out among its households (the ruling house kept a quarter of those at its seat), and new ground belongs to whoever breaks it. Whoever farms another household\'s field gives the owner a third of the harvest as rent, and common land pays a fifth to the town chest. Land passes to a widow or widower, else is shared among the children (a noble house\'s goes whole to the eldest); land with no heir goes to the ruler, or back to the town. A household that cannot pay its way sells a field to whoever can afford it, and the rich buy common land from the town, so over the years land gathers in fewer hands.'));
+      box.appendChild(sl);
+    }
     const R = p.rule;
     if (R) {
       const sr = section('Rule and belief');
@@ -172,6 +192,7 @@ const Economy = (() => {
       top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}${t.market ? ` · chest ${t.chest.toLocaleString()}` : ''}`));
       if (t.market && t.alms) top.appendChild(el('span', t.alms > t.pop ? 'e-short' : 'muted', `${t.alms.toLocaleString()} paid for those who could not pay`));
       if (t.market && t.pubPay) top.appendChild(el('span', 'muted', `${t.pubPay.toLocaleString()} paid to those who serve the town`));
+      if (t.tenancy != null) top.appendChild(el('span', 'muted', `${t.tenancy}% of its harvest farmed for rent · ${t.rent.toLocaleString()} food in rent`));
       if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
       if (t.game != null) top.appendChild(el('span', t.game < 0.25 ? 'e-short' : 'muted', t.game < 0.15 ? 'deer hunted out' : t.game < 0.4 ? 'deer growing scarce' : t.game < 0.7 ? 'some deer' : 'deer plentiful'));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
