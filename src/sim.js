@@ -7311,6 +7311,7 @@ function moveBands(s) {
     if (st.pop >= SETTLE_POP) {
       st.nomad = false;
       st.founded = s.tick;
+      st.settledPop = st.pop;
       log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
       histMark(s, 'found', `The band settled at ${st.name}`);
       continue;

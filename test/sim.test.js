@@ -48,8 +48,10 @@ test('in the first five hours the founders survive and discover fire and shelter
   assert.ok(st.trail.length > 0 || st.x !== x0 || st.y !== y0, 'the band should have moved camp');
   if (st.nomad) assert.ok(!s.buildings.some((b) => b.settle === st.id), 'a wandering band builds no huts');
   else {
+    // the log keeps only the latest entries, so a band that settled long ago is known by what it noted
     const m = s.log.map((e) => /grown to (\d+)\. They stop wandering/.exec(e.text)).find(Boolean);
-    assert.ok(m && +m[1] >= 12, 'settles only once big enough');
+    const at = st.settledPop ?? (m && +m[1]);
+    assert.ok(at >= 12, `settles only once big enough (settled at ${at})`);
   }
 });
 
