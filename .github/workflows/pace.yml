@@ -15,6 +15,12 @@ on:
       first:
         description: First seed (32 seeds from here)
         default: '1'
+      knobs:
+        description: Environment settings for this commit's worlds while tuning (A=1 B=2)
+        default: ''
+      baseknobs:
+        description: Environment settings for the base worlds
+        default: ''
   push:
 
 permissions:
@@ -71,11 +77,14 @@ jobs:
           CHUNK: ${{ matrix.chunk }}
           HOURS: ${{ needs.setup.outputs.hours }}
           FIRST: ${{ needs.setup.outputs.first }}
+          KNOBS: ${{ github.event.inputs.knobs }}
+          BASEKNOBS: ${{ github.event.inputs.baseknobs }}
         run: |
           SIM=src/sim.js
-          [ "$SIDE" = base ] && SIM=base/src/sim.js
+          K="$KNOBS"
+          if [ "$SIDE" = base ]; then SIM=base/src/sim.js; K="$BASEKNOBS"; fi
           mkdir -p out
-          seq $((FIRST + CHUNK * 4)) $((FIRST + CHUNK * 4 + 3)) | xargs -P 4 -I{} sh -c "node tools/pace.js $HOURS {} $SIM > out/seed-{}.txt"
+          seq $((FIRST + CHUNK * 4)) $((FIRST + CHUNK * 4 + 3)) | xargs -P 4 -I{} sh -c "env $K node tools/pace.js $HOURS {} $SIM > out/seed-{}.txt"
           cat out/*.txt
       - uses: actions/upload-artifact@v4
         with:

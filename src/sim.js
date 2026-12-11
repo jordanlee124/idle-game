@@ -665,6 +665,10 @@ function grainHome(s, st, c) {
   log(s, `Wild wheat and barley stand thick around ${st.name}: one reason the band stayed. They gather its grain, and in time they may learn to sow it.`, 'tech');
   c.grainSeen = true;
 }
+function othersNear(s, st, x, y, r) {
+  return s.settlements.some((t) => t !== st && t.pop && t.clan !== st.clan && Math.hypot(t.x - x, t.y - y) < r);
+}
+const KEEP_APART = +(process.env.KEEP_APART || 26), FREE_MUL = +(process.env.FREE_MUL || 2.5), RAID_MIN = +(process.env.RAID_MIN || 10);
 function grainPull(s, x, y) {
   let m = 1;
   for (const g of s.grainLands || []) {
@@ -2683,7 +2687,7 @@ function conflictDay(s) {
       rel.t = Math.max(0, Math.min(1, rel.t + dt));
       if (rel.t < 0.6 || s.tick < rel.truce || rnd(s) > 0.3) continue;
       if (!a.techs.canoes && !b.techs.canoes && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
-      if (Math.min(A.pop, B.pop) < 10 && !isState(a) && !isState(b)) continue; // a handful of people moves off rather than fight
+      if (Math.min(A.pop, B.pop) < RAID_MIN && !isState(a) && !isState(b)) continue; // a handful of people moves off rather than fight
       // the bolder, stronger side strikes first
       const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
@@ -8047,7 +8051,9 @@ function moveBands(s) {
       continue;
     }
     const kx = clanOfSt(s, st);
-    if (st.pop >= (kx.stranger ? 26 : SETTLE_POP)) {
+    const want = kx.stranger ? 26 : SETTLE_POP;
+    // nobody settles for good in sight of another people's village: they move on first, unless they are many
+    if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || !othersNear(s, st, st.x, st.y, KEEP_APART * 0.8))) {
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
@@ -8073,7 +8079,8 @@ function moveBands(s) {
       // fresh ground with ripe berries, and not straight back to where they just were
       const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
       // wide stands of wild grain feed a band for weeks: they come back to them, and in time they stay
-      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y);
+      // and a band keeps clear of the camps and villages of other peoples
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1);
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
@@ -8196,7 +8203,8 @@ function dailyEvents(s) {
     // in a peopled land only those with nobody to marry at home look abroad (brothers and sisters cannot wed)
     if (s.peopled) lonely = lonely.filter((p) => !lonely.some((o) => o.sex !== p.sex && !kin(s, p, o)));
     // in a peopled land nobody comes from nowhere: someone moves only to marry, or to a place known to eat well
-    let joinChance = s.peopled ? (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.002 : 0) : 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
+    const real = s.peopled && !(WANDER && isMine(clanOfSt(s, st)));
+    let joinChance = real ? (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.002 : 0) : 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
     if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
@@ -8207,7 +8215,7 @@ function dailyEvents(s) {
     if (cpop < 12) joinChance += 0.05 * (12 - cpop) / 12;
     if (rnd(s) >= joinChance) continue;
     const want = lonely.length ? (lonely[0].sex === 'f' ? 'm' : 'f') : rnd(s) < 0.5 ? 'f' : 'm';
-    if (s.peopled) {
+    if (real) {
       // a young man or woman of a neighbouring people, come to marry or to live among them
       const q = joinFrom(s, st, want);
       if (q) {
@@ -8364,6 +8372,7 @@ function dailyEvents(s) {
   tributeDay(s);
   rejoinDay(s);
   fuseBands(s);
+  settleAmongFarmers(s);
   driftDay(s);
   rulersDay(s);
   beliefDay(s);
@@ -9004,6 +9013,7 @@ function birth(s, mother) {
 // someone of another people, unmarried and young, from a place of at least eight within a long walk
 function joinFrom(s, st, sex) {
   let best = null, bd = 100;
+  const toFarm = !!clanOfSt(s, st).techs.farming;
   const spare = {};
   for (const p of s.people) {
     if (p.sex !== sex || p.partner || p.outlaw || p.unfree || p.settle === st.id) continue;
@@ -9013,11 +9023,12 @@ function joinFrom(s, st, sex) {
     const t = s.settlements[p.settle - 1];
     if (!t || t.clan === st.clan || t.pop < 8) continue;
     const c = s.clans[t.clan - 1];
+    if (c.techs.farming && !toFarm) continue; // a farmer's son or daughter does not go off to live as a hunter
     if (c.ruler === p.id || (c.nobles || []).includes(p.id)) continue;
     // one with nobody to marry at home goes most readily; one who could wed at home goes only now and then
     if (spare[t.id] === undefined) spare[t.id] = s.people.filter((o) => o.settle === t.id && !o.partner && !o.unfree && o.sex !== sex && ageYears(s, o) >= 16 && ageYears(s, o) < 45);
     const free = !spare[t.id].some((o) => !kin(s, p, o));
-    const d = Math.hypot(t.x - st.x, t.y - st.y) * (free ? 1 : 2.5);
+    const d = Math.hypot(t.x - st.x, t.y - st.y) * (free ? 1 : FREE_MUL);
     if (d < bd) {
       bd = d;
       best = p;
@@ -9165,7 +9176,7 @@ function wedNewcomer(s, q, lonely) {
   const owned = s.buildings.find((b) => b.built && b.owner === mate.id);
   q.home = mate.home = owned ? owned.id : null;
 }
-const BEYOND_WED = +(process.env.BEYOND || 0);
+const BEYOND_WED = +(process.env.BEYOND || 0), WANDER = +(process.env.WANDER || 0);
 // what a newcomer from another people teaches the people they marry into: most often a way they can see used
 function teachBy(s, q, from, to) {
   const can = openOf(to).filter((t) => from.techs[t.id]);
@@ -9224,6 +9235,51 @@ function fuseBands(s) {
   }
 }
 const FUSE_POP = 7, FUSE_R = 90;
+// Farming villages grew by drawing in the hunters around them: a family of a band that does not farm,
+// living within reach of a village that eats well, now and then goes to settle and farm there,
+// more often when their own band is hungry. (Old bones from the first farming lands carry both peoples.)
+function settleAmongFarmers(s) {
+  if (!s.peopled) return;
+  const farms = s.settlements.filter((t) => t.pop >= 10 && !t.nomad && !t.steppe && clanOfSt(s, t).techs.farming && t.food / t.pop >= 5 && crowdOf(s, t) < 1);
+  if (!farms.length) return;
+  for (const from of s.settlements) {
+    if (!from.pop || from.pop < 4 || from.steppe) continue;
+    const kin = clanOfSt(s, from);
+    if (kin.techs.farming) continue;
+    const region = regionAt(s, from.x, from.y);
+    let to = null, bd = ABSORB_R;
+    for (const t of farms) {
+      if (t.clan === from.clan) continue;
+      const r = s.rel && s.rel[relKey(kin, clanOfSt(s, t))];
+      if (r && r.t >= 0.6) continue;
+      if (!kin.techs.canoes && regionAt(s, t.x, t.y) !== region) continue;
+      const d = Math.hypot(t.x - from.x, t.y - from.y);
+      if (d < bd) {
+        bd = d;
+        to = t;
+      }
+    }
+    if (!to) continue;
+    const hungry = from.food / from.pop < 4;
+    if (rnd(s) > ABSORB_RATE * (1 - bd / ABSORB_R) * (hungry ? 2 : 1)) continue;
+    const heads = s.people.filter((p) => p.settle === from.id && ageYears(s, p) >= 16 && ageYears(s, p) <= 40 && !p.unfree && !p.outlaw && kin.ruler !== p.id && !(p.came && s.tick - p.came.at < CAME_STAY));
+    if (!heads.length) continue;
+    const fam = familyOf(s, pick(s, heads)).filter((q) => q.settle === from.id && !q.unfree);
+    for (const q of fam) {
+      cancel(q);
+      q.settle = to.id;
+      q.home = null;
+      q.job = null;
+      q.path = null;
+      q.carry = null;
+      q.came = { from: from.clan, at: s.tick };
+    }
+    s.joined = (s.joined || 0) + fam.length;
+    const host = clanOfSt(s, to);
+    log(s, fam.length > 1 ? `A family of the ${kin.name} (${fam.length}) left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.` : `${fam[0].name} of the ${kin.name} left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.`, 'join');
+  }
+}
+const ABSORB_R = 70, ABSORB_RATE = +(process.env.ABSORB || 0.06);
 function spreadKnowledge(s) {
   const live = livingClans(s);
   if (s.grainLands) for (const c of live) {
