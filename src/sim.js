@@ -9268,6 +9268,8 @@ function settleAmongFarmers(s) {
     }
     if (!to) continue;
     const hungry = from.food / from.pop < 4;
+    // a band that does well keeps its people: it is the hungry, and the bands grown too few, that go
+    if (ABSORB_NEED && !hungry && from.pop >= 12) continue;
     if (rnd(s) > ABSORB_RATE * (1 - bd / ABSORB_R) * (hungry ? 2 : 1)) continue;
     const heads = s.people.filter((p) => p.settle === from.id && ageYears(s, p) >= 16 && ageYears(s, p) <= 40 && !p.unfree && !p.outlaw && kin.ruler !== p.id && !(p.came && s.tick - p.came.at < CAME_STAY));
     if (!heads.length) continue;
@@ -9286,7 +9288,7 @@ function settleAmongFarmers(s) {
     log(s, fam.length > 1 ? `A family of the ${kin.name} (${fam.length}) left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.` : `${fam[0].name} of the ${kin.name} left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.`, 'join');
   }
 }
-const ABSORB_R = 70, ABSORB_RATE = +(process.env.ABSORB || 0.06);
+const ABSORB_R = 70, ABSORB_RATE = +(process.env.ABSORB || 0.06), ABSORB_NEED = +(process.env.ABSORB_NEED || 0);
 function spreadKnowledge(s) {
   const live = livingClans(s);
   if (s.grainLands) for (const c of live) {
