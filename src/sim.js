@@ -6445,24 +6445,23 @@ function foodDay(s) {
     st.grain = Math.min(st.food, st.grain || 0);
     st.groundDay = Math.round(st.groundToday || 0);
     st.groundToday = 0;
-    // at the mill: what the next day and a half will need, less the miller's sixteenth
+    // at the mill: what the next day and a half will need (the miller's sixteenth feeds the miller)
     const mill = millOf(s, st);
     st.milled = mill ? mill.id : 0;
     st.milledDay = 0;
     if (mill && st.grain > 0) {
       const g = Math.min(st.grain, Math.max(0, st.pop * 6 - readyOf(st)));
       st.grain -= g;
-      st.food -= g / 16;
-      st.grain = Math.min(st.grain, st.food);
       st.milledDay = Math.round(g);
     }
-    // ale: a little grain brewed every day, drunk fresh (it sours within days)
+    // ale: a little grain brewed every day, drunk fresh (it sours within days); about half of what
+    // the grain would have fed is lost in the brewing, the rest is in the ale
     st.aleDay = 0;
     if (c.techs.baking && !st.nomad) {
       const b = Math.min(st.pop * 0.12, (st.grain || 0) * 0.05);
       if (b > 0) {
         st.grain -= b;
-        st.food -= b;
+        st.food -= b * 0.5;
         st.ale = (st.ale || 0) + b * 2;
       }
       const drunk = Math.min(st.ale || 0, st.pop * 0.25);
