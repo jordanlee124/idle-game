@@ -1053,6 +1053,46 @@ function jobName(job, c) {
   if (job === 'priest') return c.techs.temples ? 'Priest' : 'Shaman';
   return { gatherer: 'Gatherer', hunter: 'Hunter', fisher: 'Fisher', farmer: 'Farmer', herder: 'Herder', builder: 'Builder' }[job];
 }
+// ---- who does what ----
+// Nearly every people split its work by sex, and children and the old had work of their own. Men
+// hunted, mined, felled timber, built, worked metal and went away to trade; women gathered, kept
+// the hearth, potted, spun and wove, and were the midwives and herb healers. Some of it moved with
+// new ways: hoe gardens were women's work, but the plough and its oxen took men into the fields; the
+// potter's wheel, the physician's learning, the temple priesthood and the guild loom became men's.
+// Each number is the share of a trade's people who were men. Anyone may still take up any trade
+// when no one else will, but people lean to what their own sex does.
+function menShare(j, c) {
+  switch (j) {
+    case 'hunter': return 0.95;
+    case 'miner': return 0.97;
+    case 'toolmaker': return 0.96;
+    case 'builder': return 0.9;
+    case 'forester': return 0.88;
+    case 'trader': return 0.85;
+    case 'fisher': return 0.8;
+    case 'herder': return 0.6;
+    case 'priest': return c.techs.temples ? 0.85 : 0.6;
+    case 'farmer': return c.techs.plough ? 0.65 : 0.35;
+    case 'healer': return c.techs.physicians ? 0.6 : 0.2;
+    case 'potter': return c.techs.wheel ? 0.75 : 0.2;
+    case 'tailor': return c.techs.guilds ? 0.55 : 0.15;
+    case 'gatherer': return 0.15;
+  }
+  return 0.5;
+}
+// how well a trade suits a person: 1 for their own sex's work, down to 0.15 for the other's
+const fitOf = (j, p, c) => {
+  const m = menShare(j, c);
+  return Math.min(1, 0.1 + 1.8 * (p.sex === 'm' ? m : 1 - m));
+};
+// a woman with a baby at the breast or near her time stays close to home
+const tiedHome = (s, p) => p.sex === 'f' && (p.nursingUntil > s.tick || (p.pregnantUntil > 0 && p.pregnantUntil - s.tick < YEAR * 0.3));
+// a boy learns his father's trade from thirteen, a girl her mother's (not the priesthood or the road)
+const PRENTICE = new Set(['gatherer', 'hunter', 'fisher', 'farmer', 'herder', 'forester', 'builder', 'toolmaker', 'tailor', 'potter', 'miner', 'healer']);
+function prenticeOf(s, p) {
+  const par = byId(s, p.sex === 'm' ? p.father : p.mother);
+  return par && par.job && par.settle === p.settle && PRENTICE.has(par.job) ? par.job : null;
+}
 const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9, tailor: 10, potter: 11, miner: 12, trader: 13, priest: 14 };
 const nearWaterSt = (s, st) => nearWater(s, Math.floor(st.x), Math.floor(st.y), 12);
 
@@ -1129,12 +1169,15 @@ function assignJobs(s) {
     const want = jobTargets(s, st, adults);
     const have = {};
     for (const p of adults) if (p.job) have[p.job] = (have[p.job] || 0) + 1;
-    const short = () => {
-      let best = null, gap = 0.5;
+    // the trade most wanted (for a given person: weighed by how well it suits them)
+    const short = (p) => {
+      let best = null, sc = 0;
       for (const [j, w] of Object.entries(want)) {
         const g = w - (have[j] || 0);
-        if (g > gap) {
-          gap = g;
+        if (g <= 0.5) continue;
+        const v = g * (p ? fitOf(j, p, c) : 1);
+        if (v > sc) {
+          sc = v;
           best = j;
         }
       }
@@ -1158,7 +1201,7 @@ function assignJobs(s) {
     for (const p of adults) {
       if (p.job) continue;
       const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
-      const j = par && par.job && (want[par.job] || 0) > (have[par.job] || 0) ? par.job : short() || 'gatherer';
+      const j = par && par.job && (want[par.job] || 0) > (have[par.job] || 0) && fitOf(par.job, p, c) >= 0.5 ? par.job : short(p) || (p.sex === 'm' && JOBS.hunter.ok(c, st) ? 'hunter' : 'gatherer');
       give(p, j);
     }
     // a few people a day change trade, the least practised first
@@ -1166,9 +1209,21 @@ function assignJobs(s) {
     while (moves-- > 0) {
       const j = short();
       if (!j) break;
-      const spare = adults.filter((p) => p.job && p.job !== j && (have[p.job] || 0) > (want[p.job] || 0) + 0.5).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
+      const spare = adults.filter((p) => p.job && p.job !== j && (have[p.job] || 0) > (want[p.job] || 0) + 0.5).sort((a, b) => fitOf(j, b, c) - fitOf(j, a, c) || (a.xp || 0) - (b.xp || 0))[0];
       if (!spare) break;
       give(spare, j);
+    }
+    // someone doing the other sex's work trades places with one who would rather do it
+    let swaps = 2;
+    for (const p of adults) {
+      if (swaps <= 0) break;
+      if (!p.job || fitOf(p.job, p, c) >= 0.5) continue;
+      const q = adults.find((q) => q.job && q.job !== p.job && q.sex !== p.sex && fitOf(q.job, q, c) < fitOf(p.job, q, c) && fitOf(q.job, p, c) > fitOf(p.job, p, c));
+      if (!q) continue;
+      const a = p.job, b = q.job;
+      give(p, b);
+      give(q, a);
+      swaps--;
     }
   }
 }
@@ -1219,9 +1274,11 @@ function marketJobs(s, st, c, adults, want, have, give) {
   // a guild keeps its numbers down: one apprentice for every six masters, and none from outside while there are fewer
   const per = st.guild ? 6 : 3;
   const canEnter = (j) => open(j) && room(j) && (!CRAFT.has(j) || (taken[j] || 0) < (st.guild && GUILD_GOODS.has(GOOD_OF[j]) ? Math.max((have[j] || 0) < 2 ? 1 : 0, Math.floor((have[j] || 0) / per)) : Math.max(1, Math.floor((have[j] || 0) / per))));
-  const best = (except) => {
+  // the best paid trade a person can enter, weighed by how well it suits them
+  const val = (j, p) => (pay[j] || 0) * (p ? fitOf(j, p, c) : 1);
+  const best = (except, p) => {
     let b = null;
-    for (const j of Object.keys(pay)) if (j !== except && canEnter(j) && (!b || pay[j] > pay[b])) b = j;
+    for (const j of Object.keys(pay)) if (j !== except && canEnter(j) && (!b || val(j, p) > val(b, p))) b = j;
     return b;
   };
   const enter = (p, j) => {
@@ -1232,20 +1289,20 @@ function marketJobs(s, st, c, adults, want, have, give) {
   for (const p of adults) {
     if (p.job) continue;
     const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
-    const b = best() || 'gatherer';
+    const b = best(null, p) || 'gatherer';
     const pj = par && par.job && open(par.job) && room(par.job) ? par.job : null;
-    enter(p, pj && pay[pj] >= pay[b] * 0.75 ? pj : b);
+    enter(p, pj && val(pj, p) >= val(b, p) * 0.75 ? pj : b);
   }
   // the stores are running low: people leave other work for the fields
   const foodJobs = ['farmer', 'gatherer', 'fisher', 'hunter', 'herder'].filter(open);
   if (st.food < keepOf(st, 'food') * 0.4 && foodJobs.length) {
-    const f = foodJobs.filter((j) => j !== 'herder').sort((a, b) => pay[b] - pay[a])[0] || foodJobs[0];
+    const fj = foodJobs.filter((j) => j !== 'herder');
     const off = adults.filter((p) => p.job && !JOBS[p.job].food && p.job !== 'healer').sort((a, b) => (a.income || 0) - (b.income || 0));
-    for (const p of off.slice(0, Math.ceil(adults.length * 0.12))) enter(p, f);
+    for (const p of off.slice(0, Math.ceil(adults.length * 0.12))) enter(p, fj.sort((a, b) => val(b, p) - val(a, p))[0] || foodJobs[0]);
   }
   // a place with people to house always has a builder
   if (open('builder') && !(have.builder > 0) && (st.homeless > 0 || s.buildings.some((b) => !b.built && !b.slow && b.settle === st.id))) {
-    const p = adults.filter((q) => q.job !== 'healer' && q.job !== 'priest').sort((a, b) => (a.income || 0) - (b.income || 0))[0];
+    const p = adults.filter((q) => q.job !== 'healer' && q.job !== 'priest').sort((a, b) => fitOf('builder', b, c) - fitOf('builder', a, c) || (a.income || 0) - (b.income || 0))[0];
     if (p) enter(p, 'builder');
   }
   // priests and healers beyond what the shrines and the sick need go back to other work
@@ -1253,7 +1310,7 @@ function marketJobs(s, st, c, adults, want, have, give) {
     if (cap[j] == null) continue;
     while ((have[j] || 0) > (cap[j] || 0) + 0.5) {
       const p = adults.filter((q) => q.job === j).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
-      const b = best(j);
+      const b = p && best(j, p);
       if (!p || !b) break;
       enter(p, b);
     }
@@ -1263,10 +1320,10 @@ function marketJobs(s, st, c, adults, want, have, give) {
   const poorest = adults.filter((p) => p.job).sort((a, b) => (a.income || 0) - (b.income || 0));
   for (const p of poorest) {
     if (moves <= 0) break;
-    const b = best(p.job);
-    if (!b) break;
+    const b = best(p.job, p);
+    if (!b) continue;
     // it must pay clearly more than the trade they know (skill counts for something)
-    if (pay[b] < (pay[p.job] || 0) * 1.35 + 0.5) continue;
+    if (val(b, p) < val(p.job, p) * 1.35 + 0.5) continue;
     enter(p, b);
     moves--;
   }
@@ -1308,7 +1365,9 @@ function foodTarget(s, p) {
     }
     // a tiny band cannot afford to lose a hunter to a stag: with only spears they hunt less
     const few = stOf(s, p).pop < 8 && !kx.techs.archery;
-    if (near && near.d < range) best = { type: 'hunt', deer: near.deer, d: near.d * (few ? 2 : 0.7) * mul('hunt') };
+    // women hunt little, and not at all with a baby at the breast
+    const she = p.sex === 'f' ? (tiedHome(s, p) ? 6 : 2.5) : 1;
+    if (near && near.d < range) best = { type: 'hunt', deer: near.deer, d: near.d * (few ? 2 : 0.7) * mul('hunt') * she };
   }
   // a household works its own fields first, and rents others' only when its own need nothing
   const landBy = landByW.get(s);
@@ -6169,7 +6228,15 @@ function decide(s, p) {
     if (f) return { ...f, child: true };
   }
   if (age < 13) {
-    if (rnd(s) < 0.5) {
+    // children work more each year: a little at six, most of the day by twelve. Boys of eight and up
+    // mind the flocks, every child fetches kindling, and the rest of their work is picking berries
+    if (rnd(s) < Math.min(0.75, 0.15 + (age - 6) * 0.1)) {
+      const r = rnd(s);
+      if (p.sex === 'm' && age >= 8 && st.herd > 0 && !st.steppe && r < 0.4) return { type: 'herd', ...pasture(s, st), t: 40, child: true };
+      if (r > 0.75 && kx.techs.fire) {
+        const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE || s.tiles[i] === T.BUSH, 10);
+        if (tree) return { type: 'kindle', tx: tree.x + 0.5, ty: tree.y + 0.5 };
+      }
       const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 12);
       if (bush) return { type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i };
     }
@@ -6214,8 +6281,8 @@ function decide(s, p) {
       } });
     }
   }
-  // trade work that only the trade does
-  const job = p.job;
+  // trade work that only the trade does; from thirteen a child works at a parent's trade beside them
+  const job = p.job || (age < 16 ? prenticeOf(s, p) : null);
   if (job === 'herder') options.push({ w: 2.5, task: { type: 'herd', ...pasture(s, st), t: 40 } });
   if (job === 'toolmaker' && (st.tools || 0) < st.pop * 1.2 && st.wood >= 1) options.push({ w: 2.5, task: { type: 'craft', tx: st.x + 1.2, ty: st.y + 0.6 } });
   if (job === 'tailor' && (st.hides || 0) >= 2 && (st.clothes || 0) < st.pop * 1.5) options.push({ w: 2.5, task: { type: 'sew', tx: st.x - 1.2, ty: st.y + 0.8 } });
@@ -6254,11 +6321,14 @@ function decide(s, p) {
   }
   // people mostly do their own trade, and lend a hand elsewhere when needed
   if (job) for (const o of options) o.w *= [].concat(o.type || o.task.type).some((t) => JOBS[job].tasks.includes(t)) ? 3 : 0.5;
+  // a mother with a small baby, or near her time, does not go off to the mines or the far markets
+  if (tiedHome(s, p)) for (const o of options) if (o.task && (o.task.type === 'trade' || o.task.type === 'mine')) o.w *= 0.2;
 
   // when the grain stands ripe too long, everyone who can goes to cut it
   if (reaping && age <= 65) options.push({ w: job === 'farmer' ? 4 : job === 'healer' || job === 'priest' ? 1.5 : 5, type: 'farm', make: () => ripeNear(s, st, p, 25) });
   // elders and the well-fed rest by the fire
-  options.push({ w: age > 55 ? 1.5 : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 4, ty: st.y + (rnd(s) - 0.5) * 4, t: 40 } });
+  // the old work on as long as they can: most of a day at sixty, little past seventy
+  options.push({ w: age > 72 ? 4 : age > 64 ? 1.5 : age > 55 ? (foodDays > 6 ? 1 : 0.5) : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 4, ty: st.y + (rnd(s) - 0.5) * 4, t: 40 } });
   // weighted choice; a search that finds nothing drops out and the choice is made again
   while (options.length) {
     const total = options.reduce((n, o) => n + o.w, 0);
@@ -6398,6 +6468,22 @@ function act(s, p, task) {
         if (p.carry.n < fxOf(kx).carry && s.res[task.i] > 0) return false;
         task.stage = 'return';
         p.carry.n += fxOf(kx).gatherYield;
+      }
+      if (!walk(s, p, st.x, st.y)) return false;
+      deliver(s, p);
+      return true;
+    }
+    case 'kindle': {
+      // dead wood and sticks for the hearth: no tree is felled for it
+      if (!task.stage) {
+        if (!walk(s, p, task.tx, task.ty)) return false;
+        task.stage = 'work';
+        task.work = 0;
+      }
+      if (task.stage === 'work') {
+        if ((task.work += STRIDE) < 10) return false;
+        p.carry = { kind: 'wood', n: 1 };
+        task.stage = 'return';
       }
       if (!walk(s, p, st.x, st.y)) return false;
       deliver(s, p);
@@ -6553,6 +6639,10 @@ function act(s, p, task) {
     case 'herd': {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if ((task.t -= STRIDE) > 0) return false;
+      if (task.child) {
+        st.herdCare = (st.herdCare || 0) + 0.5; // a herd boy keeps the flock from straying
+        return true;
+      }
       st.herdCare = (st.herdCare || 0) + 1;
       (st.herdBy = st.herdBy || {})[p.id] = (st.herdBy[p.id] || 0) + 1;
       made(s, st, p, 'hides', 0.3); // wool and skins
@@ -7798,6 +7888,8 @@ function dailyEvents(s) {
       // a baby whose mother has died needs another woman's milk, or a goat's
       if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
       if (healers.has(p.settle)) h *= 0.9;
+      // a grandmother close by feeds and minds the small ones while their mother works
+      h *= granny(s, p) ? 0.9 : 1.05;
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     h *= Math.pow(0.85, lvl(s, 'health'));
@@ -8509,6 +8601,14 @@ function birth(s, mother) {
   }
   if (rnd(s) < birthRisk(kx, s.people.some((p) => p.job === 'healer' && p.settle === mother.settle))) die(s, mother, 'childbirth');
 }
+// a living grandmother of working age in the same place
+function granny(s, p) {
+  for (const id of [p.mother, p.father]) {
+    const par = id && byId(s, id), g = par && byId(s, par.mother);
+    if (g && g.settle === p.settle && ageYears(s, g) < 70) return true;
+  }
+  return false;
+}
 // a clan's record of births and deaths over roughly the last twenty years, for the People screen
 function demoOf(c) {
   return (c.demo = c.demo || { born: 0, infant: 0, child: 0, died: 0, ageSum: 0, mothers: 0, kids: 0 });
@@ -8956,7 +9056,7 @@ const TASK_LABEL = {
   dues: 'Carrying grain to town',
   pray: 'Tending the shrine',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
-  forage: 'Gathering berries', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
+  forage: 'Gathering berries', kindle: 'Fetching kindling', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'Making tools', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
 };
@@ -8991,8 +9091,9 @@ function economyView(s, clanId) {
     if (p.alms > s.tick - DAY) charity++;
     if (p.content != null) moods[moodOf(p.content)]++;
     const j = p.job ? jobName(p.job, c) : 'None';
-    byJob[j] = byJob[j] || { n: 0, wealth: 0, content: 0, income: 0 };
+    byJob[j] = byJob[j] || { n: 0, women: 0, wealth: 0, content: 0, income: 0 };
     byJob[j].n++;
+    if (p.sex === 'f') byJob[j].women++;
     byJob[j].wealth += p.wealth || 0;
     byJob[j].income += p.income || 0;
     byJob[j].content += p.content == null ? 50 : p.content;
@@ -9044,7 +9145,7 @@ function economyView(s, clanId) {
       lent: sts.reduce((n, t) => n + (t.lent || 0), 0), ration: sts.reduce((n, t) => n + (t.ration || 0), 0), store: sts.reduce((n, t) => n + Math.round(t.chest || 0), 0),
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
-      jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
+      jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, women: Math.round((v.women / v.n) * 100), wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
       rule: (() => {
         const r = rulerOf(s, c);
         const pi = s.people.filter((p) => ids.has(p.settle) && p.piety != null);
@@ -9139,7 +9240,7 @@ function personView(s, p) {
       if (s.fieldOwner) for (const k in s.fieldOwner) if (s.fieldOwner[k] === p.id && s.tiles[+k] === T.FIELD) n++;
       return n;
     })(),
-    job: p.outlaw ? 'Outlaw' : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? 'Too young to work' : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
+    job: p.outlaw ? 'Outlaw' : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? (ageYears(s, p) >= 13 && prenticeOf(s, p) ? `Apprentice ${jobName(prenticeOf(s, p), kp(s, p)).toLowerCase()}` : ageYears(s, p) >= 6 ? 'Helps the family' : 'Too young to work') : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
     rank: (() => {
       const c = kp(s, p);
       if (c.ruler === p.id) return `${c.rulerTitle || 'Elder'} of the ${c.name} (${c.rulerTrait})`;
