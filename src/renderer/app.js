@@ -37,7 +37,10 @@ function render(snap) {
   $('faith').textContent = Math.floor(snap.faith);
   $('food').textContent = Math.floor(snap.food);
   $('wood').textContent = Math.floor(snap.wood);
-  $('settlements').textContent = snap.settlements.filter((t) => t.pop).length;
+  $('settlements').textContent = snap.places ?? snap.settlements.filter((t) => t.pop).length;
+  // other peoples on the land (a world begun before v0.74 has none)
+  $('othersRow').classList.toggle('hidden', !snap.others);
+  if (snap.others) $('others').textContent = `${snap.others.peoples} (${snap.others.people} people)`;
   $('born').textContent = snap.born;
   $('died').textContent = snap.died;
   $('joined').textContent = snap.joined;

@@ -572,7 +572,7 @@ function newTribe(now = Date.now(), seed) {
 // people with its own tongue. They know no more than the newcomers, and they grow, settle, learn,
 // trade, marry and fight like anyone else. Young people pass between neighbouring bands as husbands
 // and wives; nobody walks in out of empty country.
-const BANDS = +(process.env.BANDS || 4);
+const BANDS = 4;
 const BAND_KNOWS = ['fire', 'plantlore', 'knapping', 'cordage', 'digging', 'cooking', 'spears', 'snares'];
 function peopleTheLand(s) {
   const placed = [s.start], cand = [];
@@ -665,17 +665,10 @@ function grainHome(s, st, c) {
   log(s, `Wild wheat and barley stand thick around ${st.name}: one reason the band stayed. They gather its grain, and in time they may learn to sow it.`, 'tech');
   c.grainSeen = true;
 }
-// a band settles for good only on ground about as good as the best it has camped on lately
-function goodToStay(s, st, c) {
-  if (!SETTLE_Q) return true;
-  const v = (x, y) => landValue(s, Math.floor(x), Math.floor(y), c.techs);
-  const best = Math.max(0, ...(st.trail || []).slice(-10).map((t) => v(t.x, t.y)));
-  return v(st.x, st.y) >= best * SETTLE_Q;
-}
 function othersNear(s, st, x, y, r) {
   return s.settlements.some((t) => t !== st && t.pop && t.clan !== st.clan && Math.hypot(t.x - x, t.y - y) < r);
 }
-const SETTLE_Q = +(process.env.SETTLE_Q || 0), KEEP_APART = +(process.env.KEEP_APART || 26), FREE_MUL = +(process.env.FREE_MUL || 2.5), RAID_MIN = +(process.env.RAID_MIN || 10);
+const KEEP_APART = 26, RAID_MIN = 20; // villages under RAID_MIN are not raided unless a state is involved
 function grainPull(s, x, y) {
   let m = 1;
   for (const g of s.grainLands || []) {
@@ -770,7 +763,7 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
   }
   s.people.push(p);
   peopleIndex.delete(s.people);
-  s.peak = Math.max(s.peak, s.people.length);
+  s.peak = Math.max(s.peak, s.peopled ? s.minePop || 0 : s.people.length);
   return p;
 }
 
@@ -3354,7 +3347,7 @@ function spawnHorde(s) {
   st.pop = s.people.filter((p) => p.settle === st.id).length;
   st.food = st.pop * 8;
   s.steppeAt = s.tick;
-  s.joined = (s.joined || 0) + st.pop;
+  if (!s.peopled) s.joined = (s.joined || 0) + st.pop;
   const near = s.settlements.filter((t) => t.pop && !t.nomad).sort((a, b) => Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
   log(s, `Out of the grasslands came the ${c.name}: ${st.pop} herders who live in felt tents, follow their flocks and ride horses. They pitched their camp ${near ? `a few days' ride from ${near.name}` : 'on the open plain'}.`, 'found');
   histMark(s, 'found', `The ${c.name} came out of the steppe`);
@@ -8060,7 +8053,7 @@ function moveBands(s) {
     const kx = clanOfSt(s, st);
     const want = kx.stranger ? 26 : SETTLE_POP;
     // nobody settles for good in sight of another people's village: they move on first, unless they are many
-    if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || (!othersNear(s, st, st.x, st.y, KEEP_APART * 0.8) && goodToStay(s, st, kx)))) {
+    if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || (!othersNear(s, st, st.x, st.y, KEEP_APART * 0.8)))) {
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
@@ -8210,7 +8203,7 @@ function dailyEvents(s) {
     // in a peopled land only those with nobody to marry at home look abroad (brothers and sisters cannot wed)
     if (s.peopled) lonely = lonely.filter((p) => !lonely.some((o) => o.sex !== p.sex && !kin(s, p, o)));
     // in a peopled land nobody comes from nowhere: someone moves only to marry, or to a place known to eat well
-    const real = s.peopled && !(WANDER && isMine(clanOfSt(s, st)));
+    const real = s.peopled;
     let joinChance = real ? (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.002 : 0) : 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
     if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
@@ -8235,12 +8228,12 @@ function dailyEvents(s) {
         q.came = { from: from.clan, at: s.tick };
         wedNewcomer(s, q, lonely);
         teachBy(s, q, s.clans[from.clan - 1], s.clans[st.clan - 1]);
-        s.joined = (s.joined || 0) + 1;
+        if (isMine(clanOfSt(s, st))) s.joined = (s.joined || 0) + 1;
         log(s, `${q.name} of the ${s.clans[from.clan - 1].name} left ${from.name} for ${st.name}${lonely.length ? ', to marry' : ''}.`, 'join');
         continue;
       }
-      // nobody on this land to wed: now and then one comes from a band beyond the hills, off the map
-      if (!lonely.length || rnd(s) >= BEYOND_WED) continue;
+      // nobody on this land to wed: then one comes from a band beyond the hills, off the map
+      if (!lonely.length) continue;
     }
     const age = 17 + Math.floor(rnd(s) * 12);
     const n = addPerson(s, want, s.tick - age * YEAR - Math.floor(rnd(s) * YEAR), null, null, st.id);
@@ -8258,7 +8251,7 @@ function dailyEvents(s) {
       }
     }
     n.gen = 1;
-    s.joined = (s.joined || 0) + 1;
+    if (!s.peopled || isMine(clanOfSt(s, st))) s.joined = (s.joined || 0) + 1;
     if (s.peopled) {
       n.came = { from: 0, at: s.tick };
       wedNewcomer(s, n, lonely);
@@ -8945,15 +8938,19 @@ function die(s, p, cause) {
   const a = Math.floor(ageYears(s, p));
   s.people.splice(s.people.indexOf(p), 1);
   peopleIndex.delete(s.people);
-  s.died++;
-  histCount(s, 'died');
-  if (/raid|defending|siege|storming|battle/.test(cause)) histCount(s, 'war');
+  // the spirit's history counts its own people; strangers' deaths are theirs
+  const own = !s.peopled || isMine(kp(s, p));
+  if (own) {
+    s.died++;
+    histCount(s, 'died');
+  }
+  if (/raid|defending|siege|storming|battle/.test(cause)) own && histCount(s, 'war');
   else if (cause === 'hunger' || /cold/.test(cause)) {
-    histCount(s, 'hunger');
+    if (own) histCount(s, 'hunger');
     const home = s.settlements[p.settle - 1];
     if (home && cause === 'hunger') home.starvedAt = s.tick;
   }
-  else if (SICK_NAMES.has(cause)) histCount(s, 'sick');
+  else if (SICK_NAMES.has(cause) && own) histCount(s, 'sick');
   // before writing, what the old knew dies with them
   const c = kp(s, p);
   const r = c.research && BY_ID[c.research.id];
@@ -9009,8 +9006,10 @@ function birth(s, mother) {
     c.folk = childFolk(s, c, mother, father);
     mother.children++;
     if (father) father.children++;
-    s.born++;
-    histCount(s, 'born');
+    if (!s.peopled || isMine(kx)) {
+      s.born++;
+      histCount(s, 'born');
+    }
     s.generation = Math.max(s.generation, c.gen);
     log(s, `${c.name} was born to ${mother.name}${father ? ` and ${father.name}` : ''}.`, 'birth');
     tallyBirth(s, kx);
@@ -9021,7 +9020,6 @@ function birth(s, mother) {
 function joinFrom(s, st, sex) {
   let best = null, bd = 100;
   const toFarm = !!clanOfSt(s, st).techs.farming;
-  const spare = {};
   for (const p of s.people) {
     if (p.sex !== sex || p.partner || p.outlaw || p.unfree || p.settle === st.id) continue;
     if (p.came && s.tick - p.came.at < CAME_STAY) continue; // newly come: they stay and wed where they came to
@@ -9032,10 +9030,7 @@ function joinFrom(s, st, sex) {
     const c = s.clans[t.clan - 1];
     if (c.techs.farming && !toFarm) continue; // a farmer's son or daughter does not go off to live as a hunter
     if (c.ruler === p.id || (c.nobles || []).includes(p.id)) continue;
-    // one with nobody to marry at home goes most readily; one who could wed at home goes only now and then
-    if (spare[t.id] === undefined) spare[t.id] = s.people.filter((o) => o.settle === t.id && !o.partner && !o.unfree && o.sex !== sex && ageYears(s, o) >= 16 && ageYears(s, o) < 45);
-    const free = !spare[t.id].some((o) => !kin(s, p, o));
-    const d = Math.hypot(t.x - st.x, t.y - st.y) * (free ? 1 : FREE_MUL);
+    const d = Math.hypot(t.x - st.x, t.y - st.y);
     if (d < bd) {
       bd = d;
       best = p;
@@ -9183,7 +9178,6 @@ function wedNewcomer(s, q, lonely) {
   const owned = s.buildings.find((b) => b.built && b.owner === mate.id);
   q.home = mate.home = owned ? owned.id : null;
 }
-const BEYOND_WED = +(process.env.BEYOND || 0), WANDER = +(process.env.WANDER || 0);
 // what a newcomer from another people teaches the people they marry into: most often a way they can see used
 function teachBy(s, q, from, to) {
   const can = openOf(to).filter((t) => from.techs[t.id]);
@@ -9237,6 +9231,7 @@ function fuseBands(s) {
       const t = can.find((x) => SEEN_WAYS.includes(x.id)) || pick(s, can);
       learn(s, host, t, `The newcomers from the ${c.name} taught the ${host.name} ${t.name}.`);
     }
+    if (isMine(host)) s.joined = (s.joined || 0) + n;
     log(s, `The last ${n} of the ${c.name}, too few to live on their own, went to live among the ${host.name} at ${to.name}.`, 'join');
     histMark(s, 'move', `The last of the ${c.name} joined the ${host.name}`);
   }
@@ -9268,8 +9263,6 @@ function settleAmongFarmers(s) {
     }
     if (!to) continue;
     const hungry = from.food / from.pop < 4;
-    // a band that does well keeps its people: it is the hungry, and the bands grown too few, that go
-    if (ABSORB_NEED && !hungry && from.pop >= 12) continue;
     if (rnd(s) > ABSORB_RATE * (1 - bd / ABSORB_R) * (hungry ? 2 : 1)) continue;
     const heads = s.people.filter((p) => p.settle === from.id && ageYears(s, p) >= 16 && ageYears(s, p) <= 40 && !p.unfree && !p.outlaw && kin.ruler !== p.id && !(p.came && s.tick - p.came.at < CAME_STAY));
     if (!heads.length) continue;
@@ -9283,12 +9276,12 @@ function settleAmongFarmers(s) {
       q.carry = null;
       q.came = { from: from.clan, at: s.tick };
     }
-    s.joined = (s.joined || 0) + fam.length;
+    if (isMine(clanOfSt(s, to))) s.joined = (s.joined || 0) + fam.length;
     const host = clanOfSt(s, to);
     log(s, fam.length > 1 ? `A family of the ${kin.name} (${fam.length}) left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.` : `${fam[0].name} of the ${kin.name} left ${from.name}${hungry ? ' in a lean time' : ''} to settle and farm among the ${host.name} at ${to.name}.`, 'join');
   }
 }
-const ABSORB_R = 70, ABSORB_RATE = +(process.env.ABSORB || 0.06), ABSORB_NEED = +(process.env.ABSORB_NEED || 0);
+const ABSORB_R = 70, ABSORB_RATE = 0.25;
 function spreadKnowledge(s) {
   const live = livingClans(s);
   if (s.grainLands) for (const c of live) {
@@ -9401,7 +9394,7 @@ function histDay(s) {
     h.era = era;
     histMark(s, 'age', `The ${ERAS[era]} age began`);
   }
-  const pop = s.people.length;
+  const pop = s.peopled ? minePeople(s).length : s.people.length; // the spirit's own people
   if ((n.sick || 0) >= Math.max(6, pop * 0.02)) histMark(s, 'plague', `${n.sick} died of sickness in a day`);
   if ((n.hunger || 0) >= Math.max(5, pop * 0.015)) histMark(s, 'famine', `${n.hunger} died of hunger and cold in a day`);
   h.days.push([dayOf(s) - 1, pop, s.settlements.filter((st) => st.pop).length, livingClans(s).length, era, n.born || 0, n.died || 0, n.war || 0, n.sick || 0, n.hunger || 0, n.raids || 0, Math.floor(s.faith || 0)]);
@@ -9876,6 +9869,7 @@ function snapshot(s) {
   };
   const mv = view(main);
   const mineL = s.peopled ? minePeople(s) : s.people, mineN = mineL.length;
+  const ownPlaces = s.peopled ? s.settlements.filter((t) => isMine(clanOfSt(s, t))) : s.settlements;
   const adults = mineL.filter((p) => ageYears(s, p) >= 16).length;
   // what the largest group's people do for a living, and what it has in store
   const jobs = {}, jobIO = {};
@@ -9902,7 +9896,9 @@ function snapshot(s) {
     seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
     pop: mineN, world: s.people.length, joined: s.joined || 0, adults, children: mineN - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
-    food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
+    food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
+    places: ownPlaces.filter((t) => t.pop).length,
+    others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
     settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
     raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0]),
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
@@ -10011,6 +10007,7 @@ function restore(raw, now = Date.now()) {
 
 module.exports = {
   TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
+  ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
   newTribe, step, advance, setStride, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
