@@ -1164,9 +1164,8 @@ function foodTarget(s, p) {
   }
   // a household works its own fields first, and rents others' only when its own need nothing
   const landBy = landByW.get(s);
-  if (kx.techs.farming && landBy && landBy.size) {
-    const w = payerOf(s, p) || p;
-    for (const o of new Set([p.id, p.partner, w.id, w.partner])) {
+  if (kx.techs.farming && landBy && landBy.size && (landBy.has(p.id) || landBy.has(p.partner))) {
+    for (const o of [p.id, p.partner]) {
       for (const i of (o && landBy.get(o)) || []) {
         if (s.tiles[i] !== T.FIELD || !(s.res[i] >= 100 || s.res[i] === 0) || claimed.has(i)) continue;
         const x = i % W, y = (i / W) | 0, d = Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y);

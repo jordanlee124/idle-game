@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: Tag or commit to compare against (blank = the latest release before this version)
+        description: Tag or commit to compare against (blank = the latest release that is not this commit)
         default: ''
       hours:
         description: Hours of game time
@@ -34,7 +34,12 @@ jobs:
         run: |
           V=$(node -p "require('./package.json').version")
           if [ -z "$BASE" ]; then
-            BASE=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft == false and .tag_name != \"v$V\")][0].tag_name")
+            # the latest release, unless this commit is that release: then the one before it
+            for T in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[] | select(.draft == false) | .tag_name'); do
+              [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$T" --jq .sha)" = "$GITHUB_SHA" ] && continue
+              BASE=$T
+              break
+            done
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "hours=${HOURS:-8}" >> "$GITHUB_OUTPUT"
