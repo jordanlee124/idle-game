@@ -458,6 +458,8 @@ function newClan(s, parent) {
   const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
   const from = parent && s.clans[parent - 1];
   if (from) {
+    // they are still the same people, with the same tongue, until the years make them strangers
+    c.folk = folkOfClan(from);
     // settlers take what their people knew, and half-formed ideas, with them
     c.techs = { ...from.techs };
     c.sparked = { ...from.sparked };
@@ -1462,7 +1464,7 @@ function woodsLeft(s, x, y, r = 16) {
   return was >= 20 ? now / was : 1;
 }
 function springFloods(s) {
-  const wetYear = rnd(s) < 0.25; // a wet spring swells every river at once
+  const wetYear = rnd(s) < 0.25 * climateFx(s, 'flood'); // a wet spring swells every river at once
   const plain = [];
   let plainLost = 0, any = false;
   const owner = landOwner(s), f = fertOf(s);
@@ -1763,6 +1765,33 @@ function rulersDay(s) {
         heir = kids.find((p) => p.sex === 'm') || kids[0] || null;
         if (heir) how = 'inherit';
       }
+      if (!heir && c.techs.chiefdom && prev) {
+        // no heir at home: a son or daughter married abroad, or their child, may inherit
+        const kids = s.people.filter((p) => p.father === prev || p.mother === prev);
+        const desc = [...kids, ...s.people.filter((p) => kids.some((k) => p.father === k.id || p.mother === k.id))].filter((p) => ageYears(s, p) >= 16 && !p.unfree && !inClan(s, c, p));
+        const other = (p) => clanOfSt(s, stOf(s, p));
+        const king = desc.find((p) => other(p) !== c && other(p).ruler === p.id && livingClans(s).includes(other(p)));
+        if (king) {
+          unionCrowns(s, c, other(king), king, prev);
+          continue;
+        }
+        const h = desc.sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born)[0];
+        const seat = h && s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad).sort((a, b) => b.pop - a.pop)[0];
+        if (h && seat) {
+          const from = other(h);
+          for (const q of [h, byId(s, h.partner), ...s.people.filter((q) => (q.mother === h.id || q.father === h.id) && ageYears(s, q) < 16)]) {
+            if (!q || q.settle !== h.settle) continue;
+            cancel(q);
+            q.settle = seat.id;
+            q.home = null;
+            q.task = { type: 'homeward', tx: seat.x, ty: seat.y };
+            q.path = null;
+          }
+          log(s, `With no heir at home, the ${c.name} sent for ${h.name}, of their late ruler's blood, from the ${from.name}.`, 'rule');
+          heir = h;
+          how = 'inherit';
+        }
+      }
       if (!heir) {
         heir = adults.reduce((a, b) => (respect(s, b) > respect(s, a) ? b : a));
         how = c.techs.chiefdom && prev ? 'quarrel' : 'chosen';
@@ -1777,7 +1806,10 @@ function rulersDay(s) {
         c.house = c.techs.chiefdom ? heir.name : null;
         c.reign = 1;
         log(s, how === 'quarrel' ? `With no grown heir, the ${c.name} quarrelled over who should lead. ${heir.name} won and became ${title.toLowerCase()}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.` : `The ${c.name} now look to ${heir.name} as their ${title.toLowerCase()}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
-        if (how === 'quarrel') breakAway(s, c, heir);
+        if (how === 'quarrel') {
+          c.quarrelAt = s.tick;
+          breakAway(s, c, heir);
+        }
       }
     } else {
       // an elder's people grow into chiefdoms and kingdoms around them
@@ -1814,6 +1846,17 @@ function rulersDay(s) {
       c.nobles = house.map((p) => p.id);
     } else c.nobles = [];
   }
+}
+// two peoples under one crown: the heir of one already rules the other
+function unionCrowns(s, c, o, king, prev) {
+  for (const t of s.settlements) if (t.clan === c.id) t.clan = o.id;
+  for (const k in c.techs) o.techs[k] = true;
+  for (const x of livingClans(s)) if (x.lord === c.id) x.lord = o.id;
+  if (o.lord === c.id) delete o.lord;
+  c.ruler = null;
+  const blood = king.father === prev || king.mother === prev ? (king.sex === 'f' ? 'daughter' : 'son') : king.sex === 'f' ? 'granddaughter' : 'grandson';
+  log(s, `With no heir at home, the ${c.name} took ${king.name}, ${blood} of their late ruler and ${(o.rulerTitle || 'chief').toLowerCase()} of the ${o.name}, as their ruler. The two peoples are now one realm under the ${o.name}.`, 'rule');
+  histMark(s, 'rule', `The ${c.name} and the ${o.name} united under ${king.name}`);
 }
 const ordinal = (n) => (n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : n === 4 ? 'fourth' : n === 5 ? 'fifth' : `${n}th`);
 // in a quarrel over the succession, the settlement furthest from the ruler may go its own way
@@ -1904,6 +1947,7 @@ function supplyDay(s) {
   for (const st of s.settlements) {
     st.duesIn = 0;
     st.duesOut = 0;
+    st.soldTown = 0;
     st.duesTo = 0;
   }
   for (const c of livingClans(s)) {
@@ -1928,6 +1972,20 @@ function supplyDay(s) {
       const send = Math.min(canGive, Math.max(tithe, spare * (c.techs.chiefdom ? 0.4 : 0.3)), want.get(h.id) / (1 - loss));
       if (send <= 2) continue;
       const arrive = send * (1 - loss);
+      // the tithe is owed; grain sent beyond it is sold in the town's market, and the villagers who
+      // grew it are paid when the townspeople buy it (so silver comes back to the countryside)
+      const sold = send - Math.min(send, tithe);
+      if (sold > 0 && marketOf(s, v) && marketOf(s, h) && v.food > 0) {
+        const vc = (v.claim && v.claim.food) || {}, f = Math.min(1, sold / v.food);
+        let moved = 0;
+        for (const k in vc) {
+          const m = vc[k] * f;
+          vc[k] -= m;
+          addClaim(h, 'food', k, m * (1 - loss));
+          moved += m;
+        }
+        v.soldTown = (v.soldTown || 0) + moved;
+      }
       v.food -= send;
       h.food += arrive;
       want.set(h.id, want.get(h.id) - arrive);
@@ -2060,7 +2118,8 @@ const temper = (s, c) => 0.6 + hash(c.id, 401, s.seed) * 0.9; // some peoples ar
 // a bold ruler makes a bolder people, a cautious one a quieter one
 const rulerTemper = (s, c) => temper(s, c) * (trait(s, c) === 'bold' ? 1.35 : trait(s, c) === 'cautious' ? 0.7 : 1);
 function arms(c) {
-  return c.techs.iron ? 2 : c.techs.bronze ? (c.tinOk !== false ? 1.6 : 1.35) : c.techs.archery ? 1.25 : c.techs.spears ? 1 : 0.6; // bronze arms need tin
+  const a = c.techs.iron ? 2 : c.techs.bronze ? (c.tinOk !== false ? 1.6 : 1.35) : c.techs.archery ? 1.25 : c.techs.spears ? 1 : 0.6; // bronze arms need tin
+  return c.steppe ? a * HORDE_ARMS : a; // horsemen
 }
 const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50);
 function conflictDay(s) {
@@ -2074,7 +2133,7 @@ function conflictDay(s) {
       const pair = closestPair(s, a, b);
       if (!pair) continue;
       const [A, B] = pair.st;
-      const touching = pair.d < terrRadius(A) + terrRadius(B) + 8;
+      const touching = pair.d < terrRadius(A) + terrRadius(B) + 8 + (A.steppe || B.steppe ? 25 : 0); // horsemen ride far
       if (!touching) {
         rel.t *= 0.9;
         continue;
@@ -2083,12 +2142,18 @@ function conflictDay(s) {
         rel.t *= 0.8; // a subject people does not raid its overlord while it pays
         continue;
       }
+      if (rel.ally) {
+        rel.t *= 0.85; // allies settle their quarrels by talking
+        continue;
+      }
       const hungry = (st) => st.food / Math.max(1, st.pop) < 4;
       const pa = s.settlements.reduce((n, t) => n + (t.clan === a.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === b.id ? t.pop : 0), 0);
       const trading = (a.partnersToday || []).includes(b.name) || (a.econ && a.econ.partners.includes(b.name));
       // a bronze people without tin covets a neighbour's tin
       const tinPlace = (x, y) => x.techs.bronze && !x.techs.iron && !x.tinOk && s.settlements.some((t) => t.clan === y.id && t.pop && t.lodes && t.lodes.tin);
-      let dt = 0.03 + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
+      // herders covet the farmers' grain and goods, the more so when the grass is thin
+      const horde = (a.steppe && !b.steppe) || (b.steppe && !a.steppe) ? 0.04 + (s.climate && s.climate.kind !== 'wet' ? 0.04 : 0) : 0;
+      let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
       if (dt > 0) dt *= 1 - 0.15 * lvl(s, 'peace');
@@ -2099,13 +2164,18 @@ function conflictDay(s) {
       const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
       // a state at its angriest goes to war with an army
-      if (isState(atk) && rel.t >= 0.75 && !(s.raids || []).some((r) => r.army && !r.done && r.clan === atk.id) && rnd(s) < 0.5) launchWar(s, atk, from, to, rel);
+      if (isState(atk) && rel.t >= 0.75 && !(s.raids || []).some((r) => r.army && !r.done && r.clan === atk.id) && rnd(s) < 0.5) {
+        // a levy marches in spring and summer, after the sowing and before the harvest; an army paid in
+        // coin can march in autumn too. Out of season the quarrel waits, or a few young men raid.
+        if (campaignSeason(s, atk)) launchWar(s, atk, from, to, rel);
+        else if (rnd(s) < 0.3) launchRaid(s, atk, from, to, rel);
+      }
       else launchRaid(s, atk, from, to, rel);
     }
 }
 function launchRaid(s, c, from, to, rel) {
   const men = fighters(s, from);
-  const n = Math.min(men.length, Math.max(2, Math.round(from.pop * 0.12)));
+  const n = Math.min(men.length, Math.max(2, Math.round(from.pop * (from.steppe ? 0.3 : 0.12))));
   if (n < 2) return;
   const party = men.sort((p, q) => (q.health || 0) - (p.health || 0)).slice(0, n);
   const id = (s.nextRaid = (s.nextRaid || 0) + 1);
@@ -2156,9 +2226,11 @@ function resolveRaid(s, r) {
   const def = fighters(s, to);
   if (!atk.length) return;
   const wall = wallNowOf(to);
-  const sa = atk.length * arms(ca), sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 0.9);
+  const help = allyHelp(s, cb, to, ca);
+  const sa = atk.length * arms(ca), sd = (Math.max(0.5, def.length) * arms(cb) + help.str) * 1.2 * (1 + wall * 0.9);
   const won = rnd(s) < sa / (sa + sd);
   r.won = won;
+  if (help.n && r.army) log(s, `The ${help.names.join(' and the ')}, allies of the ${cb.name}, sent ${help.n} men to help defend ${to.name}.`, 'war');
   const kill = (list, share, cause) => {
     let k = 0;
     for (const p of list) if (rnd(s) < share) {
@@ -2197,6 +2269,19 @@ function resolveRaid(s, r) {
       }
     }
     const pa = s.settlements.reduce((n, t) => n + (t.clan === ca.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === cb.id ? t.pop : 0), 0);
+    const cbSeat = seatOf(s, cb);
+    if (ca.steppe && from.steppe && isState(cb) && cbSeat && Math.hypot(cbSeat.x - from.x, cbSeat.y - from.y) < 70) {
+      // a weak realm (hungry, angry, beaten or fighting over its throne) falls to the horsemen
+      const weak = (cb.stress || []).length >= 2 || (cbSeat.unrest || 0) >= 45 || cb.beatenAt > s.tick - YEAR * 2 || pa >= pb * 0.25;
+      if (weak && rnd(s) < 0.35) {
+        steppeConquer(s, ca, from, cb, cbSeat);
+        return;
+      }
+    }
+    if (to.steppe) {
+      hordeBeaten(s, to, from, ca, cb, rel);
+      return;
+    }
     if (sa > sd * 1.8 && pa >= pb * 2 && to.pop >= 3) {
       // a much bigger people takes the place over: its families now belong to the winners
       to.clan = ca.id;
@@ -2211,13 +2296,490 @@ function resolveRaid(s, r) {
       rel.t = Math.max(0, rel.t - 0.35);
       rel.truce = s.tick + DAY * 3;
       const burnt = rnd(s) < 0.7 ? burnSome(s, to, r.battle ? r.battle.x : to.x, r.battle ? r.battle.y : to.y, 1 + Math.floor(rnd(s) * 3)) : 0;
-      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
+      const took = rnd(s) < 0.6 ? takeCaptives(s, to, from, ca, Math.min(3, 1 + Math.floor((rnd(s) * atk.length) / 3))) : 0;
+      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}${took ? `, and ${took} captive${took > 1 ? 's' : ''}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
     }
   } else {
     rel.t = Math.max(0, rel.t - 0.25);
     rel.truce = s.tick + DAY * 3;
     log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}`, 'war');
   }
+}
+
+// ---- climate ----
+// Besides the luck of each year's weather, the climate itself shifts for decades at a time: dry spells
+// when the rains fail year after year, cold spells of short summers and long winters, wet years when
+// the rivers run high, and now and then a mountain far away throws ash into the sky and the sun is
+// dim for a few years. A spell changes every harvest for as long as it lasts.
+const CLIMATE = {
+  dry: { yield: 0.78, drought: 2.2, years: [15, 40], start: 'The rains have failed again. The old people say the land is drying, as it did in their grandparents\' day.', end: 'The rains have come back. The long dry years are over.' },
+  cold: { yield: 0.82, harsh: 2, years: [20, 50], start: 'The summers are short and the winters long. The world has grown colder.', end: 'The cold years are passing, and the summers are long again.' },
+  ash: { yield: 0.6, harsh: 2.5, years: [2, 4], start: 'The sun is dim and red, and there was frost at midsummer. Ash from some far mountain fills the sky.', end: 'The sky is clear again after the years of the dim sun.' },
+  wet: { yield: 1.04, flood: 2.2, blight: 1.6, years: [8, 20], start: 'Year after year of heavy rain. The rivers run high and the grain rots in wet fields.', end: 'The wet years are over.' },
+};
+const climateFx = (s, k) => (s.climate && CLIMATE[s.climate.kind] && CLIMATE[s.climate.kind][k]) || 1;
+function climateYear(s) {
+  if (s.climate && s.tick >= s.climate.until) {
+    log(s, CLIMATE[s.climate.kind].end, 'weather');
+    histMark(s, 'land', CLIMATE[s.climate.kind].end.split('.')[0]);
+    s.climate = null;
+    s.climateCalm = s.tick + YEAR * 8;
+  }
+  if (s.climate || s.tick < (s.climateCalm || 0) || !s.clans.some((c) => c.techs.farming) || rnd(s) > 0.025) return;
+  const r = rnd(s), kind = r < 0.42 ? 'dry' : r < 0.75 ? 'cold' : r < 0.85 ? 'ash' : 'wet', [lo, hi] = CLIMATE[kind].years;
+  s.climate = { kind, at: s.tick, until: s.tick + Math.round(lo + rnd(s) * (hi - lo)) * YEAR };
+  log(s, CLIMATE[kind].start, 'weather');
+  histMark(s, 'land', { dry: 'A long dry spell began', cold: 'The climate turned cold', ash: 'Years of the dim sun', wet: 'The wet years began' }[kind]);
+}
+// ---- the fall of realms ----
+// A great realm can fall apart when too much goes wrong at once: the harvests fail for years, people
+// go hungry, the towns are angry, the army is beaten or the succession is fought over, and the realm
+// is too big to hold. Its far towns go their own way under their own lords, the cities empty as people
+// go back to the land, subject peoples stop paying, and small successors may lose the art of writing.
+function collapseDay(s) {
+  for (const c of livingClans(s)) {
+    if (!c.techs.chiefdom || !c.ruler || s.tick < (c.collapsedAt || 0) + YEAR * 10) {
+      c.stress = null;
+      continue;
+    }
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+    const pop = mine.reduce((n, t) => n + t.pop, 0), seat = seatOf(s, c);
+    if (mine.length < 5 || pop < 150 || !seat) {
+      c.stress = null;
+      continue;
+    }
+    const why = [];
+    if (s.climate && s.climate.kind !== 'wet') why.push('climate');
+    if (mine.filter((t) => t.hungry || t.food < t.pop * 3).length >= mine.length * 0.3) why.push('hunger');
+    if (mine.reduce((n, t) => n + (t.unrest || 0) * t.pop, 0) / pop >= 40) why.push('unrest');
+    if (c.beatenAt > s.tick - YEAR * 2 || c.refusedAt > s.tick - YEAR * 2) why.push('war');
+    if (c.quarrelAt > s.tick - YEAR) why.push('succession');
+    if (mine.length >= 6 && Math.max(...mine.map((t) => Math.hypot(t.x - seat.x, t.y - seat.y))) > 70) why.push('size');
+    c.stress = why;
+    if (why.length >= 3 && rnd(s) < 0.015 * (why.length - 2)) collapse(s, c, mine, seat, why);
+  }
+}
+const andList = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+const STRESS = { climate: 'failing harvests', hunger: 'hunger', unrest: 'angry towns', war: 'defeat in war', succession: 'a fight over the throne', size: 'its great size' };
+function collapse(s, c, mine, seat, why) {
+  const cores = [];
+  for (const t of mine.filter((u) => u !== seat && u.pop >= 20).sort((a, b) => b.pop - a.pop)) {
+    if (cores.length >= 4) break;
+    if ([seat, ...cores].every((u) => Math.hypot(u.x - t.x, u.y - t.y) > 25)) cores.push(t);
+  }
+  if (!cores.length) return false;
+  const heads = [seat, ...cores], clans = [c];
+  for (const t of cores) {
+    const n = newClan(s, c.id);
+    n.god = c.god;
+    clans.push(n);
+  }
+  for (const t of mine) {
+    let k = 0;
+    for (let i = 1; i < heads.length; i++) if (Math.hypot(heads[i].x - t.x, heads[i].y - t.y) < Math.hypot(heads[k].x - t.x, heads[k].y - t.y)) k = i;
+    t.clan = clans[k].id;
+    t.unrest = Math.max(0, (t.unrest || 0) - 30);
+  }
+  for (let i = 0; i < clans.length; i++) for (let j = i + 1; j < clans.length; j++) s.rel[relKey(clans[i], clans[j])] = { t: 0.5, truce: s.tick + DAY * 4, raids: 0, taken: 0 };
+  // subject peoples stop paying
+  for (const o of livingClans(s)) if (o.lord === c.id) {
+    delete o.lord;
+    o.refusedAt = s.tick;
+  }
+  // the cities empty: a fifth of their people go back to the villages
+  let fled = 0;
+  for (const t of mine) {
+    if (t.pop < 50) continue;
+    const to = s.settlements.filter((u) => u.clan === t.clan && u !== t && u.pop && u.pop < 40 && !u.nomad && Math.hypot(u.x - t.x, u.y - t.y) < 45);
+    if (!to.length) continue;
+    const go = s.people.filter((p) => p.settle === t.id && !p.unfree && rnd(s) < 0.2);
+    for (const p of go) {
+      const u = to[Math.floor(rnd(s) * to.length)];
+      cancel(p);
+      p.settle = u.id;
+      p.home = null;
+      p.job = null;
+      p.task = { type: 'homeward', tx: u.x + (rnd(s) - 0.5) * 2, ty: u.y + (rnd(s) - 0.5) * 2 };
+      p.path = null;
+      fled++;
+    }
+  }
+  // small successors may lose the art of writing, and all that rests on it
+  const lost = [];
+  for (const n of clans) {
+    const pop = s.settlements.reduce((m, t) => m + (t.clan === n.id ? t.pop : 0), 0);
+    if (pop >= 40 || !n.techs.writing || rnd(s) > 0.5) continue;
+    const drop = new Set(['writing']);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const t of TECHS) if (!drop.has(t.id) && (t.req || []).some((r) => drop.has(r))) {
+        drop.add(t.id);
+        grew = true;
+      }
+    }
+    for (const k of drop) delete n.techs[k];
+    if (n.research && drop.has(n.research.id)) n.research = null;
+    lost.push(n.name);
+  }
+  c.collapsedAt = s.tick;
+  const names = clans.slice(1).map((n) => n.name);
+  log(s, `The realm of the ${c.name}, worn down by ${andList(why.map((k) => STRESS[k]))}, fell apart. Its far towns went their own way: ${andList(cores.map((t, i) => `${t.name} as the ${names[i]}`))}.${fled ? ` ${fled} people left the cities for the villages.` : ''}${lost.length ? ` The ${lost.join(' and the ')} have forgotten how to write.` : ''}`, 'rule');
+  histMark(s, 'rule', `The realm of the ${c.name} fell apart`);
+  return true;
+}
+
+// ---- the steppe ----
+// Where wide grasslands lie beyond the farmers' fields, herders live in tents and follow their herds
+// with the seasons: milk, meat and hides, and horses to ride. They trade with the farmers and raid
+// them, more when a dry year thins the grass, and they fight from horseback, so a small horde can beat
+// a bigger army on foot. Now and then a horde falls on a farming realm that is weak and makes itself
+// its master: the herders settle as its lords, few among many, and in time take up their subjects'
+// tongue and gods, unless the subjects throw them out first.
+const HORDE_ARMS = 1.45;
+const settledNear = (s, x, y) => {
+  let d = Infinity;
+  for (const t of s.settlements) if (t.pop && !t.steppe) d = Math.min(d, Math.hypot(t.x - x, t.y - y));
+  return d;
+};
+function grassAround(s, x, y, r) {
+  let g = 0, n = 0;
+  for (let dy = -r; dy <= r; dy += 2)
+    for (let dx = -r; dx <= r; dx += 2) {
+      const tx = Math.floor(x) + dx, ty = Math.floor(y) + dy;
+      if (!inMap(tx, ty)) continue;
+      n++;
+      if (s.tiles[idx(tx, ty)] === T.GRASS) g++;
+    }
+  return n ? g / n : 0;
+}
+function steppeSite(s) {
+  const homes = new Set(s.settlements.filter((t) => t.pop && !t.nomad && isState(clanOfSt(s, t))).map((t) => regionAt(s, t.x, t.y)));
+  let best = null;
+  for (let k = 0; k < 400; k++) {
+    const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H);
+    if (s.tiles[idx(x, y)] !== T.GRASS || !homes.has(regionAt(s, x, y))) continue;
+    const d = settledNear(s, x, y);
+    if (d < 28 || d > 70) continue;
+    const g = grassAround(s, x, y, 8);
+    if (g < 0.55) continue;
+    const sc = g - Math.abs(d - 40) / 100;
+    if (!best || sc > best.sc) best = { x, y, sc };
+  }
+  return best;
+}
+const HORDE_TECHS = ['husbandry', 'wheel', 'chiefdom', 'barter', 'weaving', 'tally', 'calendar', 'medicine', 'midwifery'];
+function spawnHorde(s) {
+  const at = steppeSite(s);
+  if (!at) return null;
+  const c = newClan(s, null);
+  c.steppe = true;
+  c.folk = c.id;
+  // everything hunters know, and the herder's arts
+  for (const t of TECHS) if (t.era <= 1 && t.id !== 'canoes') c.techs[t.id] = true;
+  for (const k of HORDE_TECHS) c.techs[k] = true;
+  // and blades and arrowheads got in trade from the farmers
+  const rich = livingClans(s).filter((o) => o !== c && isState(o)).sort((a, b) => arms(b) - arms(a))[0];
+  if (rich) for (const k of ['copper', 'bronze', 'iron']) if (rich.techs[k]) c.techs[k] = true;
+  const st = foundSettlement(s, at.x, at.y, c.id, null);
+  st.nomad = true;
+  st.steppe = true;
+  st.lastMove = s.tick;
+  const n = 11 + Math.floor(rnd(s) * 7);
+  for (let k = 0; k < n; k++) {
+    const man = addPerson(s, 'm', s.tick - (18 + Math.floor(rnd(s) * 26)) * YEAR, null, null, st.id), wife = addPerson(s, 'f', s.tick - (16 + Math.floor(rnd(s) * 24)) * YEAR, null, null, st.id);
+    man.partner = wife.id;
+    wife.partner = man.id;
+    man.folk = wife.folk = c.id;
+    const kids = Math.floor(rnd(s) * 3);
+    for (let j = 0; j < kids; j++) {
+      const ch = addPerson(s, rnd(s) < 0.5 ? 'f' : 'm', s.tick - (1 + Math.floor(rnd(s) * 12)) * YEAR, wife, man, st.id);
+      ch.folk = c.id;
+      ch.gen = 1;
+      wife.children++;
+      man.children++;
+    }
+    man.gen = wife.gen = 1;
+  }
+  st.pop = s.people.filter((p) => p.settle === st.id).length;
+  st.food = st.pop * 8;
+  s.steppeAt = s.tick;
+  s.joined = (s.joined || 0) + st.pop;
+  const near = s.settlements.filter((t) => t.pop && !t.nomad).sort((a, b) => Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
+  log(s, `Out of the grasslands came the ${c.name}: ${st.pop} herders who live in felt tents, follow their flocks and ride horses. They pitched their camp ${near ? `a few days' ride from ${near.name}` : 'on the open plain'}.`, 'found');
+  histMark(s, 'found', `The ${c.name} came out of the steppe`);
+  return c;
+}
+function moveHorde(s, st) {
+  if ((s.tick - (st.lastMove || 0)) / DAY < 3) return;
+  const here = regionAt(s, st.x, st.y);
+  let best = null;
+  for (let k = 0; k < 30; k++) {
+    const a = rnd(s) * Math.PI * 2, r = 8 + rnd(s) * 14;
+    const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
+    if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.GRASS || regions(s)[idx(x, y)] !== here) continue;
+    const d = settledNear(s, x, y);
+    // good grass, out of the farmers' fields but within a raid of them
+    const sc = grassAround(s, x, y, 6) * (d < 16 ? 0.2 : d > 60 ? 0.6 : 1) * ((st.trail || []).slice(-2).some((t) => Math.hypot(t.x - x, t.y - y) < 6) ? 0.5 : 1);
+    if (!best || sc > best.sc) best = { x, y, sc };
+  }
+  if (!best) return;
+  st.trail = st.trail || [];
+  st.trail.push({ x: st.x, y: st.y });
+  if (st.trail.length > 12) st.trail.shift();
+  st.x = best.x + 0.5;
+  st.y = best.y + 0.5;
+  st.lastMove = s.tick;
+}
+function steppeDay(s) {
+  const live = livingClans(s);
+  if (live.filter((c) => c.steppe).length < 2 && live.some((c) => isState(c)) && s.tick > (s.steppeAt || 0) + YEAR * 12 && rnd(s) < 0.006) spawnHorde(s);
+  for (const st of s.settlements) {
+    if (!st.steppe || !st.pop) continue;
+    // the herds feed the camp: well in spring and summer, thinly in winter, and the grass decides how many
+    const cap = grassAround(s, st.x, st.y, 12) * 160;
+    const per = [4, 4, 3.4, 2.4][seasonOf(s)] * climateFx(s, 'yield');
+    st.food += st.pop * per * Math.min(1, cap / st.pop);
+    st.grass = Math.round(cap);
+  }
+  // a ruling horde few among many takes up its subjects' tongue and gods, in time
+  for (const c of live) {
+    if (!c.ruledSince || s.tick - c.ruledSince < YEAR * 15) continue;
+    const mix = {};
+    let n = 0;
+    for (const t of s.settlements) if (t.clan === c.id && t.folkMix) for (const f in t.folkMix) {
+      mix[f] = (mix[f] || 0) + t.folkMix[f];
+      n += t.folkMix[f];
+    }
+    const main = +Object.keys(mix).sort((a, b) => mix[b] - mix[a])[0];
+    if (!n || !main || main === folkOfClan(c) || (mix[folkOfClan(c)] || 0) / n >= 0.2) continue;
+    const was = folkOfClan(c);
+    c.folk = main;
+    delete c.ruledSince;
+    log(s, `The ${c.name}, who came as conquerors, have taken up the tongue and gods of the ${folkName(s, main)} they rule. Few now remember that their forefathers rode out of the grasslands.`, 'rule');
+    histMark(s, 'rule', `The ${c.name} took up the ways of the ${folkName(s, main)}`);
+    void was;
+  }
+}
+// farmers who beat a horde take its herds and drive it deeper into the grasslands
+function hordeBeaten(s, to, from, ca, cb, rel) {
+  const food = Math.min(to.food * 0.5, 300);
+  to.food -= food;
+  from.food += food;
+  rel.t = 0.3;
+  rel.truce = s.tick + DAY * 6;
+  const d = settledNear(s, to.x, to.y);
+  for (let k = 0; k < 30; k++) {
+    const a = rnd(s) * Math.PI * 2, r = 12 + rnd(s) * 14, x = Math.floor(to.x + Math.cos(a) * r), y = Math.floor(to.y + Math.sin(a) * r);
+    if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.GRASS || regionAt(s, x, y) !== regionAt(s, to.x, to.y) || settledNear(s, x, y) <= d) continue;
+    to.x = x + 0.5;
+    to.y = y + 0.5;
+    to.lastMove = s.tick;
+    break;
+  }
+  log(s, `The ${ca.name} fell on the camp of the ${cb.name} and drove off their herds. The herders struck their tents and fled deeper into the grasslands.`, 'war');
+  histMark(s, 'war', `The ${ca.name} drove off the ${cb.name}`);
+}
+// a horde makes itself master of a farming realm
+function steppeConquer(s, h, band, cb, to) {
+  const khan = rulerOf(s, h);
+  for (const t of s.settlements) if (t.clan === cb.id) t.clan = h.id;
+  for (const p of s.people) if (p.settle === band.id) {
+    cancel(p);
+    p.settle = to.id;
+    p.home = null;
+    p.task = { type: 'homeward', tx: to.x + (rnd(s) - 0.5) * 3, ty: to.y + (rnd(s) - 0.5) * 3 };
+    p.path = null;
+  }
+  band.steppe = false;
+  h.steppe = false;
+  h.ruledSince = s.tick;
+  for (const k in cb.techs) h.techs[k] = true;
+  for (const o of livingClans(s)) if (o.lord === cb.id) o.lord = h.id;
+  if (cb.lord) h.lord = cb.lord;
+  cb.ruler = null;
+  to.conquered = { by: h.id, at: s.tick };
+  log(s, `The horsemen of the ${h.name} swept into ${to.name}. ${khan ? `Their chief ${khan.name}` : 'Their chief'} made ${khan && khan.sex === 'f' ? 'herself' : 'himself'} master of the realm of the ${cb.name}, and the herders now rule the farmers.`, 'war');
+  histMark(s, 'war', `The ${h.name} conquered the ${cb.name}`);
+}
+
+// ---- alliances and royal marriages ----
+// Ruling houses marry their sons and daughters into each other's, and a marriage binds the two peoples
+// as allies while the couple lives. Peoples with a common enemy swear to stand together, and when one
+// people grows strong enough to swallow its neighbours, the rest band together against it. Allies do
+// not raid each other, and they send men to help defend each other's towns. When a ruler dies with no
+// heir at home, a son or grandson through a daughter married abroad may inherit: if he already rules
+// a people of his own, the two are joined under one crown.
+const isAlly = (s, a, b) => !!(a && b && a !== b && s.rel && s.rel[relKey(a, b)] && s.rel[relKey(a, b)].ally);
+const alliesOf = (s, c) => livingClans(s).filter((o) => isAlly(s, c, o));
+function makeAlly(s, a, b, why) {
+  const k = relKey(a, b), rel = (s.rel[k] = s.rel[k] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  if (rel.ally) return false;
+  rel.ally = s.tick;
+  rel.why = why;
+  rel.t = Math.min(rel.t, 0.2);
+  histMark(s, 'rule', `The ${a.name} and the ${b.name} became allies`);
+  return true;
+}
+// the ruler's blood: children and grandchildren, brothers and sisters and their children
+const houseOf = (s, c) => {
+  const r = rulerOf(s, c);
+  if (!r) return [];
+  const near = new Set([r.id]);
+  for (const p of s.people) if (p.father === r.id || p.mother === r.id || (r.mother && p.mother === r.mother && p !== r)) near.add(p.id);
+  return s.people.filter((p) => near.has(p.id) || near.has(p.mother) || near.has(p.father));
+};
+function diplomacyDay(s) {
+  s.rel = s.rel || {};
+  const live = livingClans(s);
+  // a people long parted from its kin grows its own tongue and ways
+  for (const c of live) {
+    if (!c.folk || c.folk === c.id || s.tick - (c.founded || 0) < YEAR * 40) continue;
+    const old = c.folk;
+    c.folk = c.id;
+    for (const p of s.people) if (p.folk === old && inClan(s, c, p)) p.folk = c.id;
+    log(s, `After forty years apart, the ${c.name} speak their own tongue now, grown apart from that of the ${folkName(s, old)}.`, 'rule');
+  }
+  const states = live.filter((c) => c.techs.chiefdom && rulerOf(s, c));
+  // alliances lapse: a marriage bond when both of the couple are dead, a sworn pact over the years
+  for (const k in s.rel) {
+    const rel = s.rel[k];
+    if (!rel.ally) continue;
+    const [ia, ib] = k.split('-').map(Number), a = s.clans[ia - 1], b = s.clans[ib - 1];
+    if (!live.includes(a) || !live.includes(b)) {
+      delete rel.ally;
+      delete rel.wed;
+      continue;
+    }
+    const wedAlive = rel.wed && rel.wed.some((id) => byId(s, id));
+    if (rel.wed && !wedAlive) {
+      delete rel.wed;
+      rel.why = 'old';
+    }
+    // a pact holds while the common enemy is a threat, a league while the great power is great
+    const still = rel.wed || (rel.why === 'pact' && live.some((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.5 && (s.rel[relKey(b, c)] || {}).t >= 0.5)) || (rel.why === 'league' && s.bigPower && live.some((c) => c.id === s.bigPower));
+    if (!still && s.tick - rel.ally > YEAR * 4 && rnd(s) < 0.01) {
+      delete rel.ally;
+      log(s, `The alliance between the ${a.name} and the ${b.name} has lapsed.`, 'rule');
+    }
+  }
+  if (states.length < 2) return;
+  const popOf = new Map(live.map((c) => [c.id, 0]));
+  for (const t of s.settlements) if (t.pop && popOf.has(t.clan)) popOf.set(t.clan, popOf.get(t.clan) + t.pop);
+  const near = (a, b, d) => {
+    const pair = closestPair(s, a, b);
+    return pair && pair.d < d;
+  };
+  for (let i = 0; i < states.length; i++)
+    for (let j = i + 1; j < states.length; j++) {
+      const a = states[i], b = states[j], k = relKey(a, b);
+      const rel = (s.rel[k] = s.rel[k] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      if (rel.wed || rel.t >= 0.5 || s.tick < (rel.wedAt || 0) + YEAR * 3 || a.lord === b.id || b.lord === a.id) continue;
+      // a common enemy makes a match more likely
+      const foe = live.some((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
+      if (rnd(s) > (foe ? 0.02 : 0.008) || !near(a, b, 120)) continue;
+      // a son or daughter (or brother or sister) of each ruler, of an age to marry
+      const can = (p) => !p.partner && !(p.mourning > s.tick) && ageYears(s, p) >= 16 && ageYears(s, p) < 40 && !p.unfree;
+      const ha = houseOf(s, a).filter(can), hb = houseOf(s, b).filter(can);
+      let bride = null, groom = null;
+      for (const x of ha) {
+        const y = hb.find((q) => q.sex !== x.sex && !kin(s, x, q));
+        if (y) {
+          [bride, groom] = x.sex === 'f' ? [x, y] : [y, x];
+          break;
+        }
+      }
+      if (!bride) continue;
+      const bc = clanOfSt(s, stOf(s, bride)), gc = clanOfSt(s, stOf(s, groom)), br = rulerOf(s, bc), gr = rulerOf(s, gc);
+      const from = stOf(s, bride);
+      cancel(bride);
+      bride.settle = groom.settle;
+      bride.home = groom.home;
+      bride.task = { type: 'homeward', tx: groom.x, ty: groom.y };
+      bride.path = null;
+      bride.partner = groom.id;
+      groom.partner = bride.id;
+      rel.wed = [bride.id, groom.id];
+      rel.wedAt = s.tick;
+      rel.t = Math.max(0, rel.t - 0.3);
+      const fresh = makeAlly(s, a, b, 'marriage');
+      const of = (p, r, c, mid) => (p === r ? `${c.rulerTitle || 'Chief'} ${p.name} of the ${c.name}` : r && (p.father === r.id || p.mother === r.id) ? `${p.name}, ${p.sex === 'f' ? 'daughter' : 'son'} of ${c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}${mid ? ',' : ''}` : `${p.name} of the ruling house of the ${c.name}`);
+      log(s, `${of(bride, br, bc, true)} left ${from.name} to marry ${of(groom, gr, gc)}.${fresh ? ` The two peoples are now allies.` : ''}`, 'love');
+    }
+  // peoples with a common enemy swear to stand together
+  for (let i = 0; i < states.length; i++)
+    for (let j = i + 1; j < states.length; j++) {
+      const a = states[i], b = states[j], rel = s.rel[relKey(a, b)];
+      if (!rel || rel.ally || rel.t >= 0.35 || a.lord === b.id || b.lord === a.id) continue;
+      const foe = live.find((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
+      if (!foe || rnd(s) > 0.03 || !near(a, b, 100)) continue;
+      const lg = s.league && s.league.members;
+      if (lg && ((a.id === s.league.against && lg.includes(b.id)) || (b.id === s.league.against && lg.includes(a.id)))) continue;
+      if (makeAlly(s, a, b, 'pact')) log(s, `The ${a.name} and the ${b.name}, both at odds with the ${foe.name}, swore to stand together.`, 'rule');
+    }
+  // one people grown too strong: the others band together against it
+  const total = [...popOf.values()].reduce((x, y) => x + y, 0);
+  const big = states.find((c) => popOf.get(c.id) > total * 0.4 || tributaries(s, c).length >= 2);
+  s.bigPower = big ? big.id : 0;
+  // the league breaks up once the great power is no longer feared
+  if (s.league && (!big || s.league.against !== big.id)) {
+    const was = s.clans[s.league.against - 1];
+    for (const k in s.rel) if (s.rel[k].ally && s.rel[k].why === 'league') delete s.rel[k].ally;
+    log(s, `With the ${was ? was.name : 'great power'} no longer feared, the league against them broke up.`, 'rule');
+    s.league = null;
+  }
+  if (!big) return;
+  const rest = states.filter((c) => c !== big && c.lord !== big.id && near(c, big, 90));
+  for (const c of rest) {
+    const rel = (s.rel[relKey(c, big)] = s.rel[relKey(c, big)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+    if (!rel.ally) rel.t = Math.min(1, rel.t + 0.01); // fear of the great power
+  }
+  const bind = (c, members) => {
+    for (const id of members) {
+      const o = s.clans[id - 1], rel = (s.rel[relKey(c, o)] = s.rel[relKey(c, o)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      if (!rel.ally) {
+        rel.ally = s.tick;
+        rel.why = 'league';
+        rel.t = Math.min(rel.t, 0.2);
+      }
+    }
+  };
+  const calm = (a, b) => ((s.rel[relKey(a, b)] || {}).t || 0) < 0.5;
+  if (!s.league) {
+    // the neighbours of a great power band together against it, all at once
+    const members = [];
+    for (const c of rest) if (members.every((id) => calm(c, s.clans[id - 1]))) members.push(c.id);
+    if (members.length < 2 || rnd(s) > 0.03) return;
+    s.league = { against: big.id, members, at: s.tick };
+    for (const id of members) bind(s.clans[id - 1], members.filter((x) => x !== id));
+    log(s, `Fearing the might of the ${big.name}, ${andList(members.map((id) => `the ${s.clans[id - 1].name}`))} made a league to stand together against them.`, 'rule');
+    histMark(s, 'rule', `A league against the ${big.name}`);
+    return;
+  }
+  // others join later
+  s.league.members = s.league.members.filter((id) => rest.some((c) => c.id === id));
+  for (const c of rest) {
+    if (s.league.members.includes(c.id) || isAlly(s, c, big) || rnd(s) > 0.02 || !s.league.members.every((id) => calm(c, s.clans[id - 1]))) continue;
+    bind(c, s.league.members);
+    s.league.members.push(c.id);
+    log(s, `The ${c.name} joined the league against the ${big.name}.`, 'rule');
+  }
+}
+// allies near an attacked town send men to help defend it
+function allyHelp(s, cb, to, ca) {
+  let str = 0, n = 0;
+  const names = [];
+  for (const o of alliesOf(s, cb)) {
+    if (o === ca || isAlly(s, o, ca) || o.lord === ca.id) continue;
+    let m = 0;
+    for (const t of s.settlements) if (t.clan === o.id && t.pop && !t.nomad && Math.hypot(t.x - to.x, t.y - to.y) <= 60) m += fighters(s, t).length * 0.15;
+    m = Math.min(30, Math.round(m));
+    if (m < 1) continue;
+    n += m;
+    str += m * arms(o);
+    names.push(o.name);
+  }
+  return { n, str, names };
 }
 
 // ---- armies, sieges and tribute ----
@@ -2232,6 +2794,18 @@ function resolveRaid(s, r) {
 // beaten, the subject peoples may stop paying and go their own way.
 const isState = (c) => !!(c.techs.chiefdom && c.techs.bronze && c.ruler);
 const LEVY = 0.25, SIEGE_DAYS = 6;
+// The campaigning season. Farmers called up to fight have to be home for the harvest, so a levy
+// marches after the spring sowing and goes home in autumn, siege or no siege; winter in a siege
+// camp kills with cold as well as the flux. A people that pays its soldiers in coin from the
+// treasury can keep them in the field through the autumn and winter, for as long as the silver lasts.
+const SOLDIER_PAY = 2;
+const payOfSoldier = (st) => Math.max(SOLDIER_PAY, (st && st.wage) || 0);
+function campaignSeason(s, c) {
+  const sn = seasonOf(s);
+  if (sn <= 1) return true;
+  if (sn === 2 && c.techs.coinage) { const seat = seatOf(s, c); return !!(seat && (seat.chest || 0) > 30 * payOfSoldier(seat)); }
+  return false;
+}
 const seatOf = (s, c) => (c.ruler && byId(s, c.ruler) ? stOf(s, byId(s, c.ruler)) : null);
 // how much wall stands: the old ring stands until the new, wider one is finished
 const wallNowOf = (st) => Math.max(st.wallR ? Math.min(1, (st.wallDone || 0) / wallLen(st.wallR)) : 0, st.oldWall ? 1 : 0);
@@ -2266,7 +2840,9 @@ function launchWar(s, c, from, to, rel) {
     p.task = { type: 'raid', raid: id, tx: to.x + (rnd(s) - 0.5) * 4, ty: to.y + (rnd(s) - 0.5) * 4 };
     p.path = null;
   }
-  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length });
+  // with coinage and silver in the treasury, the soldiers are paid and can stay in the field
+  const seat0 = seatOf(s, c), paid = !!(c.techs.coinage && seat0 && (seat0.chest || 0) > party.length * payOfSoldier(seat0) * 2);
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid });
   rel.truce = s.tick + DAY * 3;
   const r = rulerOf(s, c);
   log(s, `${r ? `${c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
@@ -2282,6 +2858,7 @@ function startSiege(s, r) {
 // the army has won: plunder, and the place is taken, or its people made to pay tribute
 function warWon(s, r, from, to, ca, cb, how) {
   const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  if (to.steppe) return hordeBeaten(s, to, from, ca, cb, rel);
   const food = Math.min(to.food * 0.4, r.party.length * 15);
   to.food -= food;
   from.food += food;
@@ -2291,6 +2868,9 @@ function warWon(s, r, from, to, ca, cb, how) {
     from.chest = (from.chest || 0) + silver;
   }
   const burnt = burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
+  // the victors lead away captives, to the households of the ruler's seat
+  const took = takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
+  const led = took ? ` ${took} of its people were led away as captives.` : '';
   rel.t = 0.2;
   rel.truce = s.tick + DAY * 8;
   const seat = seatOf(s, cb);
@@ -2300,7 +2880,7 @@ function warWon(s, r, from, to, ca, cb, how) {
     cb.lord = ca.id;
     cb.lordSince = s.tick;
     to.conquered = { by: ca.id, at: s.tick };
-    log(s, `${to.name}, seat of the ${cb.name}, ${how}${burnt ? `, and part of it burned` : ''}. The ${cb.name} must now pay tribute to the ${ca.name} every year.`, 'war');
+    log(s, `${to.name}, seat of the ${cb.name}, ${how}${burnt ? `, and part of it burned` : ''}. The ${cb.name} must now pay tribute to the ${ca.name} every year.${led}`, 'war');
     histMark(s, 'war', `The ${cb.name} bowed to the ${ca.name}`);
     const subj = tributaries(s, ca);
     if (subj.length >= 2 && !ca.empireTold) {
@@ -2312,7 +2892,7 @@ function warWon(s, r, from, to, ca, cb, how) {
     to.clan = ca.id;
     rel.taken++;
     to.conquered = { by: ca.id, at: s.tick };
-    log(s, `${to.name} ${how}${burnt ? `, and part of it burned` : ''}. Its people now live under the ${ca.name}.`, 'war');
+    log(s, `${to.name} ${how}${burnt ? `, and part of it burned` : ''}. Its people now live under the ${ca.name}.${led}`, 'war');
     histMark(s, 'war', `${to.name} fell to the ${ca.name}`);
   }
 }
@@ -2326,10 +2906,23 @@ function siegeDay(s) {
     }
     r.siege.day++;
     const atk = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id);
-    // the camp sickens
+    const sn = seasonOf(s);
+    // a paid army draws its pay from the treasury at home; when the silver runs out, so do the soldiers
+    if (r.paid) {
+      const seat = seatOf(s, ca), wage = payOfSoldier(seat), bill = wage * atk.length;
+      if (seat && (seat.chest || 0) >= bill) {
+        seat.chest -= bill;
+        for (const p of atk) earn(p, wage);
+        r.siege.pay = (r.siege.pay || 0) + bill;
+      } else {
+        r.paid = false;
+        log(s, `The treasury of the ${ca.name} could no longer pay the army before ${to.name}.`, 'war');
+      }
+    }
+    // the camp sickens, and in winter it freezes too
     let sick = 0;
-    for (const p of atk) if (rnd(s) < 0.05) {
-      die(s, p, 'the flux in the siege camp');
+    for (const p of atk) if (rnd(s) < (sn === 3 ? 0.12 : 0.05)) {
+      die(s, p, sn === 3 ? 'cold and the flux in the winter siege camp' : 'the flux in the siege camp');
       sick++;
     }
     r.siege.sick = (r.siege.sick || 0) + sick;
@@ -2351,11 +2944,32 @@ function siegeDay(s) {
       warWon(s, r, from, to, ca, cb, `yielded to the ${ca.name} after a siege of ${r.siege.day} days, its stores eaten`);
       continue;
     }
+    // allies of the besieged may march to relieve the town
+    const help = allyHelp(s, cb, to, ca);
+    if (help.n && rnd(s) < 0.2) {
+      const won = rnd(s) < help.str / (help.str + men.length * arms(ca) * 0.8);
+      if (won) {
+        let lost = 0;
+        for (const p of men) if (rnd(s) < 0.2) {
+          die(s, p, `fighting the relief army at ${to.name}`);
+          lost++;
+        }
+        r.done = true;
+        r.won = false;
+        ca.beatenAt = s.tick;
+        const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+        rel.t = Math.max(0, rel.t - 0.3);
+        rel.truce = s.tick + DAY * 6;
+        log(s, `An army of the ${help.names.join(' and the ')}, allies of the ${cb.name}, came to relieve ${to.name} and drove off the besiegers. ${lost} of the ${ca.name} fell.`, 'war');
+        histMark(s, 'war', `The siege of ${to.name} was relieved`);
+        continue;
+      }
+    }
     // try to storm the walls
     if (rnd(s) < 0.3) {
       const wall = wallNowOf(to);
       const sa = men.length * arms(ca) * (ca.techs.mathematics ? 1.6 : 1); // siege engines
-      const sd = Math.max(0.5, def.length) * arms(cb) * 1.2 * (1 + wall * 2.5);
+      const sd = (Math.max(0.5, def.length) * arms(cb) + help.str) * 1.2 * (1 + wall * 2.5);
       const won = rnd(s) < sa / (sa + sd);
       let lostA = 0, lostD = 0;
       for (const p of men) if (rnd(s) < (won ? 0.1 : 0.25)) {
@@ -2375,6 +2989,16 @@ function siegeDay(s) {
       log(s, `The army of the ${ca.name} tried to storm the walls of ${to.name} and was thrown back. ${lostA} of them died${lostD ? `, and ${lostD} defender${lostD > 1 ? 's' : ''}` : ''}.`, 'war');
     }
     const left = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id).length;
+    // after a last try at the walls, the levy goes home for the harvest
+    if (sn === 2 && !r.paid) {
+      r.done = true;
+      r.won = false;
+      r.home = true;
+      const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+      rel.truce = s.tick + DAY * 2;
+      log(s, `The levy of the ${ca.name} went home to bring in the harvest, and the siege of ${to.name} was lifted. They burned what crops they could on the way.`, 'war');
+      continue;
+    }
     if (r.siege.day >= SIEGE_DAYS || left < r.siege.n0 * 0.4) {
       r.done = true;
       r.won = false;
@@ -2408,6 +3032,7 @@ function tributeDay(s) {
     if (mySeat && Math.hypot(mySeat.x - seat.x, mySeat.y - seat.y) > 60) q *= 1.5;
     if (s.tick - (c.lordSince || 0) > YEAR && rnd(s) < q) {
       delete c.lord;
+      lord.refusedAt = s.tick;
       const rel = (s.rel[relKey(c, lord)] = s.rel[relKey(c, lord)] || { t: 0, truce: 0, raids: 0, taken: 0 });
       rel.t = 0.7;
       rel.truce = s.tick + DAY;
@@ -2732,7 +3357,29 @@ const owedOf = (p) => (p.loans ? Object.values(p.loans).reduce((a, b) => a + b, 
 // ruler may ease the dues first. When the ruler's own seat boils over the ruler is overthrown: the
 // ruling house loses its land to the landless and its place to a leader of the common people. A far
 // place that is angry enough breaks away.
-const GRIEF = { hunger: 'empty stores', poverty: 'living on charity', debt: 'their debts', inequality: 'the wealth of the few', burden: 'the dues they pay', fear: 'raids and sickness', misery: 'hard lives' };
+const GRIEF = { hunger: 'empty stores', poverty: 'living on charity', debt: 'their debts', inequality: 'the wealth of the few', burden: 'the dues they pay', fear: 'raids and sickness', misery: 'hard lives', foreign: 'rule by strangers' };
+// ---- peoples and their ways ----
+// Everyone belongs by birth to a people: its tongue, its gods, its customs. A place that is conquered
+// keeps its own ways and resents rule by strangers, and when it can it throws them off and is a people
+// again. Ways fade only with the generations: a child takes the father's ways where his people rule
+// the place, else the mother's, and where the rulers' people are the most, a third of the other
+// children grow up speaking the rulers' tongue. Three or four generations make a people forget.
+const folkOfClan = (c) => (c && c.folk) || (c && c.id) || 1;
+const folkName = (s, f) => (s.clans[f - 1] ? s.clans[f - 1].name : 'strangers');
+function folkOf(s, p) {
+  if (p.folk == null) {
+    const st = s.settlements[(p.settle || 1) - 1];
+    p.folk = folkOfClan(st && clanOfSt(s, st));
+  }
+  return p.folk;
+}
+function childFolk(s, c, mother, father) {
+  const st = s.settlements[c.settle - 1], rule = folkOfClan(st && clanOfSt(s, st));
+  if (father && folkOf(s, father) === rule) return rule;
+  const f = folkOf(s, mother);
+  if (f !== rule && st && st.folkMain === rule && rnd(s) < 0.33) return rule;
+  return f;
+}
 const unrestWord = (u) => (u >= 70 ? 'on the brink' : u >= 50 ? 'angry' : u >= 30 ? 'uneasy' : 'calm');
 function unrestDay(s) {
   const byPlace = new Map();
@@ -2746,6 +3393,32 @@ function unrestDay(s) {
     }
     const c = clanOfSt(s, st);
     const g = {};
+    // which peoples live here, and how many of them live under strangers
+    const cf = folkOfClan(c), mix = {};
+    let foreign = 0, unfree = 0;
+    for (const p of ad) {
+      const f = folkOf(s, p);
+      mix[f] = (mix[f] || 0) + 1;
+      if (f !== cf) foreign++;
+      if (p.unfree) unfree++;
+    }
+    st.folkMix = mix;
+    st.folkMain = +Object.keys(mix).sort((a, b) => mix[b] - mix[a])[0];
+    st.foreign = +(foreign / ad.length).toFixed(2);
+    st.unfree = unfree;
+    if (st.foreign >= 0.3) {
+      // captives have no say; it is the free who resent their foreign masters
+      const free = (foreign - unfree) / ad.length;
+      if (free >= 0.25) g.foreign = Math.min(30, 40 * free) * (c.rulerTrait === 'just' ? 0.7 : 1);
+      if (st.folkMain !== cf && !st.folkTold) {
+        st.folkTold = true;
+        log(s, `The people of ${st.name} are ${folkName(s, st.folkMain)} by speech and custom, and resent the rule of the ${c.name}.`, 'rule');
+      }
+    }
+    if (st.folkTold && st.folkMain === cf && st.foreign < 0.3) {
+      st.folkTold = false;
+      log(s, `In ${st.name} the children now speak the tongue of the ${c.name}, and the old ways are fading.`, 'rule');
+    }
     if (st.hungry) g.hunger = 45;
     else if (st.food < st.pop * 3) g.hunger = 25;
     if (st.starvedAt > s.tick - DAY * 2) g.hunger = (g.hunger || 0) + 15; // people have starved to death here
@@ -2858,9 +3531,16 @@ function rebellion(s, c) {
   const r = rulerOf(s, c);
   if (!r || !c.techs.chiefdom || s.tick < (c.rebelAt || 0)) return;
   const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+  if (!mine.length) return; // a band in tents has no towns to rise
   const seat = stOf(s, r), pop = mine.reduce((n, t) => n + t.pop, 0);
   const angry = mine.filter((t) => (t.unrest || 0) >= 50).reduce((n, t) => n + t.pop, 0);
-  if (!((seat.unrest || 0) >= 70 || angry >= pop * 0.4) || rnd(s) > 0.25) {
+  // (a horde's chief in his tents is not overthrown by the farmers he rules: they can only rise and break away)
+  if (seat.steppe || !((seat.unrest || 0) >= 70 || angry >= pop * 0.4) || rnd(s) > 0.25) {
+    // a conquered place, still of another people, rises against the strangers when it is angry enough
+    for (const t of mine) {
+      if (t === seat || (t.unrest || 0) < 50 || !t.folkMain || t.folkMain === folkOfClan(c) || (t.foreign || 0) < 0.5 || rnd(s) > 0.06) continue;
+      if (freePeople(s, c, t)) return;
+    }
     // a far, angry place may go its own way instead
     for (const t of mine) {
       if (t === seat || (t.unrest || 0) < 70 || mine.length < 3 || Math.hypot(t.x - seat.x, t.y - seat.y) < 30 || rnd(s) > 0.08) continue;
@@ -2916,6 +3596,170 @@ function rebellion(s, c) {
   for (const t of mine) t.unrest = Math.max(0, (t.unrest || 0) - 50);
   log(s, `The people of ${seat.name} rose against ${title} ${old}${killed ? ', who was killed' : ', who fled'}. ${leader.name} now leads the ${c.name}${fields ? `; the old house's ${fields} field${fields === 1 ? '' : 's'} went to the landless` : ''}, and every debt was wiped out.`, 'rule');
   histMark(s, 'unrest', `${leader.name} overthrew ${title} ${old}`);
+}
+// a place of another people throws off its rulers: it rejoins its own people if they live near, or
+// becomes that people again under its old name
+function freePeople(s, c, t) {
+  const f = t.folkMain, kin = livingClans(s).find((o) => o !== c && folkOfClan(o) === f && s.settlements.some((u) => u.clan === o.id && u.pop && Math.hypot(u.x - t.x, u.y - t.y) < 70));
+  const old = s.clans[f - 1];
+  let n = kin;
+  if (!n) {
+    if (old && !livingClans(s).includes(old)) {
+      // the old people rises again, having learned what its masters knew
+      n = old;
+      for (const k in c.techs) n.techs[k] = true;
+      n.ruler = null;
+      n.nobles = [];
+      delete n.lord;
+      n.rebelAt = 0;
+    } else {
+      n = newClan(s, c.id);
+      n.folk = f;
+      n.god = old ? old.god : c.god;
+    }
+  }
+  t.clan = n.id;
+  t.unrest = 25;
+  t.conquered = null;
+  t.folkTold = false;
+  s.rel = s.rel || {};
+  s.rel[relKey(c, n)] = { t: 0.6, truce: 0, raids: 0, taken: 0 };
+  c.rebelAt = s.tick + YEAR;
+  log(s, kin ? `${t.name} rose against the ${c.name} and went back to its own people, the ${n.name}.` : `${t.name} rose against the ${c.name}. Its people, who never forgot their own tongue and gods, are the ${n.name} once more.`, 'rule');
+  histMark(s, 'unrest', `${t.name} threw off the ${c.name}`);
+  return true;
+}
+// ---- captives ----
+// Raiders and armies carry off captives, mostly young women and children, to work for the households
+// of the victors (the ruler takes the first of them). A captive earns nothing for themself: what they
+// make belongs to their master, who feeds them. They pass to the master's heir, and are freed in time:
+// by law in the seventh year, else when a master chooses to. Their children are born free. Where many
+// are held, they may rise against their masters and flee home.
+const CAPTIVE_YEARS = 7;
+const masterOf = (s, p) => (p.unfree ? byId(s, p.unfree.m) : null);
+function takeCaptives(s, to, home, ca, n) {
+  if (!ca.techs.farming || n < 1 || !home || !home.pop) return 0;
+  const cb = clanOfSt(s, to), house = new Set([cb.ruler, ...(cb.nobles || [])]);
+  const pool = s.people.filter((p) => p.settle === to.id && !house.has(p.id) && !p.unfree && (() => {
+    const a = ageYears(s, p);
+    return p.sex === 'f' ? a >= 6 && a < 36 : a >= 6 && a < 14;
+  })());
+  if (!pool.length) return 0;
+  const masters = s.people.filter((p) => p.settle === home.id && !p.unfree && ageYears(s, p) >= 20).sort((a, b) => (b.wealth || 0) - (a.wealth || 0)).slice(0, 4);
+  const ruler = rulerOf(s, ca);
+  if (ruler && ruler.settle === home.id && !masters.includes(ruler)) masters.unshift(ruler);
+  if (!masters.length) return 0;
+  const F = s.fieldOwner || {};
+  let k = 0;
+  for (const p of pool.sort(() => rnd(s) - 0.5).slice(0, n)) {
+    if (p.partner) {
+      const q = byId(s, p.partner);
+      if (q) q.partner = null;
+      p.partner = null;
+    }
+    for (const key in F) if (F[key] === p.id) F[key] = 0;
+    delete p.loans;
+    delete p.bond;
+    cancel(p);
+    p.carry = null;
+    p.settle = home.id;
+    p.home = null;
+    p.job = null;
+    p.unfree = { m: masters[k % masters.length].id, at: s.tick, from: to.name };
+    p.task = { type: 'homeward', tx: home.x + (rnd(s) - 0.5) * 2, ty: home.y + (rnd(s) - 0.5) * 2 };
+    p.path = null;
+    // small children go with their mothers
+    for (const q of s.people) if (q.mother === p.id && q.settle === to.id && ageYears(s, q) < 6) {
+      q.settle = home.id;
+      q.home = null;
+      q.task = { type: 'homeward', tx: p.task.tx, ty: p.task.ty };
+      q.path = null;
+    }
+    k++;
+  }
+  s.captives = (s.captives || 0) + k;
+  ca.captives = (ca.captives || 0) + k;
+  return k;
+}
+function captivesDay(s) {
+  const law = new Map(), byPlace = new Map();
+  for (const p of s.people) {
+    if (!p.unfree) continue;
+    const st = s.settlements[p.settle - 1], c = st && clanOfSt(s, st);
+    let m = masterOf(s, p);
+    // the master is gone: the captive passes to the heir, or goes free
+    if (!m || m.settle !== p.settle) {
+      const heir = m ? null : s.people.find((q) => q.settle === p.settle && !q.unfree && ageYears(s, q) >= 16 && (q.partner === p.unfree.m || q.father === p.unfree.m || q.mother === p.unfree.m));
+      if (heir && rnd(s) < 0.7) {
+        p.unfree.m = heir.id;
+        m = heir;
+      } else {
+        freeCaptive(s, p, c, 'master');
+        continue;
+      }
+    }
+    if (!law.has(c.id)) law.set(c.id, !!c.techs.law);
+    const years = (s.tick - p.unfree.at) / YEAR;
+    if ((law.get(c.id) && years >= CAPTIVE_YEARS) || rnd(s) < 0.008) {
+      freeCaptive(s, p, c, law.get(c.id) && years >= CAPTIVE_YEARS ? 'law' : 'gift');
+      continue;
+    }
+    (byPlace.get(st.id) || byPlace.set(st.id, []).get(st.id)).push(p);
+  }
+  // where many are held, they may rise
+  for (const [id, caps] of byPlace) {
+    const st = s.settlements[id - 1], c = clanOfSt(s, st);
+    const grown = caps.filter((p) => ageYears(s, p) >= 14);
+    const adults = s.people.filter((p) => p.settle === id && ageYears(s, p) >= 16).length;
+    if (grown.length < 5 || grown.length < adults * 0.12) continue;
+    const q = 0.004 * (grown.length / Math.max(1, adults) / 0.12) * (c.rulerTrait === 'greedy' ? 1.5 : 1);
+    if (rnd(s) < q) captiveRevolt(s, st, c, grown);
+  }
+}
+function freeCaptive(s, p, c, how) {
+  delete p.unfree;
+  p.content = Math.max(p.content ?? 50, 55);
+  c.freedTold = c.freedTold || {};
+  if (!c.freedTold[how]) {
+    c.freedTold[how] = true;
+    log(s, how === 'law' ? `${p.name}, a captive among the ${c.name}, was set free in the seventh year, as the law says.` : how === 'master' ? `${p.name}, a captive among the ${c.name}, went free when no heir claimed them.` : `${p.name}, a captive among the ${c.name}, was set free by their master.`, 'rule');
+  }
+}
+function captiveRevolt(s, st, c, caps) {
+  let deadC = 0, deadM = 0;
+  const masters = new Set(caps.map((p) => p.unfree.m));
+  for (const id of masters) {
+    const m = byId(s, id);
+    if (m && rnd(s) < 0.3) {
+      die(s, m, `the captives' rising in ${st.name}`);
+      deadM++;
+    }
+  }
+  let fled = 0, to = null;
+  for (const p of caps) {
+    if (!s.people.includes(p)) continue;
+    if (rnd(s) < 0.25) {
+      die(s, p, `the captives' rising in ${st.name}`);
+      deadC++;
+      continue;
+    }
+    // home to their own people if they live near enough, else to any other people
+    const f = folkOf(s, p);
+    const dest = s.settlements.filter((t) => t.pop && !t.nomad && t.clan !== st.clan && Math.hypot(t.x - st.x, t.y - st.y) < 80).sort((a, b) => (folkOfClan(clanOfSt(s, b)) === f) - (folkOfClan(clanOfSt(s, a)) === f) || Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
+    delete p.unfree;
+    if (!dest) continue;
+    cancel(p);
+    p.settle = dest.id;
+    p.home = null;
+    p.job = null;
+    p.task = { type: 'homeward', tx: dest.x + (rnd(s) - 0.5) * 2, ty: dest.y + (rnd(s) - 0.5) * 2 };
+    p.path = null;
+    fled++;
+    to = to || dest;
+  }
+  st.unrest = Math.max(st.unrest || 0, 40);
+  log(s, `The captives in ${st.name} rose against their masters${deadM ? `, killing ${deadM} of them` : ''}.${fled ? ` ${fled} fled${to ? ` to ${to.name}` : ''}` : ''}${deadC ? `${fled ? ', and' : ''} ${deadC} died in the fighting` : ''}.`, 'rule');
+  histMark(s, 'unrest', `Captives rose in ${st.name}`);
 }
 // ---- land and rent ----
 // Once a people trades in a market, fields are owned. The fields a place already had are shared out
@@ -3187,6 +4031,10 @@ function addClaim(st, g, id, n) {
 // income: anything owed on credit is paid back first
 function earn(p, v) {
   if (!(v > 0)) return;
+  if (p.unfree && earnS) {
+    const m = byId(earnS, p.unfree.m);
+    if (m && m !== p && !m.unfree) return earn(m, v);
+  }
   // favours owed to kin are paid back first
   if (p.owes && earnS) {
     for (const k in p.owes) {
@@ -3229,10 +4077,15 @@ let earnS = null; // the world, for repaying debts to a town chest
 // who pays for someone: a grown person pays for themselves, a child's parent pays for them
 function payerOf(s, p) {
   if (!p) return null;
-  if (ageYears(s, p) >= 16) return p;
+  const keep = (q) => {
+    if (!q.unfree) return q;
+    const m = masterOf(s, q);
+    return m && m.settle === q.settle && !m.unfree ? m : q;
+  };
+  if (ageYears(s, p) >= 16) return keep(p);
   for (const id of [p.mother, p.father]) {
     const q = byId(s, id);
-    if (q && q.settle === p.settle) return q;
+    if (q && q.settle === p.settle) return keep(q);
   }
   return null;
 }
@@ -3429,11 +4282,19 @@ function economyDay(s) {
     st.us = {};
     st.im = {};
     st.ex = {};
-    // prices: fair around the stock the town aims to keep (or four days' use), dear below it, cheap above
+    // prices: fair around the stock the town aims to keep (or four days' use), dear below it, cheap above.
+    // And they follow the silver in people's purses: where buyers cannot pay, sellers come down, and
+    // where there is plenty, prices creep back (so silver drained from a place makes its goods cheap,
+    // and cheap goods draw silver back in trade)
+    const sales = Object.values(st.takings || {}).reduce((a, b) => a + b, 0) + (st.unpaid || 0);
+    if (marketOf(s, st) && sales > 5) {
+      const short = ((st.alms || 0) + (st.unpaid || 0)) / sales;
+      st.pp = +Math.max(0.3, Math.min(1, (st.pp || 1) * (short > 0.06 ? 0.95 : short < 0.02 ? 1.03 : 1))).toFixed(3);
+    }
     st.price = st.price || {};
     for (const g of GOODS) {
       const aim = Math.max(stockAim(st, g), (st.use[g] || 0) * 4, 1);
-      const want = BASE_PRICE[g] * Math.max(0.4, Math.min(3, Math.pow((aim + 1) / ((st[g] || 0) + 1), 0.8)));
+      const want = BASE_PRICE[g] * (st.pp || 1) * Math.max(0.4, Math.min(3, Math.pow((aim + 1) / ((st[g] || 0) + 1), 0.8)));
       st.price[g] = +((st.price[g] || want) * 0.7 + want * 0.3).toFixed(2);
     }
     const res = people.get(st.id) || [];
@@ -3825,9 +4686,9 @@ function countryDay(s) {
 function closestPair(s, a, b) {
   let best = null;
   for (const x of s.settlements) {
-    if (x.clan !== a.id || !x.pop || x.nomad) continue;
+    if (x.clan !== a.id || !x.pop || (x.nomad && !x.steppe)) continue;
     for (const y of s.settlements) {
-      if (y.clan !== b.id || !y.pop || y.nomad) continue;
+      if (y.clan !== b.id || !y.pop || (y.nomad && !y.steppe)) continue;
       const d = Math.hypot(x.x - y.x, x.y - y.y);
       if (!best || d < best.d) best = { d, st: [x, y] };
     }
@@ -5229,18 +6090,19 @@ function seasonWeather(s) {
   // every year's harvest is different: a kind spring or a poor one, and now and then a blight
   if (se === 0 && s.yieldYear !== Math.floor(s.tick / YEAR)) {
     s.yieldYear = Math.floor(s.tick / YEAR);
-    s.yearYield = +Math.min(1.2, 0.8 + 0.03 * lvl(s, 'harvests') + rnd(s) * 0.35).toFixed(2);
+    climateYear(s);
+    s.yearYield = +(Math.min(1.2, 0.8 + 0.03 * lvl(s, 'harvests') + rnd(s) * 0.35) * climateFx(s, 'yield')).toFixed(2);
     if (s.clans.some((c) => c.techs.farming) && s.yearYield >= 1.15) log(s, 'A kind spring. The crops stand thick and it will be a good harvest.', 'farm');
   }
-  if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 * (1 - 0.15 * lvl(s, 'harvests')) && !(s.blightYear === Math.floor(s.tick / YEAR))) {
+  if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 * climateFx(s, 'blight') * (1 - 0.15 * lvl(s, 'harvests')) && !(s.blightYear === Math.floor(s.tick / YEAR))) {
     s.blightYear = Math.floor(s.tick / YEAR);
     s.yearYield = +((s.yearYield ?? 1) * 0.55).toFixed(2);
     log(s, 'Blight. A rust spread through the fields and much of this year\'s grain is lost.', 'farm');
   }
-  if (se === 1 && rnd(s) < 0.14 * (1 - 0.15 * lvl(s, 'rains'))) {
+  if (se === 1 && rnd(s) < 0.14 * climateFx(s, 'drought') * (1 - 0.15 * lvl(s, 'rains'))) {
     s.weather = { kind: 'drought', until: s.tick + Math.floor(DAY * 1.5) };
     log(s, `Drought. No rain has fallen on ${main.name} for weeks and the berries are shrivelling.`, 'weather');
-  } else if (se === 3 && rnd(s) < 0.18 * (1 - 0.1 * lvl(s, 'rains'))) {
+  } else if (se === 3 && rnd(s) < 0.18 * climateFx(s, 'harsh') * (1 - 0.1 * lvl(s, 'rains'))) {
     s.weather = { kind: 'harsh', until: s.tick + DAY };
     log(s, 'A harsh winter. Snow lies deep and the cold is bitter.', 'weather');
   }
@@ -5264,6 +6126,10 @@ function wildFood(s, x, y, r) {
 function moveBands(s) {
   for (const st of s.settlements) {
     if (!st.nomad || !st.pop) continue;
+    if (st.steppe) {
+      moveHorde(s, st);
+      continue;
+    }
     const kx = clanOfSt(s, st);
     if (st.pop >= SETTLE_POP) {
       st.nomad = false;
@@ -5305,8 +6171,12 @@ function dailyEvents(s) {
   // pairing
   // women marry from 16, men a little later once they can keep a family; widows and widowers marry again
   const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= (p.sex === 'f' ? 16 : 18) && ageYears(s, p) < 50 && !(p.mourning > s.tick));
+  // the sons and daughters of a ruling house wait a few years for a match with another house
+  const royal = new Set();
+  for (const c of livingClans(s)) if (c.techs.chiefdom && c.ruler) for (const p of houseOf(s, c)) if (p.id !== c.ruler) royal.add(p.id);
   for (const p of single) {
     if (p.partner || rnd(s) > 0.08) continue;
+    if (royal.has(p.id) && ageYears(s, p) < 24 && rnd(s) < 0.85) continue;
     const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12;
     let match = single.find((q) => ok(q) && q.settle === p.settle);
     if (!match && p.settle && rnd(s) < 0.5) {
@@ -5364,7 +6234,7 @@ function dailyEvents(s) {
     const lonely = s.people.filter((p) => p.settle === st.id && !p.partner && ageYears(s, p) >= 16 && ageYears(s, p) < 45);
     let joinChance = 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
     joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
-    if (st.nomad) joinChance *= 2.5; // a band on the move meets other wanderers more often
+    if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
     const k = st.nomad ? 0 : crowdOf(s, st);
     joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(pop);
@@ -5446,6 +6316,11 @@ function dailyEvents(s) {
     const herdPart = c.techs.husbandry ? 0.6 : 0;
     const care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
     st.herd = herdPart ? Math.round(Math.min(40, 4 + herders * 7 * (0.5 + care))) : 0;
+    if (st.steppe) {
+      // a horde's flocks and horses graze all round its tents
+      st.herd = Math.round(Math.min(70, st.pop * 1.4));
+      st.pasture = { x: Math.floor(st.x) + 3, y: Math.floor(st.y) + 2 };
+    }
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care);
     // in a market the milk and meat belong to those who minded the flocks, and each household's
     // snares and kitchen plot feed it: the catch is theirs, shared among the grown people
@@ -5464,6 +6339,7 @@ function dailyEvents(s) {
   }
   economyDay(s);
   unrestDay(s);
+  captivesDay(s);
   supplyDay(s);
   for (const c of s.clans) {
     c.deathAvg = c.deathAvg * 0.7 + c.deathsToday;
@@ -5481,6 +6357,9 @@ function dailyEvents(s) {
   demoDay(s);
   sicknessDay(s);
   lodeDay(s);
+  steppeDay(s);
+  diplomacyDay(s);
+  collapseDay(s);
   conflictDay(s);
   siegeDay(s);
   tributeDay(s);
@@ -5532,7 +6411,7 @@ function clanEra(c) {
 const urban = (c) => clanEra(c) >= 3;
 function tierOf(s, st) {
   const pop = st.pop;
-  if (pop < 6) return 'camp';
+  if (pop < 6 || st.steppe) return 'camp'; // a herders' camp of tents is never a town
   if (!urban(clanOfSt(s, st)) || pop < 22) return 'village';
   return pop >= (clanEra(clanOfSt(s, st)) >= 4 ? 50 : 60) ? 'city' : 'town';
 }
@@ -6098,7 +6977,7 @@ function die(s, p, cause) {
       q.mourning = s.tick + YEAR; // a year before they marry again
     }
   }
-  log(s, `${p.name} ${/^drowned/.test(cause) ? cause : `died of ${cause}`} at ${a}.`, 'death');
+  log(s, `${p.name} ${/^drowned/.test(cause) ? cause : /^(storming|defending|fighting)/.test(cause) ? `died ${cause}` : `died of ${cause}`} at ${a}.`, 'death');
   if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
   else {
     const st = stOf(s, p);
@@ -6116,6 +6995,7 @@ function birth(s, mother) {
     const sex = rnd(s) < 0.5 ? 'f' : 'm';
     const c = addPerson(s, sex, s.tick, mother, father);
     c.hunger = 70;
+    c.folk = childFolk(s, c, mother, father);
     mother.children++;
     if (father) father.children++;
     s.born++;
@@ -6655,6 +7535,16 @@ function economyView(s, clanId) {
           priests: s.people.filter((p) => ids.has(p.settle) && p.job === 'priest').length,
           lord: lordOf(s, c) ? lordOf(s, c).name : null, paid: c.lord && c.paid ? c.paid : null,
           subjects: tributaries(s, c).map((o) => o.name),
+          allies: alliesOf(s, c).map((o) => {
+            const rel = s.rel[relKey(c, o)];
+            return { name: o.name, why: rel.why === 'marriage' ? 'by marriage' : rel.why === 'league' ? 'in a league' : rel.why === 'old' ? 'an old marriage' : 'sworn pact' };
+          }),
+          league: s.league ? (s.league.against === c.id ? { against: true, members: s.league.members.map((id) => s.clans[id - 1].name) } : s.league.members.includes(c.id) ? { foe: s.clans[s.league.against - 1].name } : null) : null,
+          folk: folkName(s, folkOfClan(c)),
+          captives: s.people.filter((p) => p.unfree && ids.has(p.settle)).length,
+          steppe: !!c.steppe,
+          climate: s.climate ? { kind: s.climate.kind, years: Math.max(1, Math.round((s.climate.until - s.tick) / YEAR)), since: Math.floor((s.tick - s.climate.at) / YEAR) } : null,
+          strains: (c.stress || []).map((k) => STRESS[k]),
           unrest: (() => {
             const big = sts.filter((x) => x.pop >= 12);
             if (!big.length) return null;
@@ -6686,7 +7576,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -6791,7 +7681,7 @@ function snapshot(s) {
     W, H, fire: s.settlements[0],
     pop: s.people.length, joined: s.joined || 0, adults, children: s.people.length - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: s.settlements.reduce((n, t) => n + t.food, 0), wood: s.settlements.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, pasture: t.pasture || null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null })),
     raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1]; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day]; }),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
@@ -6905,4 +7795,7 @@ module.exports = {
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
   _war: (s, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
+  _collapse: (s, c) => { const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad); return collapse(s, c, mine, seatOf(s, c), ["climate", "hunger", "unrest"]); },
+  _captives: (s, to, home, c, n) => takeCaptives(s, to, home, c, n),
+  _horde: (s) => spawnHorde(s),
 };

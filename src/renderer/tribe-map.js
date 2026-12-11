@@ -2135,6 +2135,40 @@ const TribeMap = (() => {
     }
   }
 
+  // a herders' camp: round felt tents in a loose ring, each with its smoke hole, and a horse line
+  function drawYurts(s) {
+    if (s < 3) return;
+    for (const st of snap.settlements) {
+      if (!st.steppe || !st.pop) continue;
+      const n = Math.min(14, 3 + Math.floor(st.pop / 5));
+      if (sx(st.x) < -s * 8 || sy(st.y) < -s * 8 || sx(st.x) > W + s * 8 || sy(st.y) > H + s * 8) continue;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2 + h(st.id, k) * 0.5, d = 1.6 + h(k, st.id * 3) * 1.4;
+        const x = sx(st.x + Math.cos(a) * d), y = sy(st.y + Math.sin(a) * d * 0.85), r = s * (0.42 + 0.12 * h(k, 7));
+        circle(x + r * 0.25, y + r * 0.35, r * 1.05, 'rgba(0,0,0,0.25)');
+        circle(x, y, r, '#e9e1cf');
+        circle(x, y, r * 0.78, '#d8ceb8');
+        circle(x, y, r * 0.22, '#5a4a3a');
+        if (s >= 8) {
+          ctx.strokeStyle = 'rgba(120,60,40,0.7)';
+          ctx.lineWidth = Math.max(1, s * 0.05);
+          ctx.beginPath();
+          ctx.arc(x, y, r * 0.95, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      // horses tethered on a line
+      if (s >= 6) for (let k = 0; k < Math.min(6, 1 + Math.floor(st.pop / 10)); k++) {
+        const x = sx(st.x - 2.2 + k * 0.6), y = sy(st.y + 2.6), r = s * 0.22;
+        ctx.fillStyle = k % 2 ? '#6b4a2f' : '#3d2c22';
+        ctx.beginPath();
+        ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + r * 1.5, y - r * 0.5, r * 0.5, ctx.fillStyle);
+      }
+    }
+  }
+
   // the wandering band's past camps, joined by a faint dotted trail
   function drawTrails(s) {
     for (const st of snap.settlements) {
@@ -2309,7 +2343,7 @@ const TribeMap = (() => {
       if (!world) {
         ctx.font = '11px Segoe UI, sans-serif';
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText(st.pop ? `${st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
+        ctx.fillText(st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
         const taker = st.conquered && snap.clans[st.conquered - 1];
         const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
         if (warn) {
@@ -2402,6 +2436,7 @@ const TribeMap = (() => {
     drawRoads(s, 1);
     drawTrails(s);
     drawFlocks(s, t, far);
+    drawYurts(s);
     if (s >= CLOSE * 0.6) drawGround(s);
     drawLanes(s, 1 - far * 0.6);
     if (far < 1) drawPlans(s, 1 - far);
