@@ -1068,6 +1068,8 @@ function marketJobs(s, st, c, adults, want, have, give) {
   const open = (j) => pay[j] != null;
   // places in the trades that are not set by pay
   const cap = { priest: Math.ceil(want.priest || 0), healer: Math.ceil(want.healer || 0), trader: Math.ceil((want.trader || 0) * 1.5), builder: Math.max(1, Math.ceil(want.builder || 0)) };
+  // where goods are swapped in kind, a craft is part-time work: a village keeps one of each for every ten grown people
+  if (econStage(c) === 1) for (const j of ['toolmaker', 'tailor', 'potter', 'miner']) cap[j] = Math.max(1, Math.ceil(adults.length / 10));
   const room = (j) => cap[j] == null || (have[j] || 0) < cap[j];
   // a craft takes on one apprentice a day for every three masters (at least one)
   const taken = {};
@@ -1102,7 +1104,8 @@ function marketJobs(s, st, c, adults, want, have, give) {
     if (p) enter(p, 'builder');
   }
   // priests and healers beyond what the shrines and the sick need go back to other work
-  for (const j of ['priest', 'healer', 'trader', 'builder']) {
+  for (const j of ['priest', 'healer', 'trader', 'builder', 'toolmaker', 'tailor', 'potter', 'miner']) {
+    if (cap[j] == null) continue;
     while ((have[j] || 0) > (cap[j] || 0) + 0.5) {
       const p = adults.filter((q) => q.job === j).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
       const b = best(j);
@@ -2120,6 +2123,17 @@ function tally(st, key, g, n) {
 // Before Barter, and in wandering bands, everything is shared and a worker's standing grows with
 // the worth of what they make.
 const marketOf = (s, st) => !!(st && st.pop && !st.nomad && clanOfSt(s, st).techs.barter);
+// How goods change hands follows what a people knows, as it did in history:
+//  0 sharing: bands share everything, and meet other bands with gifts
+//  1 swaps: farming villages swap goods in kind, reckoned in grain; kin help each other and are owed a
+//    favour for it; the well-off give feasts with what they cannot keep; crafts are part-time work, and
+//    family land is not sold
+//  2 storehouse and silver (writing, and a chief or temples to keep the stores)
+//  3 coins
+const STAGES = ['Sharing', 'Swaps in kind', 'Storehouse and silver', 'Coins'];
+const econStage = (c) => (!c.techs.barter ? 0 : c.techs.coinage ? 3 : c.techs.writing && (c.techs.chiefdom || c.techs.temples) ? 2 : 1);
+const stageOf = (s, st) => econStage(clanOfSt(s, st));
+const kinW = new WeakMap(); // world -> (parent id -> their children), rebuilt each day
 // ---- land and rent ----
 // Once a people trades in a market, fields are owned. The fields a place already had are shared out
 // among its households (the ruling house keeps a quarter of the fields at its seat), and new ground
@@ -2194,7 +2208,7 @@ function landDay(s, st, adults, L) {
   st.harv = st.harvToday || 0;
   st.ten = st.tenToday || 0;
   st.rentToday = st.harvToday = st.tenToday = 0;
-  if (adults.length < 2) return;
+  if (adults.length < 2 || stageOf(s, st) < 2) return; // family land is not sold until there is silver to buy it
   const F = fieldsOf(s), price = LAND_PRICE * priceOf(st, 'food');
   const rich = adults.slice().sort((a, b) => (b.wealth || 0) - (a.wealth || 0));
   const sell = (i, from, to) => {
@@ -2227,6 +2241,28 @@ function landDay(s, st, adults, L) {
     st.landLordTold = true;
     log(s, `A third of the fields around ${st.name} now belong to ${rich[0].name}, and others farm them for rent.`, 'farm');
   }
+}
+// In a village that swaps in kind, wealth is grain and goods that will not keep for ever: a household
+// with more than it needs gives a feast, and its neighbours eat well and remember who fed them.
+function feastDay(s, st, adults) {
+  st.feast = 0;
+  const poor = adults.filter((p) => (p.wealth || 0) < 20).sort((a, b) => (a.wealth || 0) - (b.wealth || 0));
+  if (!poor.length) return;
+  const to = poor.slice(0, Math.max(1, Math.ceil(poor.length / 2)));
+  for (const p of adults) {
+    if (!((p.wealth || 0) > 60)) continue;
+    const give = (p.wealth - 40) * 0.05;
+    p.wealth -= give;
+    p.renown = (p.renown || 0) + give;
+    p.content = Math.min(100, (p.content ?? 50) + 3);
+    for (const q of to) q.wealth = (q.wealth || 0) + give / to.length;
+    st.feast += give;
+    if (!st.feastTold && give >= 3) {
+      st.feastTold = true;
+      log(s, `${p.name} of ${st.name} gave a feast with what the household could not keep, and the poorer families ate well.`, 'work');
+    }
+  }
+  st.feast = Math.round(st.feast);
 }
 // what a dead person owned: to the partner, else the children, else the ruler or the town
 function inheritLand(s, p) {
@@ -2261,6 +2297,19 @@ function addClaim(st, g, id, n) {
 // income: anything owed on credit is paid back first
 function earn(p, v) {
   if (!(v > 0)) return;
+  // favours owed to kin are paid back first
+  if (p.owes && earnS) {
+    for (const k in p.owes) {
+      const q = byId(earnS, +k), r = Math.min(v, p.owes[k]);
+      if (q) q.wealth = (q.wealth || 0) + r;
+      p.owes[k] -= r;
+      v -= r;
+      if (!(p.owes[k] > 0.01) || !q) delete p.owes[k];
+      if (v <= 0) break;
+    }
+    if (!Object.keys(p.owes).length) delete p.owes;
+    if (v <= 0) return;
+  }
   if (p.debt > 0 && earnS) {
     const r = Math.min(v, p.debt), to = earnS.settlements[(p.debtTo || 0) - 1];
     p.debt -= r;
@@ -2295,6 +2344,20 @@ function buy(s, st, p, g, n, how) {
     const m = Math.min(cost - own, mate.wealth);
     mate.wealth -= m;
     own += m;
+  }
+  // in a village that swaps in kind, parents and grown children make up the rest, and are owed a favour
+  if (who && own < cost && how !== 'own' && how !== 'credit' && stageOf(s, st) === 1) {
+    const kids = kinW.get(s), kin = [who.mother, who.father, ...((kids && kids.get(who.id)) || [])];
+    for (const id of kin) {
+      if (own >= cost) break;
+      const q = id && byId(s, id);
+      if (!q || q.settle !== who.settle || ageYears(s, q) < 16 || !((q.wealth || 0) > 10)) continue;
+      const m = Math.min(cost - own, q.wealth - 10);
+      q.wealth -= m;
+      own += m;
+      (who.owes = who.owes || {})[q.id] = (who.owes[q.id] || 0) + m;
+      st.favourToday = (st.favourToday || 0) + m;
+    }
   }
   const help = how === 'own' ? 0 : Math.min(cost - own, Math.max(0, st.chest || 0)); // nobody gets comforts on charity
   st.chest = (st.chest || 0) - help;
@@ -2401,6 +2464,9 @@ const landByW = new WeakMap(); // world -> (owner -> their fields), as of the st
 function economyDay(s) {
   const L = landIndex(s);
   landByW.set(s, L.by);
+  const kids = new Map();
+  for (const q of s.people) for (const id of [q.mother, q.father]) if (id) (kids.get(id) || kids.set(id, []).get(id)).push(q.id);
+  kinW.set(s, kids);
   const people = new Map();
   for (const p of s.people) {
     if (!p.settle) continue;
@@ -2412,6 +2478,8 @@ function economyDay(s) {
     const c = clanOfSt(s, st);
     st.rotDay = st.rot || 0;
     st.rot = 0;
+    st.favour = Math.round(st.favourToday || 0); // what kin made up for each other yesterday
+    st.favourToday = 0;
     // an empty store in a sizeable place is a hungry time, and the chronicle says so
     if (st.pop >= 8 && st.food < st.pop * 0.5 && !st.hungry) {
       st.hungry = true;
@@ -2498,6 +2566,7 @@ function economyDay(s) {
         st.pubPay = +pay.toFixed(1);
         for (const p of to) earn(p, pay / to.length);
       }
+      if (stageOf(s, st) === 1) feastDay(s, st, adults);
       if (!st.landShared) shareLand(s, st, res);
       landDay(s, st, adults, L);
     }
@@ -2700,6 +2769,43 @@ function countryDay(s) {
     c.expToday = {};
     c.partnersToday = [];
   }
+  // bands that do not trade meet with gifts: a share of what each has most of, given freely, keeps
+  // the peace between them (and is remembered)
+  const all = livingClans(s);
+  for (let i = 0; i < all.length; i++)
+    for (let j = i + 1; j < all.length; j++) {
+      const a = all[i], b = all[j];
+      if (a.techs.barter && b.techs.barter) continue;
+      const pair = closestPair(s, a, b);
+      if (!pair || pair.d > 55 || rnd(s) > 0.5) continue;
+      const [A, B] = pair.st;
+      const gift = (from, to, cf, ct) => {
+        let g = null, most = 0;
+        for (const k of ['food', 'hides', 'wood', 'tools', 'clothes', 'pots']) {
+          const spare = ((from[k] || 0) - keepOf(from, k) * 1.2) * BASE_PRICE[k];
+          if (spare > most) [g, most] = [k, spare];
+        }
+        if (!g || most < 3) return false;
+        const n = Math.min(most * 0.1, 12) / BASE_PRICE[g];
+        from[g] -= n;
+        to[g] = (to[g] || 0) + n;
+        tally(from, 'ex', g, n);
+        tally(to, 'im', g, n);
+        (cf.expToday = cf.expToday || {})[g] = (cf.expToday[g] || 0) + n;
+        (ct.impToday = ct.impToday || {})[g] = (ct.impToday[g] || 0) + n;
+        return true;
+      };
+      const ga = gift(A, B, a, b), gb = gift(B, A, b, a);
+      if (!ga && !gb) continue;
+      (a.partnersToday = a.partnersToday || []).push(b.name);
+      (b.partnersToday = b.partnersToday || []).push(a.name);
+      const k = relKey(a, b);
+      s.giftTold = s.giftTold || {};
+      if (!s.giftTold[k]) {
+        s.giftTold[k] = 1;
+        log(s, `People of ${A.name} and ${B.name} met and exchanged gifts. The ${a.name} and the ${b.name} part as friends.`, 'trade');
+      }
+    }
   // trade between tribe groups that both know barter and live near enough to meet
   const live = livingClans(s).filter((c) => c.techs.barter);
   for (let i = 0; i < live.length; i++) {
@@ -5531,6 +5637,10 @@ function economyView(s, clanId) {
     clans: live.map((k) => ({ id: k.id, name: k.name, color: k.color })),
     people: {
       n: adults.length, classes, moods, charity, market: sts.some((t) => marketOf(s, t)), land,
+      stage: econStage(c), stageName: STAGES[econStage(c)],
+      owed: Math.round(adults.reduce((n, p) => n + Object.values(p.owes || {}).reduce((a, b) => a + b, 0), 0)),
+      owing: adults.filter((p) => p.owes).length,
+      kinHelp: sts.reduce((n, t) => n + (t.favour || 0), 0), feast: sts.reduce((n, t) => n + (t.feast || 0), 0),
       topShare: total > 0 ? Math.round((top / total) * 100) : 0,
       richest: sorted.slice(0, 6).map((p) => ({ id: p.id, name: p.name, job: p.job ? jobName(p.job, c) : 'None', wealth: Math.round(p.wealth || 0), mood: moodOf(p.content), place: stOf(s, p).name })),
       jobs: Object.entries(byJob).map(([j, v]) => ({ job: j, n: v.n, wealth: Math.round(v.wealth / v.n), income: +(v.income / v.n).toFixed(1), content: Math.round(v.content / v.n) })).sort((a, b) => b.income - a.income || b.wealth - a.wealth),
@@ -5565,7 +5675,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), stage: stageOf(s, t), feast: t.feast || 0, kinHelp: t.favour || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, soilLost: t.soilLost || 0, fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,

@@ -359,6 +359,7 @@ body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 .e-town-top b { font-size: 13px; min-width: 110px; }
 .e-town .e-table { margin-top: 8px; }
 .e-short { color: #e0a060; }
+.e-stage { margin: 0 0 8px; font-size: 13px; color: var(--accent); }
 .e-price { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--panel2); }
 .e-dear { color: #e06a5a; } .e-pricey { color: #e0a060; } .e-fair { color: var(--muted); } .e-cheap { color: #9cc47a; } .e-glut { color: #6fb0c4; }
 .e-facts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }

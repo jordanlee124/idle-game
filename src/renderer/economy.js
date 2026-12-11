@@ -100,15 +100,19 @@ const Economy = (() => {
     const s1 = section('How people live', `${p.n} adults`);
     const s1a = el('div', 'e-two');
     const a = el('div');
-    a.append(el('div', 'e-label', 'Standing (what they have saved)'), stack(p.classes, CLASS_COL));
+    a.append(el('div', 'e-label', p.stage === 0 ? 'Standing (the worth of what they bring in)' : p.stage === 1 ? 'Standing (stores, reckoned in grain)' : 'Standing (what they have saved)'), stack(p.classes, CLASS_COL));
     const b = el('div');
     b.append(el('div', 'e-label', 'Mood'), stack(p.moods, MOOD_COL));
     s1a.append(a, b);
     s1.appendChild(s1a);
-    if (p.market) s1.appendChild(el('p', p.charity > p.n * 0.25 ? 'e-short' : 'muted', `${p.charity} of ${p.n} adults could not pay for all they needed yesterday and lived partly on charity.`));
-    s1.appendChild(el('p', 'muted small-text', p.market
+    s1.insertBefore(el('p', 'e-stage', `How goods change hands: ${p.stageName}`), s1a);
+    if (p.market) s1.appendChild(el('p', p.charity > p.n * 0.25 ? 'e-short' : 'muted', `${p.charity} of ${p.n} adults could not pay for all they needed yesterday and lived partly on ${p.stage === 1 ? "the village's common store" : 'charity'}.`));
+    if (p.stage === 1) s1.appendChild(el('p', 'muted', `${p.owing} owe their kin a favour (${p.owed.toLocaleString()} grain in all). Yesterday kin made up ${p.kinHelp.toLocaleString()} grain for each other${p.feast ? `, and feasts gave away ${p.feast.toLocaleString()}` : ''}.`));
+    s1.appendChild(el('p', 'muted small-text', p.stage === 1
+      ? `The richest tenth hold ${p.topShare}% of all stores. Goods are swapped in kind and everything is reckoned in grain: what a worker brings to the village stores stays theirs until it is swapped away, at the going rate in grain, so a good nobody needs is worth little. Everyone gives grain or goods for their food, firewood, clothes, pots and the wear on their tools, and a child's parents give for them. When a household cannot pay its way, parents and grown children make up the rest and are owed a favour, paid back from what the household brings in next; the village's common store (what nobody brought: snares' catch, dues, the goods of those who die without heirs) helps when kin cannot. Wealth is grain and goods that will not keep, so a household with more than it needs gives a feast and the poorer families eat well. A village has only part-time craftsmen, about one of each trade for every ten grown people, and family land is never sold. Husband and wife share one purse for their keep, and small children eat less than grown people. Contented people work faster and have more children; unhappy families move to better places.`
+      : p.market
       ? `The richest tenth hold ${p.topShare}% of all savings. Goods are bought and sold: what a worker brings to the stores stays theirs until someone buys it, and they are paid as it sells, at the going price (so a good nobody needs earns its maker little). Everyone pays for their food, firewood, clothes, pots and the wear on their tools, a child's parents pay for them, and the better off buy comforts too. The town chest owns what nobody brought (snares, dues, the estates of those without heirs), pays builders and buys the stone and timber for public works, and pays for those who cannot pay, while it has money; what it holds beyond a small reserve goes to those who serve the town. A household keeps back a few days' bread before it buys comforts, husband and wife share one purse for their keep, and small children eat less than grown people. In a hungry time those who cannot pay get only a bowl of gruel, and the dear grain goes to those who can. Contented people work faster and have more children; living on charity makes people unhappy, and unhappy families move to better places.`
-      : `The richest tenth hold ${p.topShare}% of all savings. Until a people knows Barter everything is shared: people's standing grows with the worth of what they make, they spend part of it each day on comforts from the stores (more food, clothes, pots, firewood), and are happier for it. Contented people work faster and have more children; unhappy families move to better places.`));
+      : `The richest tenth hold ${p.topShare}% of all standing. Until a people knows Barter everything is shared: whatever anyone brings in goes to the common stores and everyone eats from them. A person's standing grows with the worth of what they bring in, and those with standing take a little more comfort from the stores (more food, clothes, pots, firewood) and are happier for it. When bands of different peoples meet they exchange gifts of what they have most of, and part as friends: groups that give each other gifts seldom raid each other. Contented people work faster and have more children; unhappy families move to better places.`));
     box.appendChild(s1);
     const LD = p.land;
     if (LD) {
@@ -127,7 +131,7 @@ const Economy = (() => {
       fact('Fields sold', `${LD.sold.toLocaleString()} so far`);
       sl.appendChild(g);
       if (LD.biggest.length) sl.appendChild(table(['Biggest landholders', 'Fields', 'Lives in'], LD.biggest.map((b) => [b.name + (b.noble ? ' (noble)' : ''), b.fields, b.place])));
-      sl.appendChild(el('p', 'muted small-text', 'Once a people trades in a market its fields are owned: the fields a place already had were shared out among its households (the ruling house kept a quarter of those at its seat), and new ground belongs to whoever breaks it. Whoever farms another household\'s field gives the owner a third of the harvest as rent, and common land pays a fifth to the town chest. Land passes to a widow or widower, else is shared among the children (a noble house\'s goes whole to the eldest); land with no heir goes to the ruler, or back to the town. A household that cannot pay its way sells a field to whoever can afford it, and the rich buy common land from the town, so over the years land gathers in fewer hands.'));
+      sl.appendChild(el('p', 'muted small-text', 'Once a people trades in a market its fields are owned: the fields a place already had were shared out among its households (the ruling house kept a quarter of those at its seat), and new ground belongs to whoever breaks it. Whoever farms another household\'s field gives the owner a third of the harvest as rent, and common land pays a fifth to the town chest. Land passes to a widow or widower, else is shared among the children (a noble house\'s goes whole to the eldest); land with no heir goes to the ruler, or back to the town. A household that cannot pay its way sells a field to whoever can afford it, and the rich buy common land from the town, so over the years land gathers in fewer hands.' + (p.stage === 1 ? ' While goods are swapped in kind, family land is never sold: sales begin once a people reckons in silver.' : '')));
       box.appendChild(sl);
     }
     const R = p.rule;
@@ -189,7 +193,8 @@ const Economy = (() => {
       const pros = el('div', 'e-cell');
       pros.append(meter(t.prosperity == null ? 50 : t.prosperity, moodColor(t.prosperity == null ? 50 : t.prosperity)), el('span', 'muted', t.mood || '·'));
       top.appendChild(pros);
-      top.appendChild(el('span', 'muted', `savings ${t.wealth.toLocaleString()}${t.market ? ` · chest ${t.chest.toLocaleString()}` : ''}`));
+      top.appendChild(el('span', 'muted', `${t.stage === 1 ? 'stores worth' : 'savings'} ${t.wealth.toLocaleString()}${t.stage === 1 ? ' grain' : ''}${t.market ? ` · ${t.stage === 1 ? 'common store' : 'chest'} ${t.chest.toLocaleString()}` : ''}`));
+      if (t.stage === 1 && (t.kinHelp || t.feast)) top.appendChild(el('span', 'muted', `kin made up ${t.kinHelp.toLocaleString()} grain${t.feast ? ` · feasts gave ${t.feast.toLocaleString()}` : ''}`));
       if (t.market && t.alms) top.appendChild(el('span', t.alms > t.pop ? 'e-short' : 'muted', `${t.alms.toLocaleString()} paid for those who could not pay`));
       if (t.market && t.pubPay) top.appendChild(el('span', 'muted', `${t.pubPay.toLocaleString()} paid to those who serve the town`));
       if (t.tenancy != null) top.appendChild(el('span', 'muted', `${t.tenancy}% of its harvest farmed for rent · ${t.rent.toLocaleString()} food in rent`));
