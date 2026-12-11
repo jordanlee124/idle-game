@@ -7,6 +7,11 @@ on:
 permissions:
   contents: write # needed to publish GitHub Releases that the app updates from
 
+# one build at a time: a push made while a release is still uploading waits, then sees it is out and skips
+concurrency:
+  group: installer
+  cancel-in-progress: false
+
 jobs:
   # A push that does not change the version (work in progress, test tools) builds nothing:
   # the installer for that version is already out.
