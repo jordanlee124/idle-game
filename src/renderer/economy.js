@@ -237,6 +237,11 @@ const Economy = (() => {
       const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
       if (t.woods != null && t.woods < 60) top.appendChild(el('span', t.woods <= 30 ? 'e-short' : 'muted', `${100 - t.woods}% of the woods around it cut${fl ? ` · ${fl}` : ''}`));
       else if (fl) top.appendChild(el('span', 'muted', fl));
+      if (t.foul >= 10) top.appendChild(el('span', t.foul >= 80 ? 'e-short' : 'muted', `crowded, its water fouled: the flux kills ${t.foul}% more than in the country`));
+      if (t.drawn) top.appendChild(el('span', 'muted', `${t.drawn} young ${t.drawn > 1 ? 'people have' : 'person has'} come from the villages to find work`));
+      if (t.mended || t.fellOld) top.appendChild(el('span', t.fellOld >= 3 ? 'e-short' : 'muted', `${t.mended ? `${t.mended} house${t.mended > 1 ? 's' : ''} mended` : ''}${t.mended && t.fellOld ? ' · ' : ''}${t.fellOld ? `${t.fellOld} fell in from neglect` : ''}`));
+      if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
+      if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
       if (t.lord) top.appendChild(el('span', t.lord.defiant ? 'e-short' : 'muted', t.lord.defiant ? `Lord ${t.lord.name} defies the ruler: no men, no dues` : `the estate of Lord ${t.lord.name}${t.lord.fields ? ` · ${t.lord.fields} fields` : ''}${t.lord.free ? ' · keeps its own dues' : ''}`));
       if (t.faiths) top.appendChild(el('span', t.clash ? 'e-short' : 'muted', `faiths: ${t.faiths.map((f) => `${f.share}% ${f.name}`).join(', ')}${t.clash ? ' · they quarrel' : ''}`));
       if (t.tradeTown) top.appendChild(el('span', 'muted', 'a trading town: caravans from far lands meet here'));

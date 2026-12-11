@@ -2059,6 +2059,37 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // a shieling: the herders' summer hut on the high pasture, turf-roofed on a stone footing, with a fold of piled stones
+  function drawShielings(s, t) {
+    if (s < 3 || !snap || !snap.settlements) return;
+    ctx.save();
+    for (const st of snap.settlements) {
+      if (!st.shieling) continue;
+      const [x, y] = st.shieling, px = sx(x + 0.5 - 1.6), py = sy(y + 0.5 - 1.2);
+      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      // the fold: a loose ring of grey stones
+      for (let k = 0; k < 14; k++) {
+        const a = (k / 14) * Math.PI * 2;
+        if (k === 3) continue; // the gap the flock goes through
+        circle(px + s * 1.5 + Math.cos(a) * s * 0.9, py + s * 0.3 + Math.sin(a) * s * 0.65, s * (0.13 + 0.06 * h(k, x)), k % 2 ? '#8a857c' : '#9c968b');
+      }
+      circle(px, py + s * 0.12, s * 0.62, 'rgba(0,0,0,0.25)');
+      ctx.fillStyle = '#7d766b';
+      ctx.fillRect(px - s * 0.5, py - s * 0.05, s, s * 0.22);
+      ctx.fillStyle = '#5f7340';
+      ctx.beginPath();
+      ctx.ellipse(px, py - s * 0.05, s * 0.55, s * 0.42, 0, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#2b241d';
+      ctx.fillRect(px - s * 0.09, py - s * 0.08, s * 0.18, s * 0.25);
+      // peat smoke from the roof hole
+      for (let k = 0; k < 3; k++) {
+        const f = (t * 0.3 + k / 3) % 1;
+        circle(px + Math.sin(t + k * 2.1) * s * 0.2 * f, py - s * 0.45 - f * s * 1.3, s * (0.1 + 0.18 * f), `rgba(120,118,112,${0.4 * (1 - f)})`);
+      }
+    }
+    ctx.restore();
+  }
   // an outlaws' camp in the woods: a rough lean-to and a small fire
   function drawBands(s, t) {
     if (s < 3 || !snap || !snap.bands) return;
@@ -2514,6 +2545,7 @@ const TribeMap = (() => {
       }
       ctx.globalAlpha = 1;
     }
+    drawShielings(s, t);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);
