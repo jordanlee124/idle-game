@@ -9,8 +9,8 @@ const History = (() => {
     ['hunger', 'Hunger and cold', '#00a888', 9],
     ['other', 'Age and other', '#5c5448', -1],
   ];
-  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋' };
-  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Floods and failing land' };
+  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶' };
+  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees' };
   let data = null, range = 0, timer = null, hoverX = null;
 
   const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();

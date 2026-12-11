@@ -177,9 +177,10 @@ const TribeMap = (() => {
     const rows = 4;
     for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (TPX - 2 * m)) / rows, TPX - 2 * m, Math.max(1, TPX * 0.07));
     if (r > 0) {
+      // ripe gold, and grain left standing too long goes dull and grey as it sheds and falls over
       const ripe = r >= 100;
-      c.fillStyle = ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
-      const hgt = Math.max(1, (r / 100) * TPX * 0.22);
+      c.fillStyle = r >= 140 ? '#9c8a58' : ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
+      const hgt = Math.max(1, (Math.min(100, r) / 100) * TPX * 0.22) * (r >= 140 ? 0.8 : 1);
       for (let k = 0; k < rows; k++)
         for (let j = 0; j < 5; j++) {
           const sx2 = px + m + (j + 0.5) * ((TPX - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (TPX - 2 * m)) / rows;
@@ -336,7 +337,7 @@ const TribeMap = (() => {
 
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
-  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a'];
+  const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a', '#2b2723'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
 
   function nearWater(x, y) {
@@ -1448,6 +1449,18 @@ const TribeMap = (() => {
       if (Math.sin(t * 2 + b.id) > 0.3) circle(cx + (h(b.id, 64) - 0.5) * r, cy + (h(b.id, 65) - 0.5) * r, Math.max(0.8, s * 0.06), 'rgba(255,120,40,0.8)'); // embers
       return;
     }
+    if (!b.built && b.fell && b.progress < 0.05) {
+      // thrown down by the earthquake or the storm: a heap of broken walls and timbers
+      const r = Math.min(hx, hy);
+      circle(cx, cy, r * 0.95, 'rgba(92,80,66,0.55)');
+      const stone = b.style === 'stone' ? '#8e8a80' : b.style === 'mud' ? '#a9865c' : '#7a5c3c';
+      for (let k = 0; k < 7; k++) {
+        const a = h(b.id, 70 + k) * Math.PI * 2, d = h(b.id, 80 + k) * r * 0.75, w = r * (0.22 + h(b.id, 90 + k) * 0.2);
+        ctx.fillStyle = k % 3 === 2 ? '#5e4630' : stone;
+        ctx.fillRect(cx + Math.cos(a) * d - w / 2, cy + Math.sin(a) * d - w / 2, w, w * 0.7);
+      }
+      return;
+    }
     if (!b.built) {
       // staked out on its plot, filling in as the work goes on
       ctx.save();
@@ -2008,7 +2021,7 @@ const TribeMap = (() => {
     erodeCanvas = list.length ? c : null;
   }
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
-  const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'] };
+  const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'], salt: ['#e8e6de', '#cfcbbd'], amber: ['#d99a2b', '#f2c25a'], dye: ['#7a2e6e', '#b0407a'] };
   function drawLodes(s) {
     if (!world.lodes || !world.lodes.length || s < 3) return;
     ctx.save();
@@ -2020,6 +2033,49 @@ const TribeMap = (() => {
         const a = h(x * 7 + k, y) * Math.PI * 2, d = h(k, x + y) * s * 1.1;
         circle(px + Math.cos(a) * d, py + Math.sin(a) * d, s * (0.22 + 0.12 * h(k, x)), col[k % 2]);
       }
+    }
+    ctx.restore();
+  }
+  // charcoal clamps in the woods near a working forge: earth-covered mounds, smouldering for days
+  function drawClamps(s, t) {
+    if (s < 3 || !snap || !snap.settlements) return;
+    ctx.save();
+    for (const st of snap.settlements) {
+      if (!st.clamp) continue;
+      const [x, y] = st.clamp, px = sx(x + 0.5), py = sy(y + 0.5);
+      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      circle(px, py + s * 0.1, s * 0.62, 'rgba(30,26,22,0.35)');
+      ctx.fillStyle = '#3b3129';
+      ctx.beginPath();
+      ctx.ellipse(px, py, s * 0.55, s * 0.4, 0, Math.PI, 0);
+      ctx.lineTo(px + s * 0.55, py + s * 0.08);
+      ctx.lineTo(px - s * 0.55, py + s * 0.08);
+      ctx.fill();
+      // a thin blue-grey smoke drifting up
+      for (let k = 0; k < 4; k++) {
+        const f = (t * 0.35 + k / 4) % 1;
+        circle(px + Math.sin(t + k * 1.7) * s * 0.25 * f, py - s * 0.3 - f * s * 1.6, s * (0.12 + 0.22 * f), `rgba(105,105,115,${0.5 * (1 - f)})`);
+      }
+    }
+    ctx.restore();
+  }
+  // an outlaws' camp in the woods: a rough lean-to and a small fire
+  function drawBands(s, t) {
+    if (s < 3 || !snap || !snap.bands) return;
+    ctx.save();
+    for (const [x, y, n] of snap.bands) {
+      const px = sx(x), py = sy(y);
+      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      circle(px, py, s * 0.9, 'rgba(40,30,24,0.35)');
+      ctx.fillStyle = '#4a3a2c';
+      ctx.beginPath();
+      ctx.moveTo(px - s * 0.6, py + s * 0.25);
+      ctx.lineTo(px - s * 0.1, py - s * 0.45);
+      ctx.lineTo(px + s * 0.2, py + s * 0.25);
+      ctx.fill();
+      const f = 0.8 + 0.2 * Math.sin(t * 9 + x);
+      circle(px + s * 0.45, py + s * 0.15, s * 0.16 * f, 'rgba(255,140,50,0.9)');
+      circle(px + s * 0.45, py + s * 0.15, s * 0.3 * f, 'rgba(255,120,40,0.25)');
     }
     ctx.restore();
   }
@@ -2425,6 +2481,8 @@ const TribeMap = (() => {
     drawSeason(s);
     drawErosion(s);
     drawLodes(s);
+    drawClamps(s, t);
+    drawBands(s, t);
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
