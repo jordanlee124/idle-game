@@ -116,7 +116,7 @@ function render(snap) {
 // ---------- professions ----------
 const JOB_COLOR = { Tailor: '#d88a6a', Weaver: '#d88a6a', Potter: '#a8643a', Miner: '#6a6a72', Gatherer: '#7c9a4a', Hunter: '#8a5a3a', Fisher: '#4a7ab0', Farmer: '#c9a640', Herder: '#e8e2d2', Woodcutter: '#3e6a34', Forester: '#3e6a34', Builder: '#9a8a78', 'Flint knapper': '#c8702a', Toolmaker: '#c8702a', Coppersmith: '#c8702a', Smith: '#c8702a', Healer: '#b48ad8', Physician: '#b48ad8', Trader: '#e0c070', Carter: '#e0c070', Merchant: '#e0c070', Shaman: '#6a4a9a', Priest: '#6a4a9a' };
 let jobsKey = '';
-const STORE_NAME = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone' };
+const STORE_NAME = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone', tin: 'Tin' };
 let storesKey = '';
 function renderStores(stores) {
   if (!stores) return;

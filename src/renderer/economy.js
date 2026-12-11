@@ -2,7 +2,7 @@
 // and the tribe group as a whole. Asks the game for fresh numbers every two seconds while open.
 const Economy = (() => {
   const $ = (id) => document.getElementById(id);
-  const GOOD = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone' };
+  const GOOD = { food: 'Food', wood: 'Wood', tools: 'Tools', hides: 'Hides', clothes: 'Clothes', pots: 'Pots', ore: 'Ore', stone: 'Stone', tin: 'Tin' };
   const CLASS_COL = { poor: '#7a5a48', modest: '#9a8a68', comfortable: '#c9a640', wealthy: '#f0c860' };
   const MOOD_COL = { miserable: '#c0503e', unhappy: '#d8885a', 'getting by': '#b8a878', content: '#8fc47a', thriving: '#5fc4a0' };
   let tab = 'people', clan = 0, timer = null, openTown = null;
@@ -207,6 +207,7 @@ const Economy = (() => {
       top.appendChild(el('span', 'muted', `${t.stage === 1 ? 'stores worth' : 'savings'} ${t.wealth.toLocaleString()}${t.stage === 1 ? ' grain' : t.stage === 2 ? ' in silver' : t.stage === 3 ? ' in coin' : ''}${t.market ? ` · ${t.stage === 1 ? 'common store' : t.stage === 2 ? 'storehouse' : 'treasury'} ${t.chest.toLocaleString()}` : ''}`));
       if (t.stage === 3 && t.wage) top.appendChild(el('span', 'muted', `town wage ${t.wage} a day`));
       if (t.unrest != null) top.appendChild(el('span', t.unrest >= 50 ? 'e-short' : 'muted', `${t.unrestWord}${t.unrest >= 30 && t.why.length ? ` about ${t.why.join(' and ')}` : ''}${t.riots ? ` · ${t.riots} riot${t.riots > 1 ? 's' : ''} so far` : ''}`));
+      if (t.stage >= 2 && t.servants) top.appendChild(el('span', 'muted', `the rich paid ${t.servants.toLocaleString()} in wages to servants`));
       if (t.stage === 2 && (t.ration || t.lent)) top.appendChild(el('span', 'muted', `rations ${t.ration.toLocaleString()}${t.lent ? ` · lent ${t.lent.toLocaleString()}` : ''}`));
       if (t.stage === 1 && (t.kinHelp || t.feast)) top.appendChild(el('span', 'muted', `kin made up ${t.kinHelp.toLocaleString()} grain${t.feast ? ` · feasts gave ${t.feast.toLocaleString()}` : ''}`));
       if (t.market && t.alms) top.appendChild(el('span', t.alms > t.pop ? 'e-short' : 'muted', `${t.alms.toLocaleString()} paid for those who could not pay`));
@@ -219,6 +220,8 @@ const Economy = (() => {
       const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
       if (t.woods != null && t.woods < 60) top.appendChild(el('span', t.woods <= 30 ? 'e-short' : 'muted', `${100 - t.woods}% of the woods around it cut${fl ? ` · ${fl}` : ''}`));
       else if (fl) top.appendChild(el('span', 'muted', fl));
+      if (t.mines && t.mines.length) top.appendChild(el('span', 'muted', `mines ${t.mines.join(' and ')}`));
+      if (t.bronze === false) top.appendChild(el('span', 'e-short', 'no tin: copper tools, not bronze'));
       if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));

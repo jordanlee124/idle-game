@@ -2007,6 +2007,22 @@ const TribeMap = (() => {
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;
   }
+  // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
+  const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'] };
+  function drawLodes(s) {
+    if (!world.lodes || !world.lodes.length || s < 3) return;
+    ctx.save();
+    for (const [x, y, kind] of world.lodes) {
+      const px = sx(x + 0.5), py = sy(y + 0.5), col = LODE_COL[kind];
+      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      circle(px, py, s * 1.3, 'rgba(90,80,70,0.35)');
+      for (let k = 0; k < 7; k++) {
+        const a = h(x * 7 + k, y) * Math.PI * 2, d = h(k, x + y) * s * 1.1;
+        circle(px + Math.cos(a) * d, py + Math.sin(a) * d, s * (0.22 + 0.12 * h(k, x)), col[k % 2]);
+      }
+    }
+    ctx.restore();
+  }
   function drawErosion(s) {
     if (!erodeCanvas) return;
     ctx.save();
@@ -2374,6 +2390,7 @@ const TribeMap = (() => {
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
     drawErosion(s);
+    drawLodes(s);
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
@@ -2613,7 +2630,7 @@ const TribeMap = (() => {
       land = { canvas: c, w: m.w, h: m.h, cell: m.cell };
     },
     setWorld(w) {
-      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null };
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [] };
       buildTerrain();
       wearPaths = null;
       if (w.wear) setWear(w.wear);
