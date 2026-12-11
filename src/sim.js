@@ -5183,7 +5183,9 @@ const WEAR_RATE = { hide: 1.1, mud: 0.7, stone: 0.22 }; // wear a day: hide last
 const MEND_AT = 45; // builders mend what is this worn
 const RUIN_GONE = YEAR * 10; // ruins are grassed over after this long
 function upkeepDay(s) {
-  const winter = seasonOf(s) === 3, fell = new Map(), gone = new Set();
+  const winter = seasonOf(s) === 3, fell = new Map(), gone = new Set(), old = !s.upkept;
+  s.upkept = true;
+  const worn = new Map();
   for (const b of s.buildings) {
     const st = s.settlements[b.settle - 1], dead = !st || !st.pop;
     if (b.ruin) {
@@ -5194,10 +5196,13 @@ function upkeepDay(s) {
       if (dead) b.ruin = s.tick; // a half-built or fallen house in an empty place is left to the weeds
       continue;
     }
-    if (b.wear == null) b.wear = (b.id * 37) % 55; // a world from before this: houses of all ages
+    if (b.wear == null) b.wear = old ? (b.id * 37) % 55 : 0; // a world from before this: houses of all ages
     const style = b.style || 'hide';
     b.wear += (WEAR_RATE[style] || 0.7) * (winter && style !== 'stone' ? 1.4 : 1) * (dead ? 1.6 : 1);
-    if (b.wear < 100) continue;
+    if (b.wear < 100) {
+      if (b.wear >= MEND_AT && !dead) worn.set(st, (worn.get(st) || 0) + 1);
+      continue;
+    }
     // it falls in
     b.built = false;
     b.wood = 0;
@@ -5207,6 +5212,7 @@ function upkeepDay(s) {
     if (dead) b.ruin = s.tick;
     else fell.set(st, (fell.get(st) || 0) + 1);
   }
+  for (const st of s.settlements) st.worn = worn.get(st) || 0;
   if (gone.size) {
     for (const b of s.buildings) if (gone.has(b.id)) dropLane(s, b);
     s.buildings = s.buildings.filter((b) => !gone.has(b.id));
@@ -6059,7 +6065,7 @@ function decide(s, p) {
   }
   // mending: builders go round the worst of it, and a household sees to its own roof
   if (age >= 16 && !st.nomad && kx.techs.shelter && st.wood >= 1) {
-    options.push({ w: 1.2, type: 'mend', make: () => mendSite(s, st, p) });
+    if (st.worn) options.push({ w: p.job === 'builder' ? 1.2 : 0.25, type: 'mend', make: () => mendSite(s, st, p) });
     const home = p.home && s.buildings.find((b) => b.id === p.home);
     if (home && home.built && (home.wear || 0) >= 60 && !(home.mending > s.tick)) options.push({ w: 1.6, type: 'mend', make: () => ((home.mending = s.tick + 60), { type: 'mend', b: home.id, tx: home.x + 0.5, ty: home.y + 1.2 }) });
   }
@@ -7657,7 +7663,7 @@ function dailyEvents(s) {
     // a big place's fouled water and dirt kill more of everyone, the young above all, until it has
     // wells and aqueducts (its crowd diseases are counted on their own)
     const uf = urbanF.get(p.settle) || 1;
-    h *= a < 5 ? uf * 1.1 : uf;
+    if (uf > 1) h *= a < 5 ? 1 + (uf - 1) * 1.25 : uf;
     if (rnd(s) < 1 - Math.pow(1 - Math.min(0.95, h), 1 / 4)) die(s, p, uf > 1 && rnd(s) < (uf - 1) / uf ? (a < 5 ? 'the summer flux' : 'the bloody flux') : a >= 55 ? 'old age' : a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever']));
   }
   // food that comes in without anyone walking for it: snares, and flocks if there are herders to mind them
