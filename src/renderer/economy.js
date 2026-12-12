@@ -271,6 +271,7 @@ const Economy = (() => {
       if (t.bronze === false) top.appendChild(el('span', 'e-short', 'no tin: copper tools, not bronze'));
       if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
       for (const f of t.feuds || []) top.appendChild(el('span', 'e-short', `a blood feud between the families of ${f.a} and ${f.b}: ${f.n} dead`));
+      if (t.readers != null) top.appendChild(el('span', 'muted', t.readers ? `${t.readers}% of its people over twelve can read` : 'nobody here can read'));
       if (t.custom) top.appendChild(el('span', 'muted', t.custom === 'dowry' ? 'brides bring a dowry' : 'grooms pay a bride price'));
       if (t.burning) top.appendChild(el('span', 'e-short', 'on fire: the neighbours are out with buckets'));
       if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
