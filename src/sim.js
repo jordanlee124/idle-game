@@ -3910,7 +3910,9 @@ function seaMask(s) {
 function landingFor(s, st) {
   if (st.landing && st.landing.at > s.tick - YEAR * 10) return st.landing.x >= 0 ? st.landing : null;
   const sea = seaMask(s), home = regionAt(s, st.x, st.y);
-  const t = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] !== T.WATER && regions(s)[i] === home && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && sea[idx(x + a, y + b)]), 12);
+  const shore = (i, x, y) => s.tiles[i] !== T.WATER && regions(s)[i] === home && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && sea[idx(x + a, y + b)]);
+  // a beach a little way off, out of sight of the houses, if there is one; else the waterfront itself
+  const t = nearestTile(s, st.x, st.y, (i, x, y) => Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) >= 5 && shore(i, x, y), 12) || nearestTile(s, st.x, st.y, shore, 12);
   st.landing = t ? { x: t.x, y: t.y, at: s.tick } : { x: -1, y: -1, at: s.tick };
   return t ? st.landing : null;
 }
@@ -11642,4 +11644,5 @@ module.exports = {
   _routeOf: routeOf,
   _bridgeSpan: bridgeSpan,
   _wildDay: (s) => wildDay(s),
+  _seaRaidDay: (s) => seaRaidDay(s),
 };

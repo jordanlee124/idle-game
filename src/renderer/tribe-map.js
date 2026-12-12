@@ -2578,7 +2578,7 @@ const TribeMap = (() => {
       const goAt = f.paid ? 0.2 : 0.45;
       const away = f.stage === 0 ? Math.max(0, 1 - p / 0.25) : f.stage === 2 ? Math.max(0, (p - goAt) / (1 - goAt)) : 0;
       const sailing = away > 0.02;
-      const L = Math.max(16, s * 2.6);
+      const L = Math.max(18, s * 3.2);
       f.ships.forEach(([x, y, ang], k) => {
         const d = away * 8;
         const fx = x - Math.cos(ang) * d, fy = y - Math.sin(ang) * d;
