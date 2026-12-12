@@ -1399,8 +1399,17 @@ function walk(s, p, tx, ty) {
   if (!p.path.length && s.tiles[idx(Math.floor(nx), Math.floor(ny))] === T.WATER && s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] !== T.WATER && !canBoat(kp(s, p))) {
     p.steer = 0; // a sidestep onto a track must never lead into the water: go straight again
     if (p.wetWait > s.tick) return false;
-    p.path = findPath(s, p.x, p.y, tx, ty, false) || [];
-    if (!p.path.length) p.wetWait = s.tick + 20; // no dry way there: wait a while before looking again
+    const way = findPath(s, p.x, p.y, tx, ty, false);
+    p.path = way || [];
+    if (!way) {
+      // no dry way there: wait a while before looking again, and after a few tries give it up
+      p.wetWait = s.tick + 20;
+      if ((p.wetTries = (p.wetTries || 0) + 1) >= 3) {
+        p.wetTries = 0;
+        p.wetWait = 0;
+        p.task = null;
+      }
+    } else p.wetTries = 0;
     return false;
   }
   p.x = nx;
