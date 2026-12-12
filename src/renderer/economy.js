@@ -261,6 +261,8 @@ const Economy = (() => {
       if (t.outlaws) top.appendChild(el('span', 'e-short', `${t.outlaws.men} outlaws in the woods nearby${t.outlaws.robbed ? ` · ${t.outlaws.robbed} travellers robbed` : ''}`));
       if (t.refugees) top.appendChild(el('span', t.refugees.n >= t.pop * 0.15 ? 'e-short' : 'muted', `took in ${t.refugees.n} refugee${t.refugees.n > 1 ? 's' : ''} from ${t.refugees.from} this year`));
       if (t.struck && t.struck.length) top.appendChild(el('span', 'e-short', `struck this year by ${t.struck.join(' and ')}`));
+      if (t.dear) top.appendChild(el('span', 'e-short', 'a dear year: the harvest failed in this country, and everyone eats short'));
+      if (t.rebound) top.appendChild(el('span', 'muted', 'filling up again after its losses: early weddings, many babies'));
       if (t.reaping) top.appendChild(el('span', 'muted', 'everyone is out in the fields bringing in the harvest'));
       if (t.shed >= 3) top.appendChild(el('span', t.shed >= 15 ? 'e-short' : 'muted', `${t.shed}% of the harvest lost in the fields for want of hands`));
       if (t.charcoal >= 1) top.appendChild(el('span', t.coldForge ? 'e-short' : 'muted', t.coldForge ? 'the forge stands cold for want of charcoal' : `its forge burns ${t.charcoal} load${t.charcoal > 1 ? 's' : ''} of wood a day as charcoal`));

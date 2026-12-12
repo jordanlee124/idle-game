@@ -3944,7 +3944,7 @@ const DISEASES = {
   swelling: { name: 'the black swelling', spread: 0.07, lethal: 0.5, days: 0.7, rats: true },
 };
 const SICK_NAMES = new Set(Object.values(DISEASES).map((d) => d.name));
-const ENDEMIC_POP = 50; // a city (and no smaller place) always has someone who has not had a crowd disease yet
+const ENDEMIC_POP = 50, PLAGUE_P = 0.002; // a city (and no smaller place) always has someone who has not had a crowd disease yet
 const ENDEMIC_MILD = 0.25; // caught young, where it lives, it kills fewer
 const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
 function sanitation(s, st, c) {
@@ -3976,13 +3976,14 @@ function catchIt(s, st, c, p, k, res, mild) {
   const a = ageYears(s, p);
   const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
   const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1) * (st.monk ? 0.85 : 1); // the monks nurse the sick
-  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * healer * care * Math.pow(0.85, lvl(s, 'mercy')) * (mild || 1);
+  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * (p.lean > s.tick - DAY ? FAMINE_CFR : 1) * healer * care * Math.pow(0.85, lvl(s, 'mercy')) * (mild || 1);
   if (ob && ob.fresh) cfr *= 2 * (ob.many ? 1.4 : 1); // never met before: all at once, and nobody to nurse them
   const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
   p.sick = { k, until: s.tick + len, len, fatal: rnd(s) < Math.min(0.9, cfr) };
 }
+const FAMINE_CFR = 1.8, FAMINE_CATCH = 4, FAMINE_DEATH = 1.8; // a starving body fights off nothing
 function sicknessDay(s) {
-  const season = seasonOf(s);
+  const season = seasonOf(s), harsh = weatherNow(s) === 'harsh';
   const traded = new Map(); // place -> places of other peoples it traded with in the last day
   for (const t of s.trades || []) {
     if (s.tick - t[4] > DAY) continue;
@@ -3996,6 +3997,8 @@ function sicknessDay(s) {
     const c = clanOfSt(s, st);
     const res = s.people.filter((p) => p.settle === st.id);
     const crowd = Math.min(3, 0.4 + st.pop / 35) * (st.nomad ? 0.3 : 1);
+    // in a hungry time the flux and the fevers find the weak: the famine sicknesses
+    const lean = res.length ? res.filter((p) => p.lean > s.tick - DAY).length / res.length : 0;
     const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1);
     // crowd diseases at home in a city: each child (and each newcomer who never had it) catches it sooner or later
     if (st.endemic) for (const k of Object.keys(st.endemic)) {
@@ -4031,7 +4034,7 @@ function sicknessDay(s) {
       let newly = 0;
       for (const p of res) {
         if (p.sick || (p.immune && p.immune[ob.k])) continue;
-        if (rnd(s) < d.spread * crowd * water * care * 3 * (ob.fresh ? 1.5 : 1)) {
+        if (rnd(s) < d.spread * crowd * water * care * 3 * (ob.fresh ? 1.5 : 1) * (p.lean > s.tick - DAY && !d.crowd ? 1.6 : 1)) {
           catchIt(s, st, c, p, ob.k, res);
           newly++;
         }
@@ -4082,11 +4085,13 @@ function sicknessDay(s) {
       } else if (d.rats) {
         // rats in the grain of a great trading city, off the ships and caravans
         if (tierOf(s, st) !== 'city' || !st.granary || !c.techs.barter || !(c.techs.sailing || c.techs.roads) || looseAnywhere(s, k)) continue;
-        q = 0.00015 * (c.techs.sailing ? 1.5 : 1); // once in many lifetimes
+        q = PLAGUE_P * (c.techs.sailing ? 1.5 : 1); // in a great trading city, about once in a long lifetime
       } else {
         if (d.trade && !(c.techs.barter && st.pop >= 40)) continue;
         if (d.crowd && looseAnywhere(s, k)) continue; // it comes from where it already lives
         q = 0.003 * Math.pow(st.pop / 15, 1.3) * (d.season === season ? 2 : 1) * (d.water ? sanitation(s, st, c) * 1.6 : 1);
+        if (!d.crowd && !d.trade) q *= 1 + FAMINE_CATCH * lean; // the famine fevers
+        if (harsh && d.season === 3) q *= 3; // a hard winter crowds everyone round the fire, coughing
       }
       if (rnd(s) < q) {
         startOutbreak(s, st, k, null);
@@ -6706,7 +6711,9 @@ function act(s, p, task) {
       {
         // when the stores run low everyone goes on short rations: thin gruel stretches the grain,
         // and people grow thin and weak instead of starving outright
-        const lean = st.food < st.pop * 3 && !st.nomad;
+        // in a dear year (a dearth upon the land) nobody waits for the stores to run out: everyone
+        // eats short from the first, and the hungry bodies take the fevers
+        const lean = st.food < st.pop * (dearAt(s, st) ? DEAR_RATION : 3) && !st.nomad;
         if (lean) p.lean = s.tick;
         // in a market food is bought: in a hungry time those who cannot pay get only a bowl of
         // charity gruel, and the dear grain goes to those who can
@@ -6920,7 +6927,7 @@ function act(s, p, task) {
         if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * (s.yearYield ?? 1) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i), left = ripeLeft(s.res[task.i]);
+          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i), left = ripeLeft(s.res[task.i]);
           p.carry = { kind: 'food', n: full * left, field: task.i };
           st.reaped = (st.reaped || 0) + full * left;
           if (left < 1) grainLost(s, st, full * (1 - left), seasonOf(s) === 3 ? 'winter' : st.reapWhy);
@@ -8019,13 +8026,18 @@ function seasonWeather(s) {
   if (se === 0 && s.yieldYear !== Math.floor(s.tick / YEAR)) {
     s.yieldYear = Math.floor(s.tick / YEAR);
     climateYear(s);
+    lossYear(s);
     // a new farming year: what was brought in and what was lost in the fields last year
     for (const t of s.settlements) if (t.pop && (t.reaped || t.shed || t.reapedLast)) {
       t.reapedLast = Math.round(t.reaped || 0);
       t.shedLast = Math.round(t.shed || 0);
       t.reaped = t.shed = 0;
     }
-    s.yearYield = +(Math.min(1.2, 0.8 + 0.03 * lvl(s, 'harvests') + rnd(s) * 0.35) * climateFx(s, 'yield')).toFixed(2);
+    // good and bad years come in runs: this year's weather owes something to last year's
+    const draw = Math.min(1.2, 0.8 + 0.03 * lvl(s, 'harvests') + rnd(s) * 0.35);
+    s.yieldBase = +(s.yieldBase == null ? draw : 0.55 * draw + 0.45 * s.yieldBase).toFixed(3);
+    s.yearYield = +(s.yieldBase * climateFx(s, 'yield')).toFixed(2);
+    dearthYear(s);
     if (s.clans.some((c) => c.techs.farming) && s.yearYield >= 1.15) log(s, 'A kind spring. The crops stand thick and it will be a good harvest.', 'farm');
   }
   if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 * climateFx(s, 'blight') * (1 - 0.15 * lvl(s, 'harvests')) && !(s.blightYear === Math.floor(s.tick / YEAR))) {
@@ -8045,6 +8057,41 @@ function seasonWeather(s) {
     springFloods(s);
   }
 }
+
+// The harvest of a place: the year's weather everywhere, what the rain did in its own country this
+// year (one valley floods while the next is fine), and any dearth upon its land.
+function yieldAt(s, x, y) {
+  let f = s.yearYield ?? 1;
+  if (!s.dearths) return f;
+  const yr = Math.floor(s.tick / YEAR);
+  f *= 0.82 + 0.36 * smooth(x / 55 + yr * 7.3, y / 55 + yr * 3.1, 91); // this year's local luck, +-18%
+  for (const d of s.dearths) if (d.until > s.tick && Math.hypot(d.x - x, d.y - y) < d.r) f *= d.f;
+  return f;
+}
+// Now and then the harvest fails over a whole stretch of country, and fails again the next year,
+// and the next: the stores run down, and then out. (The great famines of the past were runs of
+// two or three bad years, not one.)
+function dearthYear(s) {
+  s.dearths = (s.dearths || []).filter((d) => d.until > s.tick);
+  for (const d of s.dearths) {
+    const at = s.settlements[d.at - 1];
+    if (at && at.pop) log(s, `Again the harvest has failed around ${at.name}. ${d.years > 2 ? 'This is the third bad year, and the stores are nearly gone.' : 'The stores will not last another year like this.'}`, 'farm');
+    d.years++;
+  }
+  // each farming country has its own chance, so a world of many farms sees more of them; a country
+  // already in dearth is not struck again on top of it
+  const farms = s.settlements.filter((t) => t.pop >= 15 && !t.nomad && !t.steppe && clanOfSt(s, t).techs.farming && !dearAt(s, t));
+  if (!farms.length || rnd(s) > 1 - Math.pow(1 - DEARTH_P * climateFx(s, 'drought') * (1 - 0.15 * lvl(s, 'rains')), farms.length)) return;
+  const at = pick(s, farms);
+  const years = 1 + Math.floor(rnd(s) * 3);
+  const d = { x: at.x, y: at.y, r: 35 + rnd(s) * 35, f: +(0.4 + rnd(s) * 0.25).toFixed(2), until: s.tick + years * YEAR - DAY, at: at.id, years: 1 };
+  s.dearths.push(d);
+  log(s, `The harvest failed around ${at.name}: ${pick(s, ['the spring rains never came', 'rain fell all summer and the grain rotted standing', 'a late frost blackened the young grain', 'hail flattened the fields'])}. There will be hunger before the next harvest.`, 'farm');
+  histMark(s, 'famine', `The harvest failed around ${at.name}`);
+}
+const DEARTH_P = 0.012; // a dearth centred on a given farming place, per year (its country is struck about once in 15 years)
+const DEAR_RATION = 20; // in a dearth everyone eats short unless the store holds this much a head (a year and a half of food)
+const dearAt = (s, st) => !!(s.dearths && s.dearths.length && s.dearths.some((d) => d.until > s.tick && Math.hypot(d.x - st.x, d.y - st.y) < d.r));
 
 // ---------- the wandering band ----------
 const SETTLE_POP = 12; // a band this big stops wandering and builds a home
@@ -8129,7 +8176,7 @@ function dailyEvents(s) {
   const royal = new Set();
   for (const c of livingClans(s)) if (c.techs.chiefdom && c.ruler) for (const p of houseOf(s, c)) if (p.id !== c.ruler) royal.add(p.id);
   for (const p of single) {
-    if (p.partner || rnd(s) > 0.08) continue;
+    if (p.partner || rnd(s) > 0.08 * (reboundAt(s, p) ? 1.8 : 1)) continue;
     if (royal.has(p.id) && ageYears(s, p) < 24 && rnd(s) < 0.85) continue;
     const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12;
     // farming folk mostly married out of their own village: a match is sought in the places nearby
@@ -8288,6 +8335,7 @@ function dailyEvents(s) {
     if (kx.techs.shelter && !p.home && !st.nomad) chance *= 0.4;
     if (p.content != null) chance *= 0.7 + p.content / 160; // hope for the future
     if (!st.nomad) chance *= crowdBirth(crowdOf(s, st));
+    if (st.rebound > s.tick) chance *= REBOUND_BIRTH;
     chance *= roomLeft(pop);
     if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.75); // nine months
   }
@@ -8302,7 +8350,7 @@ function dailyEvents(s) {
     if (a < 5) {
       h *= (0.5 + 0.5 * fxOf(kx).infant) * (kx.techs.fire ? 1 : 1.8); // knowledge helps, but most of what killed babies stayed out of reach
       const st = stOf(s, p);
-      if (st.food / Math.max(1, st.pop) < 3) h *= 1.6; // hungry mothers, thin milk
+      if (st.food / Math.max(1, st.pop) < 3 || p.lean > s.tick - DAY) h *= 1.6; // hungry mothers, thin milk
       // a baby whose mother has died needs another woman's milk, or a goat's
       if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
       if (healers.has(p.settle)) h *= 0.9;
@@ -8316,7 +8364,11 @@ function dailyEvents(s) {
     // wells and aqueducts (its crowd diseases are counted on their own)
     const uf = urbanF.get(p.settle) || 1;
     if (uf > 1) h *= a < 5 ? 1 + (uf - 1) * 1.25 : uf;
-    if (rnd(s) < 1 - Math.pow(1 - Math.min(0.95, h), 1 / 4)) die(s, p, uf > 1 && rnd(s) < (uf - 1) / uf ? (a < 5 ? 'the summer flux' : 'the bloody flux') : a >= 55 ? 'old age' : a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever']));
+    // on short rations a body has nothing to fight with: in a famine most died of what they would
+    // have shrugged off in a good year, the small children and the old above all
+    const ff = p.lean > s.tick - DAY ? (a < 5 || a >= 55 ? FAMINE_DEATH * 1.4 : FAMINE_DEATH) : 1;
+    h *= ff;
+    if (rnd(s) < 1 - Math.pow(1 - Math.min(0.95, h), 1 / 4)) die(s, p, ff > 1 && rnd(s) < (ff - 1) / ff ? 'the famine fever' : uf > 1 && rnd(s) < (uf - 1) / uf ? (a < 5 ? 'the summer flux' : 'the bloody flux') : a >= 55 ? 'old age' : a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever']));
   }
   // food that comes in without anyone walking for it: snares, and flocks if there are herders to mind them
   assignJobs(s);
@@ -8948,8 +9000,23 @@ function splitSettlements(s) {
   }
 }
 
+// a place that lost many in a year (famine, plague, war) fills up again: more weddings, more babies
+const reboundAt = (s, p) => { const t = p.settle && s.settlements[p.settle - 1]; return !!(t && t.rebound > s.tick); };
+const REBOUND_BIRTH = 1.35, REBOUND_LOSS = 0.06;
+function lossYear(s) {
+  for (const t of s.settlements) {
+    if (t.pop && t.popYear && (t.deadYear || 0) >= Math.max(3, t.popYear * REBOUND_LOSS)) {
+      t.rebound = s.tick + YEAR * 2;
+      if ((t.deadYear || 0) >= t.popYear * 0.12) log(s, `${t.name} lost ${t.deadYear} of its ${t.popYear} people this year. The survivors marry young, and the empty houses fill with children.`, 'birth');
+    }
+    t.deadYear = 0;
+    t.popYear = t.pop;
+  }
+}
 function die(s, p, cause) {
   const a = Math.floor(ageYears(s, p));
+  const home = p.settle && s.settlements[p.settle - 1];
+  if (home && !/old age/.test(cause)) home.deadYear = (home.deadYear || 0) + 1;
   s.people.splice(s.people.indexOf(p), 1);
   peopleIndex.delete(s.people);
   // the spirit's history counts its own people; strangers' deaths are theirs
@@ -8959,10 +9026,10 @@ function die(s, p, cause) {
     histCount(s, 'died');
   }
   if (/raid|defending|siege|storming|battle/.test(cause)) own && histCount(s, 'war');
-  else if (cause === 'hunger' || /cold/.test(cause)) {
+  else if (cause === 'hunger' || /cold|famine/.test(cause)) {
     if (own) histCount(s, 'hunger');
     const home = s.settlements[p.settle - 1];
-    if (home && cause === 'hunger') home.starvedAt = s.tick;
+    if (home && !/cold/.test(cause)) home.starvedAt = s.tick;
   }
   else if (SICK_NAMES.has(cause) && own) histCount(s, 'sick');
   // before writing, what the old knew dies with them
@@ -9498,7 +9565,7 @@ function step(s) {
         if (r >= 200) {
           s.res[i] = 0; // all of it lost: the stubble waits to be sown again
           s.dirty.push(i);
-          if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * (s.yearYield ?? 1), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
+          if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * yieldAt(s, i % W, (i / W) | 0), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
           continue;
         }
         if (r >= 140 && r - over < 140) s.dirty.push(i);
@@ -9812,7 +9879,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
