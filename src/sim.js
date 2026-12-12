@@ -1237,7 +1237,7 @@ function findPath(s, x0, y0, x1, y1, boat, worn, span) {
   pfFrom[start] = -1;
   push(h(start), start);
   let found = false, expanded = 0;
-  while (heap.length && expanded < 25000) {
+  while (heap.length && expanded < +(process.env.PFMAX || 25000)) {
     const [f, i] = pop();
     if (i === goal) {
       found = true;
@@ -10985,6 +10985,7 @@ module.exports = {
   _bandSite: bandSite,
   _shaky: shaky,
   _landOwner: landOwner,
+  _findPath: (...a) => findPath(...a), _regionAt: (s, x, y) => regionAt(s, x, y),
   _spans: (s) => spans(s), _routeOf: (s, st, p, worn) => routeOf(s, st, p, worn), _bridgeSpan: bridgeSpan,
   _wildDay: (s) => wildDay(s),
 };
