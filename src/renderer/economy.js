@@ -280,6 +280,10 @@ const Economy = (() => {
         const h = t.holy, known = h.fame >= 60 ? 'famed through all the lands' : h.fame >= 40 ? 'known far and wide' : h.fame >= 20 ? 'known in the country round' : 'known to the villages near';
         top.appendChild(el('span', 'muted', `${h.name}${h.god ? `, holy to ${h.god}` : ''} · ${known}${h.n ? ` · ${h.n} pilgrim${h.n > 1 ? 's' : ''} ${h.now ? 'this' : 'last'} summer from ${h.from} place${h.from === 1 ? '' : 's'}${h.cured ? `, ${h.cured} of the sick healed` : ''}${h.gifts ? ` · ${h.gifts} left in offerings` : ''}` : ''}`));
       }
+      if (t.sea) {
+        const q = t.sea, when = q.ago == null ? '' : q.ago === 0 ? ', last this year' : q.ago === 1 ? ', last a year ago' : `, last ${q.ago} years ago`;
+        top.appendChild(el('span', q.ago === 0 ? 'e-short' : 'muted', q.raids ? `Raided from the sea ${q.raids === 1 ? 'once' : `${q.raids} times`}${when}${q.watch ? ' · a watch with beacons on the headlands' : ''}` : `On an open shore while the ${q.age} raid from the sea`));
+      }
       if (t.pilgrims) top.appendChild(el('span', 'muted', `${t.pilgrims.n} of its people went on pilgrimage ${t.pilgrims.now ? 'this' : 'last'} summer, to ${t.pilgrims.to}`));
       if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
       if (t.wolves && (t.wolves.n >= 0.2 || t.wolves.killed)) top.appendChild(el('span', t.wolves.thin ? 'e-short' : 'muted', `${t.wolves.n >= 0.45 ? 'many wolves' : t.wolves.n >= 0.2 ? 'wolves' : 'few wolves'} in the wild land round its pastures${t.wolves.killed ? ` · ${t.wolves.killed} of its flock killed` : ''}${t.wolves.thin ? ` · flock down ${t.wolves.thin}%` : ''}${t.wolves.bounty ? ' · a price on wolf heads' : ''}`));

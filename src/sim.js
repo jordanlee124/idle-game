@@ -3867,6 +3867,236 @@ function resolveRaid(s, r) {
   }
 }
 
+// ---- raiders from over the sea ----
+// In the age of iron, once ships with sails cross open water, raiders may come from lands beyond the
+// sea: for a generation or two, every summer, a few long ships run up on a beach near a rich place
+// on the coast. The men leap out with axes and shields, and before help can come they have beaten
+// whoever stood against them, stripped the altars of the temples and monasteries, set roofs alight
+// and carried off grain, silver and young people to sell as slaves over the sea. A walled town or a
+// castle is seldom worth their while, and a place raided twice sets a watch with beacons along the
+// shore. A rich realm may pay them to go away, which only brings them back. Now and then a crew does
+// not sail home: it hauls its ships up on the beach, sends for its families, and stays.
+const SEA_FOLK = ['Sea Wolves', 'Grey Sails', 'Ship Folk', 'Raven Men', 'Wave Riders', 'Longship Men'];
+const SEA_AGE_P = 0.04; // a year, once ships with sails are known and there are rich shores to plunder
+const seaW = new WeakMap();
+// the open sea: water joined to the edge of the map
+function seaMask(s) {
+  let m = seaW.get(s.tiles);
+  if (m) return m;
+  m = new Uint8Array(W * H);
+  const q = [];
+  for (let i = 0; i < W * H; i++) {
+    const x = i % W, y = (i / W) | 0;
+    if (s.tiles[i] === T.WATER && (x === 0 || y === 0 || x === W - 1 || y === H - 1)) {
+      m[i] = 1;
+      q.push(i);
+    }
+  }
+  while (q.length) {
+    const i = q.pop(), x = i % W, y = (i / W) | 0;
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!inMap(x + a, y + b)) continue;
+      const j = idx(x + a, y + b);
+      if (!m[j] && s.tiles[j] === T.WATER) {
+        m[j] = 1;
+        q.push(j);
+      }
+    }
+  }
+  seaW.set(s.tiles, m);
+  return m;
+}
+// a beach on the open sea near a place, on its own side of any water
+function landingFor(s, st) {
+  if (st.landing && st.landing.at > s.tick - YEAR * 10) return st.landing.x >= 0 ? st.landing : null;
+  const sea = seaMask(s), home = regionAt(s, st.x, st.y);
+  const t = nearestTile(s, st.x, st.y, (i, x, y) => s.tiles[i] !== T.WATER && regions(s)[i] === home && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => inMap(x + a, y + b) && sea[idx(x + a, y + b)]), 12);
+  st.landing = t ? { x: t.x, y: t.y, at: s.tick } : { x: -1, y: -1, at: s.tick };
+  return t ? st.landing : null;
+}
+const seaRich = (s, st) => (st.chest || 0) + st.food * 0.05 + (st.tools || 0) * 0.5 + st.pop * 0.5 + (s.buildings.some((b) => b.built && b.settle === st.id && (b.type === 'monastery' || b.type === 'cathedral' || b.type === 'temple' || b.type === 'tomb')) ? 40 : 0);
+function seaTargets(s) {
+  const A = s.seaAge;
+  return s.settlements.filter((t) => t.pop >= 15 && !t.nomad && !t.steppe && !(A && clanOfSt(s, t).seaFolk === A.id) && landingFor(s, t));
+}
+function seaRaidDay(s) {
+  const yr = Math.floor(s.tick / YEAR);
+  s.fleets = s.fleets || [];
+  let A = s.seaAge;
+  if (A && s.tick >= A.until) {
+    log(s, `No long ships have come for two summers now. The raids of the ${A.name} seem to be over: ${A.raids} raids in ${Math.round((s.tick - A.at) / YEAR)} years.`, 'war');
+    histMark(s, 'war', `The raids of the ${A.name} ended`);
+    s.seaAge = A = null;
+    s.seaCalm = s.tick + YEAR * 30;
+  }
+  if (!A && seasonOf(s) === 0 && s.seaCheck !== yr) {
+    s.seaCheck = yr;
+    const sailors = livingClans(s).filter((c) => c.techs.sailing);
+    if (s.tick > (s.seaCalm || 0) && worldEra(s) >= 4 && sailors.length && rnd(s) < SEA_AGE_P && seaTargets(s).length >= 2) {
+      // their arms and their arts are those of the best seafaring people they meet
+      const model = sailors.sort((a, b) => arms(b) - arms(a))[0];
+      A = s.seaAge = { id: (s.nextSeaAge = (s.nextSeaAge || 0) + 1), name: SEA_FOLK[(s.nextSeaAge - 1 + Math.floor(rnd(s) * SEA_FOLK.length)) % SEA_FOLK.length], at: s.tick, until: s.tick + Math.round(25 + rnd(s) * 35) * YEAR, techs: { ...model.techs }, raids: 0, settled: 0, year: -1 };
+      log(s, `Ships with striped sails have been seen off the coast: the ${A.name}, raiders from lands over the sea. They come in summer, strike where the shore is rich and the walls are low, and are gone before help can come.`, 'war');
+      histMark(s, 'war', `The raids of the ${A.name} began`);
+    }
+  }
+  if (!A || seasonOf(s) !== 1 || A.year === yr) return;
+  A.year = yr;
+  const T = seaTargets(s);
+  const n = Math.min(T.length, 1 + (rnd(s) < 0.5 ? 1 : 0) + (A.paid > s.tick - YEAR * 3 ? 1 : 0));
+  for (let k = 0; k < n; k++) {
+    const to = pickBy(s, T.filter((t) => !s.fleets.some((f) => f.to === t.id)), (t) => seaRich(s, t) * (walled(t) ? 0.3 : 1) * (t.castle ? 0.5 : 1) * (t.seaWatch ? 0.5 : 1) * (t.seaAt > s.tick - YEAR * 1.5 ? 0.5 : 1));
+    if (to) launchFleet(s, A, to);
+  }
+}
+const seaArms = (A) => arms({ techs: A.techs }) * 1.1; // seasoned fighters, every man armed
+function launchFleet(s, A, to) {
+  const land = landingFor(s, to);
+  if (!land) return;
+  const ships = 2 + Math.floor(rnd(s) * 4), men = ships * (8 + Math.floor(rnd(s) * 5));
+  // the ships ride at anchor off the beach, bows to the shore
+  const sea = seaMask(s), spots = [];
+  for (let r = 1; r <= 4 && spots.length < ships; r++)
+    for (let dy = -r; dy <= r && spots.length < ships; dy++)
+      for (let dx = -r; dx <= r && spots.length < ships; dx++) {
+        const x = land.x + dx, y = land.y + dy;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r || !inMap(x, y) || !sea[idx(x, y)] || spots.some(([a, b]) => Math.hypot(a - x - 0.5, b - y - 0.5) < 1.6)) continue;
+        spots.push([x + 0.5, y + 0.5, +Math.atan2(land.y - y, land.x - x).toFixed(2)]);
+      }
+  const f = { id: (s.nextFleet = (s.nextFleet || 0) + 1), age: A.id, to: to.id, x: land.x + 0.5, y: land.y + 0.5, ships: spots, men, at: s.tick, stage: 'landed', t: s.tick + 60 };
+  const cb = clanOfSt(s, to), seat = seatOf(s, cb);
+  // a rich realm that cannot hope to beat them pays them to go away
+  if (isState(cb) && seat && rnd(s) < 0.5 && men * seaArms(A) > 1.5 * Math.max(1, fighters(s, to).length) * arms(cb) * (1 + wallNowOf(to) * 0.9)) {
+    const silver = Math.round((seat.chest || 0) * 0.4), grain = Math.round(Math.min(to.food * 0.2, men * 10));
+    if (silver + grain >= men * 3) {
+      seat.chest -= silver;
+      to.food -= grain;
+      A.paid = s.tick;
+      f.stage = 'leaving';
+      f.t = s.tick + 80;
+      f.paid = true;
+      s.fleets.push(f);
+      const ru = rulerOf(s, cb);
+      log(s, `${ships} long ships of the ${A.name} were seen off ${to.name}. ${ru ? `${titleOf(s, cb, ru)} ${ru.name} of the ${cb.name}` : `The ${cb.name}`} paid them ${silver ? `${silver} in silver and ` : ''}${grain} in grain to sail away. They will be back.`, 'war');
+      return;
+    }
+  }
+  s.fleets.push(f);
+  A.raids++;
+  log(s, `Long ships! ${ships} ships of the ${A.name} ran up on the beach near ${to.name}, and ${men} men leapt out with axes and shields.`, 'war');
+}
+function seaTick(s) {
+  if (!s.fleets || !s.fleets.length) return;
+  for (const f of s.fleets) {
+    if (s.tick < f.t) continue;
+    const to = s.settlements[f.to - 1];
+    if (f.stage === 'landed') {
+      if (!to || !to.pop) {
+        f.stage = 'leaving';
+        f.t = s.tick + 40;
+        continue;
+      }
+      // they march on the place, and its men run out to meet them
+      const k = 0.55;
+      f.battle = { x: +(f.x + (to.x - f.x) * k).toFixed(1), y: +(f.y + (to.y - f.y) * k).toFixed(1), until: s.tick + 36 };
+      f.stage = 'fight';
+      f.t = f.battle.until;
+      for (const p of fighters(s, to)) {
+        if (Math.hypot(p.x - to.x, p.y - to.y) > (to.seaWatch ? 35 : 25) || (p.task && p.task.type === 'defend')) continue;
+        cancel(p);
+        p.carry = null;
+        p.task = { type: 'defend', sea: f.id, tx: f.battle.x + (rnd(s) - 0.5) * 2.5, ty: f.battle.y + (rnd(s) - 0.5) * 2.5 };
+        p.path = null;
+      }
+    } else if (f.stage === 'fight') {
+      seaResolve(s, f, to);
+      f.stage = 'leaving';
+      f.t = s.tick + 80;
+    } else if (f.stage === 'leaving') {
+      const A = s.seaAge && s.seaAge.id === f.age ? s.seaAge : null;
+      if (A && f.won && !f.paid && A.settled < 2 && s.tick - A.at > YEAR * 8 && rnd(s) < 0.15 && seaSettle(s, A, f, to)) f.stage = 'gone';
+      else f.stage = 'gone';
+    }
+  }
+  s.fleets = s.fleets.filter((f) => f.stage !== 'gone');
+}
+function seaResolve(s, f, to) {
+  const A = s.seaAge && s.seaAge.id === f.age ? s.seaAge : { name: 'raiders from the sea', techs: { iron: true } };
+  if (!to || !to.pop) return;
+  const cb = clanOfSt(s, to), def = fighters(s, to);
+  const sa = f.men * seaArms(A) * (to.seaWatch ? 0.75 : 1);
+  const sd = Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * 1.2 * (1 + wallNowOf(to) * 0.9) * holdOf(s, to, cb);
+  const won = rnd(s) < sa / (sa + sd);
+  f.won = won;
+  const dead = def.filter(() => rnd(s) < (won ? 0.25 : 0.08));
+  armsLost(s, dead, cb, null);
+  for (const p of dead) die(s, p, `defending ${to.name} from the raiders from the sea`);
+  const lostA = Math.round(f.men * (won ? 0.06 : 0.25) * (0.5 + rnd(s)));
+  f.men = Math.max(1, f.men - lostA);
+  to.raided = s.tick;
+  to.seaAt = s.tick;
+  to.seaRaids = (to.seaRaids || 0) + 1;
+  if (!won) {
+    log(s, `The men of ${to.name} drove the ${A.name} back to their ships.${lostA ? ` ${lostA} of the raiders died on the beach.` : ''}${dead.length ? ` ${dead.length} of the defenders fell.` : ''}`, 'war');
+  } else {
+    const food = Math.min(to.food * 0.35, f.men * 15), silver = Math.round((to.chest || 0) * 0.5);
+    to.food -= food;
+    to.chest = (to.chest || 0) - silver;
+    for (const g of ['tools', 'clothes', 'pots']) to[g] = (to[g] || 0) * 0.7;
+    // the temples and monasteries: gold on the altars, and nobody to guard them
+    const holy = s.buildings.find((b) => b.built && b.settle === to.id && (b.type === 'monastery' || b.type === 'cathedral' || b.type === 'tomb' || b.type === 'temple'));
+    if (holy) for (const h of s.holy || []) if (h.st === to.id) h.fame *= 0.75;
+    // young women and children, to be sold over the sea
+    const pool = s.people.filter((p) => p.settle === to.id && !p.unfree && (() => {
+      const a = ageYears(s, p);
+      return p.sex === 'f' ? a >= 8 && a < 30 : a >= 8 && a < 15;
+    })()).sort(() => rnd(s) - 0.5);
+    const took = pool.slice(0, Math.min(pool.length, 1 + Math.floor(rnd(s) * Math.min(5, f.men / 8))));
+    for (const p of took) die(s, p, 'was carried off over the sea as a slave', true);
+    const burnt = rnd(s) < 0.75 ? burnSome(s, to, f.battle.x, f.battle.y, 1 + Math.floor(rnd(s) * 3)) : 0;
+    const what = { temple: 'the temple', monastery: 'the monastery', cathedral: 'the cathedral', tomb: 'the holy tomb' };
+    log(s, `The ${A.name} beat the men of ${to.name}${dead.length ? `, killing ${dead.length}` : ''}. They carried off grain${silver >= 1 ? ' and silver' : ''}${holy ? `, stripped ${what[holy.type]} of its gold` : ''}${took.length ? `, and took ${took.length} of its young people to sell as slaves over the sea` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}`, 'war');
+    if (isMine(cb) && took.length) histCount(s, 'war');
+  }
+  if (to.seaRaids >= 2 && !to.seaWatch && to.pop) {
+    to.seaWatch = true;
+    log(s, `${to.name} has set a watch on the headlands. When sails are seen, beacons will be lit and every man will run to the shore.`, 'war');
+  }
+}
+// a crew that wintered over: they haul up the ships, send for their families and stay
+function seaSettle(s, A, f, to) {
+  const c = newClan(s, null);
+  c.stranger = true;
+  c.seaFolk = A.id;
+  c.name = A.name;
+  c.folk = c.id;
+  Object.assign(c.techs, A.techs);
+  const st = foundSettlement(s, f.x, f.y, c.id, null);
+  const n = Math.min(14, Math.max(4, Math.round(f.men / 2)));
+  for (let k = 0; k < n; k++) {
+    const man = addPerson(s, 'm', s.tick - (18 + Math.floor(rnd(s) * 22)) * YEAR, null, null, st.id), wife = addPerson(s, 'f', s.tick - (16 + Math.floor(rnd(s) * 20)) * YEAR, null, null, st.id);
+    man.partner = wife.id;
+    wife.partner = man.id;
+    man.folk = wife.folk = c.id;
+    man.gen = wife.gen = 1;
+    for (let j = Math.floor(rnd(s) * 3); j > 0; j--) {
+      const ch = addPerson(s, rnd(s) < 0.5 ? 'f' : 'm', s.tick - (1 + Math.floor(rnd(s) * 12)) * YEAR, wife, man, st.id);
+      ch.folk = c.id;
+      ch.gen = 1;
+      wife.children++;
+      man.children++;
+    }
+  }
+  st.pop = s.people.filter((p) => p.settle === st.id).length;
+  st.food = st.pop * 10;
+  st.wood = 30;
+  const cb = to && to.pop ? clanOfSt(s, to) : null;
+  if (cb) s.rel[relKey(c, cb)] = { t: 0.7, truce: 0, raids: 0, taken: 0 };
+  A.settled++;
+  log(s, `The ${A.name} did not sail home this autumn. They hauled their ships up on the beach near ${to ? to.name : 'the shore'}, threw up a stockade, and sent over the sea for their wives and children. They mean to stay.`, 'found');
+  histMark(s, 'found', `The ${A.name} settled at ${st.name}`);
+  return true;
+}
 // ---- climate ----
 // Besides the luck of each year's weather, the climate itself shifts for decades at a time: dry spells
 // when the rains fail year after year, cold spells of short summers and long winters, wet years when
@@ -8295,6 +8525,12 @@ function act(s, p, task) {
       return false;
     }
     case 'defend': {
+      if (task.sea) {
+        const f = (s.fleets || []).find((q) => q.id === task.sea);
+        if (!f || f.stage !== 'fight') return true;
+        walk(s, p, task.tx, task.ty);
+        return false;
+      }
       const r = (s.raids || []).find((q) => q.id === task.raid);
       if (!r || r.done) return true;
       walk(s, p, task.tx, task.ty);
@@ -9680,6 +9916,7 @@ function dailyEvents(s) {
   diplomacyDay(s);
   collapseDay(s);
   conflictDay(s);
+  seaRaidDay(s);
   siegeDay(s);
   tributeDay(s);
   rejoinDay(s);
@@ -10260,7 +10497,7 @@ function lossYear(s) {
     t.popYear = t.pop;
   }
 }
-function die(s, p, cause) {
+function die(s, p, cause, quiet) {
   const a = Math.floor(ageYears(s, p));
   const home = p.settle && s.settlements[p.settle - 1];
   if (home && !/old age/.test(cause)) home.deadYear = (home.deadYear || 0) + 1;
@@ -10326,7 +10563,7 @@ function die(s, p, cause) {
       q.mourning = s.tick + YEAR; // a year before they marry again
     }
   }
-  log(s, /^was /.test(cause) ? `${p.name} ${cause}, aged ${a}.` : `${p.name} ${/^drowned/.test(cause) ? cause : /^(storming|defending|fighting)/.test(cause) ? `died ${cause}` : `died of ${cause}`} at ${a}.`, 'death');
+  if (!quiet) log(s, /^was /.test(cause) ? `${p.name} ${cause}, aged ${a}.` : `${p.name} ${/^drowned/.test(cause) ? cause : /^(storming|defending|fighting)/.test(cause) ? `died ${cause}` : `died of ${cause}`} at ${a}.`, 'death');
   if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
   else {
     const st = stOf(s, p);
@@ -10798,6 +11035,7 @@ function step(s) {
   }
 
   robTick(s);
+  seaTick(s);
   claimed.clear();
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
 
@@ -11140,7 +11378,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -11262,7 +11500,13 @@ function snapshot(s) {
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1]; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day]; }),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
-    battles: (s.raids || []).filter((r) => r.battle && (!r.done || s.tick - r.battle.until < 60)).map((r) => [r.battle.x, r.battle.y, r.done ? (r.won ? 2 : 3) : 1]),
+    battles: (s.raids || []).filter((r) => r.battle && (!r.done || s.tick - r.battle.until < 60)).map((r) => [r.battle.x, r.battle.y, r.done ? (r.won ? 2 : 3) : 1]).concat((s.fleets || []).filter((f) => f.battle).map((f) => [f.battle.x, f.battle.y, f.stage === 'fight' ? 1 : f.won ? 2 : 3])),
+    // long ships off a beach: where they lie, how many men, and how far along the landing, the fight and the leaving are
+    fleets: (s.fleets || []).map((f) => {
+      const dur = f.stage === 'landed' ? 60 : f.stage === 'fight' ? 36 : 80, to = s.settlements[f.to - 1];
+      const b = f.battle ? [f.battle.x, f.battle.y] : to ? [+(f.x + (to.x - f.x) * 0.55).toFixed(1), +(f.y + (to.y - f.y) * 0.55).toFixed(1)] : [f.x, f.y];
+      return { x: f.x, y: f.y, ships: f.ships, men: f.men, stage: f.stage === 'landed' ? 0 : f.stage === 'fight' ? 1 : 2, p: +Math.max(0, Math.min(1, 1 - (f.t - s.tick) / dur)).toFixed(3), dur, b, paid: !!f.paid, won: !!f.won };
+    }),
     trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
     huts: s.buildings.filter((b) => b.built).length,

@@ -2453,6 +2453,163 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // raiders from over the sea: long ships run up on a beach, and the men marching on the place,
+  // fighting, and hurrying back to the ships with what they took
+  const SHIELD_COL = ['#c8342a', '#e8c048', '#2a5a9a', '#3e7a3a', '#e8e0c8'];
+  function drawLongship(px, py, ang, L, t, k, sail, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(px, py);
+    const rock = Math.sin(t * 1.6 + k * 1.3) * 0.05;
+    ctx.rotate(ang + rock);
+    const w = L * 0.17;
+    // wake and shadow on the water
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(w * 0.4, w * 0.5, L * 0.52, w * 1.05, 0, 0, Math.PI * 2); ctx.fill();
+    // the hull: long and low, pointed at both ends
+    ctx.fillStyle = '#4a2e18';
+    ctx.beginPath();
+    ctx.moveTo(L * 0.5, 0);
+    ctx.quadraticCurveTo(L * 0.2, -w * 1.15, -L * 0.3, -w);
+    ctx.quadraticCurveTo(-L * 0.5, -w * 0.5, -L * 0.5, 0);
+    ctx.quadraticCurveTo(-L * 0.5, w * 0.5, -L * 0.3, w);
+    ctx.quadraticCurveTo(L * 0.2, w * 1.15, L * 0.5, 0);
+    ctx.fill();
+    ctx.fillStyle = '#7a5530';
+    ctx.beginPath(); ctx.ellipse(0, 0, L * 0.4, w * 0.62, 0, 0, Math.PI * 2); ctx.fill();
+    // rowers' benches
+    ctx.strokeStyle = '#5a3a20';
+    ctx.lineWidth = Math.max(0.6, L * 0.012);
+    ctx.beginPath();
+    for (let j = -3; j <= 3; j++) { ctx.moveTo(j * L * 0.1, -w * 0.55); ctx.lineTo(j * L * 0.1, w * 0.55); }
+    ctx.stroke();
+    // a row of shields along each side
+    if (L > 18) {
+      const r = Math.max(0.8, w * 0.32);
+      for (let j = -3; j <= 3; j++) for (const sd of [-1, 1]) {
+        circle(j * L * 0.1, sd * w * 0.85, r, SHIELD_COL[(j + 3 + (sd > 0 ? 2 : 0) + k) % SHIELD_COL.length]);
+        if (r > 1.6) circle(j * L * 0.1, sd * w * 0.85, r * 0.3, '#9a9aa0');
+      }
+    }
+    // the curled stem post with a beast's head, and the stern post
+    ctx.strokeStyle = '#3a2412';
+    ctx.lineWidth = Math.max(1, L * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(L * 0.44, 0);
+    ctx.quadraticCurveTo(L * 0.6, -w * 0.2, L * 0.58, -w * 0.9);
+    ctx.moveTo(-L * 0.44, 0);
+    ctx.quadraticCurveTo(-L * 0.6, w * 0.2, -L * 0.56, w * 0.8);
+    ctx.stroke();
+    circle(L * 0.6, -w * 0.95, Math.max(0.8, L * 0.04), '#3a2412');
+    ctx.restore();
+    // mast and sail stand upright whichever way the ship lies
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const mh = L * 0.55, sw = L * 0.42 * (0.55 + 0.45 * Math.abs(Math.sin(ang))), top = py - mh;
+    ctx.strokeStyle = '#3a2412';
+    ctx.lineWidth = Math.max(1, L * 0.03);
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, top - L * 0.04); ctx.stroke();
+    if (sail) {
+      // the striped woollen sail, bellied by the wind
+      const sh = mh * 0.68, belly = Math.sin(t * 1.2 + k) * sw * 0.04;
+      const stripes = 5;
+      for (let j = 0; j < stripes; j++) {
+        const x0 = px - sw / 2 + (sw * j) / stripes, x1 = x0 + sw / stripes;
+        ctx.fillStyle = j % 2 ? '#efe6d0' : '#b8322a';
+        ctx.beginPath();
+        ctx.moveTo(x0, top);
+        ctx.lineTo(x1, top);
+        ctx.quadraticCurveTo(x1 + belly, top + sh * 0.55, x1, top + sh);
+        ctx.lineTo(x0, top + sh);
+        ctx.quadraticCurveTo(x0 + belly, top + sh * 0.55, x0, top);
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#3a2412';
+      ctx.lineWidth = Math.max(1, L * 0.025);
+      ctx.beginPath(); ctx.moveTo(px - sw * 0.56, top); ctx.lineTo(px + sw * 0.56, top); ctx.stroke();
+    } else {
+      // sail furled on its yard while the ship lies on the beach
+      ctx.strokeStyle = '#3a2412';
+      ctx.lineWidth = Math.max(1, L * 0.025);
+      ctx.beginPath(); ctx.moveTo(px - sw * 0.5, top + mh * 0.1); ctx.lineTo(px + sw * 0.5, top + mh * 0.1); ctx.stroke();
+      ctx.fillStyle = '#c8b8a0';
+      ctx.beginPath(); ctx.ellipse(px, top + mh * 0.1 + L * 0.025, sw * 0.46, Math.max(1, L * 0.03), 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#b8322a';
+      for (let j = -2; j <= 2; j += 2) ctx.fillRect(px + j * sw * 0.12 - L * 0.012, top + mh * 0.1, L * 0.024, Math.max(1, L * 0.05));
+    }
+    ctx.restore();
+  }
+  function drawRaider(x, y, s, t, k, loot) {
+    const r = 0.36 * s, px = sx(x), py = sy(y), bob = Math.sin(t * 10 + k) * r * 0.08;
+    circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
+    circle(px, py + bob, r, '#5a4c3e'); // leather and mail
+    circle(px, py - r * 0.15 + bob, r * 0.55, SKIN[k % SKIN.length]);
+    // a beard, and an iron cap with a nose guard
+    ctx.fillStyle = k % 3 ? '#b8823a' : '#d8b870';
+    ctx.beginPath(); ctx.arc(px, py + bob, r * 0.42, 0.15 * Math.PI, 0.85 * Math.PI); ctx.fill();
+    ctx.fillStyle = '#8a8c90';
+    ctx.beginPath(); ctx.arc(px, py - r * 0.28 + bob, r * 0.56, Math.PI, 0); ctx.fill();
+    ctx.fillRect(px - r * 0.06, py - r * 0.3 + bob, r * 0.12, r * 0.35);
+    // a round painted shield with an iron boss
+    const sxp = px - r * 0.95, syp = py + r * 0.2 + bob;
+    circle(sxp, syp, r * 0.62, '#3a2a1a');
+    circle(sxp, syp, r * 0.55, SHIELD_COL[k % SHIELD_COL.length]);
+    circle(sxp, syp, r * 0.18, '#9a9aa0');
+    // a broad axe over the shoulder
+    ctx.strokeStyle = '#6e5236';
+    ctx.lineWidth = Math.max(1, r * 0.16);
+    ctx.beginPath(); ctx.moveTo(px + r * 0.6, py + r * 0.8 + bob); ctx.lineTo(px + r * 1.0, py - r * 1.1 + bob); ctx.stroke();
+    ctx.fillStyle = '#b8bcc4';
+    ctx.beginPath();
+    ctx.moveTo(px + r * 0.95, py - r * 1.0 + bob);
+    ctx.lineTo(px + r * 1.45, py - r * 1.25 + bob);
+    ctx.lineTo(px + r * 1.4, py - r * 0.55 + bob);
+    ctx.closePath();
+    ctx.fill();
+    if (loot) circle(px + r * 0.2, py - r * 0.9 + bob, r * 0.45, '#c8a860'); // a sack of plunder
+  }
+  function drawFleets(s, t, a, close) {
+    if (!snap || !snap.fleets || !snap.fleets.length) return;
+    ctx.save();
+    for (const f of snap.fleets) {
+      if (sx(f.x) < -200 || sy(f.y) < -200 || sx(f.x) > W + 200 || sy(f.y) > H + 200) continue;
+      const p = Math.min(1, f.p + a / (f.dur || 60));
+      // coming in from the open sea, lying on the beach, then rowing away
+      const goAt = f.paid ? 0.2 : 0.45;
+      const away = f.stage === 0 ? Math.max(0, 1 - p / 0.25) : f.stage === 2 ? Math.max(0, (p - goAt) / (1 - goAt)) : 0;
+      const sailing = away > 0.02;
+      const L = Math.max(16, s * 2.6);
+      f.ships.forEach(([x, y, ang], k) => {
+        const d = away * 8;
+        const fx = x - Math.cos(ang) * d, fy = y - Math.sin(ang) * d;
+        const alpha = f.stage === 2 ? 1 - Math.max(0, away - 0.6) / 0.4 : 1;
+        if (alpha > 0.02) drawLongship(sx(fx), sy(fy), f.stage === 2 && sailing ? ang + Math.PI : ang, L, t, k, sailing, alpha);
+      });
+      if (!close || f.paid) continue;
+      // the men: a few figures stand for the whole crew
+      const n = Math.min(16, Math.max(3, Math.ceil(f.men / 3)));
+      const bx = f.b[0], by = f.b[1], dx = bx - f.x, dy = by - f.y, l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
+      for (let k = 0; k < n; k++) {
+        const side = (h(k, 31) - 0.5) * 3, lag = h(k, 32) * 0.25;
+        let m = -1, loot = false;
+        if (f.stage === 0 && p >= 0.25) m = Math.min(1, Math.max(0, (p - 0.25) / 0.75 - lag * (1 - p)));
+        else if (f.stage === 2 && p < goAt) {
+          m = 1 - Math.min(1, Math.max(0, p / goAt + lag * p * 0.6 - lag * 0.1));
+          loot = f.won && k % 2 === 0;
+          if (!f.won && h(k, 33) < 0.25) continue; // the dead stay on the beach
+        }
+        if (f.stage === 1) {
+          const an = h(k, 34) * Math.PI * 2 + Math.sin(t * 2 + k) * 0.3, rr = 0.6 + h(k, 35) * 1.4;
+          drawRaider(bx + Math.cos(an) * rr + Math.sin(t * 7 + k) * 0.12, by + Math.sin(an) * rr * 0.7, s, t, k, false);
+          continue;
+        }
+        if (m < 0) continue;
+        const spread = Math.min(1, m * 4) * side;
+        drawRaider(f.x + dx * m + nx * spread, f.y + dy * m + ny * spread, s, t, k, loot);
+      }
+    }
+    ctx.restore();
+  }
   function drawErosion(s) {
     if (!erodeCanvas) return;
     ctx.save();
@@ -2891,6 +3048,7 @@ const TribeMap = (() => {
       ctx.globalAlpha = 1;
     }
     drawShielings(s, t);
+    drawFleets(s, t, a, s >= CLOSE * 0.6);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);
