@@ -276,6 +276,11 @@ const Economy = (() => {
       if (t.burning) top.appendChild(el('span', 'e-short', 'on fire: the neighbours are out with buckets'));
       if (t.crossings) top.appendChild(el('span', 'muted', [t.crossings.bridges ? `${t.crossings.bridges > 1 ? `${t.crossings.bridges} bridges` : 'a bridge'} on its road${t.crossings.stone ? ', of stone' : ''}` : '', t.crossings.ferries ? 'a ferry over the water on its road' : ''].filter(Boolean).join(' · ')));
       for (const m of t.monuments || []) top.appendChild(el('span', 'muted', m.kind === 'barrow' ? 'a long barrow of its forebears on the rise outside · the dead close by calm the living, and fewer leave in hard times' : m.kind === 'mound' ? `the great mound of ${m.who || 'a chief'}, with the grave goods beside` : `a great ring of standing stones${m.gather ? ' · the midsummer gathering is on: matches between the villages' : ' · its people gather here at midsummer'}`));
+      if (t.holy) {
+        const h = t.holy, known = h.fame >= 60 ? 'famed through all the lands' : h.fame >= 40 ? 'known far and wide' : h.fame >= 20 ? 'known in the country round' : 'known to the villages near';
+        top.appendChild(el('span', 'muted', `${h.name}${h.god ? `, holy to ${h.god}` : ''} · ${known}${h.n ? ` · ${h.n} pilgrim${h.n > 1 ? 's' : ''} ${h.now ? 'this' : 'last'} summer from ${h.from} place${h.from === 1 ? '' : 's'}${h.cured ? `, ${h.cured} of the sick healed` : ''}${h.gifts ? ` · ${h.gifts} left in offerings` : ''}` : ''}`));
+      }
+      if (t.pilgrims) top.appendChild(el('span', 'muted', `${t.pilgrims.n} of its people went on pilgrimage ${t.pilgrims.now ? 'this' : 'last'} summer, to ${t.pilgrims.to}`));
       if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
       if (t.wolves && (t.wolves.n >= 0.2 || t.wolves.killed)) top.appendChild(el('span', t.wolves.thin ? 'e-short' : 'muted', `${t.wolves.n >= 0.45 ? 'many wolves' : t.wolves.n >= 0.2 ? 'wolves' : 'few wolves'} in the wild land round its pastures${t.wolves.killed ? ` · ${t.wolves.killed} of its flock killed` : ''}${t.wolves.thin ? ` · flock down ${t.wolves.thin}%` : ''}${t.wolves.bounty ? ' · a price on wolf heads' : ''}`));
       const full = t.stock.food >= t.cap * 0.95;

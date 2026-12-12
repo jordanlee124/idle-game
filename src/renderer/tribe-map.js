@@ -451,6 +451,20 @@ const TribeMap = (() => {
       ctx.fillStyle = '#e8e0c8';
       ctx.fillRect(px - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
     }
+    if (task === 'pilgrim') {
+      // a pilgrim: a tall staff with a gourd for water, and a broad hat
+      ctx.strokeStyle = '#6e5236';
+      ctx.lineWidth = Math.max(1, r * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(px + r * 1.05, py + r * 1.1 + bob);
+      ctx.lineTo(px + r * 1.05, py - r * 1.7 + bob);
+      ctx.stroke();
+      circle(px + r * 1.05, py - r * 1.05 + bob, Math.max(1, r * 0.22), '#c8a060');
+      ctx.fillStyle = '#7a5a3a';
+      ctx.beginPath();
+      ctx.ellipse(px, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
     if (task === 'raid' || task === 'defend') {
       // a warrior: a spear over the shoulder and a band, red for raiders and blue for defenders
       ctx.strokeStyle = '#6e5236';
@@ -699,6 +713,40 @@ const TribeMap = (() => {
           rect(cx + dx * s - s * 0.09 + s * 0.05, cy + dy * s - s * 0.14 + s * 0.06, s * 0.18, s * 0.28, 'rgba(0,0,0,0.3)');
           rect(cx + dx * s - s * 0.09, cy + dy * s - s * 0.14, s * 0.18, s * 0.28, '#a9a59a');
         }
+        return;
+      }
+      case 'spring': { // a holy spring: a little pool in a ring of stones, a tree hung with rags, offerings
+        circle(cx + s * 0.1, cy + s * 0.12, s * 0.62, 'rgba(0,0,0,0.25)');
+        for (let k = 0; k < 9; k++) {
+          const a = (k / 9) * Math.PI * 2;
+          circle(cx + Math.cos(a) * s * 0.55, cy + Math.sin(a) * s * 0.5, s * 0.13, '#9c978b');
+        }
+        circle(cx, cy, s * 0.45, '#3e6c8a');
+        const sh = 0.5 + 0.5 * Math.sin(t * 2 + b.id);
+        circle(cx - s * 0.12, cy - s * 0.1, s * (0.1 + sh * 0.05), 'rgba(190,220,240,0.55)');
+        if (b.holy >= 20) for (let k = 0; k < 3; k++) circle(cx + (k - 1) * s * 0.16, cy + s * 0.2, s * 0.05, '#e0c060'); // coins in the water
+        // the rag tree
+        const tx = cx + s * 0.75, ty = cy - s * 0.55;
+        circle(tx + s * 0.1, ty + s * 0.15, s * 0.5, 'rgba(0,0,0,0.25)');
+        circle(tx, ty, s * 0.5, '#3f6a34');
+        circle(tx - s * 0.12, ty - s * 0.12, s * 0.3, '#4f7d3e');
+        const rag = ['#c8463a', '#e8dcc0', '#3a64a8', '#d8b048', '#8a4aa0'];
+        for (let k = 0; k < Math.min(5, 2 + Math.floor((b.holy || 0) / 15)); k++) {
+          const a = k * 1.3 + 0.4, sw = Math.sin(t * 3 + k) * s * 0.04;
+          rect(tx + Math.cos(a) * s * 0.38 - s * 0.04 + sw, ty + Math.sin(a) * s * 0.3, s * 0.08, s * 0.2, rag[k]);
+        }
+        return;
+      }
+      case 'tomb': { // a prophet's tomb: a small white domed shrine with a dark doorway
+        shadow(s * 1.3, s * 1.3);
+        rect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3, '#e2dccb');
+        circle(cx, cy - s * 0.05, s * 0.52, '#f2ede0');
+        circle(cx - s * 0.12, cy - s * 0.17, s * 0.22, '#fbf8ef');
+        circle(cx, cy - s * 0.05, s * 0.1, '#c8a84a');
+        rect(cx - s * 0.16, cy + s * 0.36, s * 0.32, s * 0.29, '#4a3a2a');
+        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+        ctx.lineWidth = lw;
+        ctx.strokeRect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3);
         return;
       }
       case 'mound': { // a chief's round barrow, ringed by its ditch
@@ -1661,8 +1709,18 @@ const TribeMap = (() => {
       drawHome(b.style, 0, 0, s, b.id);
       roofSnow(b, 0, 0, s);
     } else {
+      if (b.holy >= 20) {
+        // a holy place known far and wide: a soft light about it
+        const R = s * (1.4 + Math.min(1.6, b.holy / 40)), g = ctx.createRadialGradient(0, 0, s * 0.3, 0, 0, R);
+        g.addColorStop(0, `rgba(255,226,140,${Math.min(0.35, 0.1 + b.holy / 300)})`);
+        g.addColorStop(1, 'rgba(255,226,140,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, R, 0, Math.PI * 2);
+        ctx.fill();
+      }
       drawCivic(b, 0, 0, s, t);
-      if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge') roofSnow(b, 0, 0, s);
+      if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, s);
     }
     ctx.restore();
   }
