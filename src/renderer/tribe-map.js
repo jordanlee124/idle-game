@@ -1811,6 +1811,65 @@ const TribeMap = (() => {
   const radiusOf = (st) => 4 + Math.sqrt(Math.max(st.pop, 1)) * 1.6;
   const TIER_ICON = { camp: 1, village: 2, town: 3, city: 4, ruins: 0 };
 
+  // fords: pale shallows with stepping stones; bridges over the water: logs or planks on piles, or a
+  // stone deck on arches, with a rail each side
+  function drawBridges(s) {
+    if (world && world.fords && s >= 6) {
+      for (const i of world.fords) {
+        const fx = i % world.W, fy = (i / world.W) | 0, cx = sx(fx + 0.5), cy = sy(fy + 0.5);
+        if (cx < -s || cy < -s || cx > W + s || cy > H + s) continue;
+        ctx.fillStyle = 'rgba(190,215,200,0.35)';
+        ctx.fillRect(cx - s * 0.5, cy - s * 0.5, s, s);
+        ctx.fillStyle = '#9c9686';
+        for (let k = 0; k < 4; k++) {
+          const a = h(i * 4 + k, 61), b = h(i * 4 + k, 62);
+          ctx.beginPath();
+          ctx.ellipse(cx + (a - 0.5) * s * 0.7, cy + (b - 0.5) * s * 0.7, s * 0.11, s * 0.08, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    for (const [bx, by, stone, dir] of snap.bridges || []) {
+      const cx = sx(bx + 0.5), cy = sy(by + 0.5);
+      if (cx < -s * 2 || cy < -s * 2 || cx > W + s * 2 || cy > H + s * 2) continue;
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (dir) ctx.rotate(Math.PI / 2);
+      const L = s * 0.53, w = s * (stone ? 0.3 : 0.26);
+      // shadow on the water, and the arch or the piles under it
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillRect(-L, -w + s * 0.12, L * 2, w * 2);
+      if (stone) {
+        ctx.fillStyle = 'rgba(20,30,40,0.35)';
+        ctx.beginPath();
+        ctx.ellipse(0, w + s * 0.05, L * 0.6, s * 0.12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#3e2c1a';
+        for (const px of [-L * 0.6, L * 0.6]) for (const py of [-w, w]) ctx.fillRect(px - s * 0.05, py - s * 0.02, s * 0.1, s * 0.16);
+      }
+      // the deck
+      ctx.fillStyle = stone ? '#aaa496' : '#8c6b45';
+      ctx.fillRect(-L, -w, L * 2, w * 2);
+      ctx.strokeStyle = stone ? 'rgba(90,84,72,0.6)' : 'rgba(60,40,22,0.55)';
+      ctx.lineWidth = Math.max(1, s * 0.03);
+      ctx.beginPath();
+      const n = stone ? 3 : 6;
+      for (let k = 1; k < n; k++) {
+        const x = -L + (2 * L * k) / n;
+        ctx.moveTo(x, -w);
+        ctx.lineTo(x, w);
+      }
+      ctx.stroke();
+      // the rails or parapets
+      ctx.fillStyle = stone ? '#7b7569' : '#5a4128';
+      const rw = Math.max(1, s * (stone ? 0.07 : 0.045));
+      ctx.fillRect(-L, -w - rw, L * 2, rw);
+      ctx.fillRect(-L, w, L * 2, rw);
+      ctx.restore();
+    }
+  }
+
   function drawRoads(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -2722,6 +2781,7 @@ const TribeMap = (() => {
     if (mid > 0) drawTerritories(s, mid);
     if (s >= CLOSE * 0.6) ensureFit();
     drawRoads(s, 1);
+    drawBridges(s);
     drawTrails(s);
     drawFlocks(s, t, far);
     drawYurts(s);
@@ -2982,7 +3042,7 @@ const TribeMap = (() => {
       land = { canvas: c, w: m.w, h: m.h, cell: m.cell };
     },
     setWorld(w) {
-      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [] };
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [] };
       buildTerrain();
       wearPaths = null;
       if (w.wear) setWear(w.wear);

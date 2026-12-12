@@ -17,7 +17,7 @@ const W = 260;
 const H = 180;
 const MAX_LOG = 200;
 
-const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
+const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5, BRIDGE: 6, FORD: 7 }; // a bridge is water with a way over it; a ford, shallows one can wade
 const FISH_MAX = 10; // fish stock of one water tile (kept in res)
 
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
@@ -115,11 +115,13 @@ function genWorld(s) {
   const sd = s.seed;
   const tiles = new Array(W * H).fill(T.GRASS);
   const res = new Array(W * H).fill(0);
+  const low = new Float32Array(W * H); // how low-lying each spot is: the lakes and the sea lie in the lowest
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
       const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
       let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+      low[i] = wet;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) {
         tiles[i] = T.WATER;
@@ -134,6 +136,7 @@ function genWorld(s) {
         res[i] = 5;
       }
     }
+  if (s.rivers) carveRivers(s, tiles, res, low);
   s.tiles = tiles;
   s.res = res;
   // the first pair arrive somewhere good, not at the centre of the map
@@ -154,6 +157,123 @@ function genWorld(s) {
       tiles[i] = T.BUSH;
       res[i] = 5;
       near++;
+    }
+  }
+}
+
+// Rivers rise in the uplands and run down the valleys to a lake or the sea, joining as they go: brooks
+// one can step across, then streams, then rivers too deep to wade except at a ford. Worked out once,
+// when the world is made: each spot's way down to the water is found by spreading out from every lake
+// and shore, cheapest through low ground, and a river follows it back down from its spring.
+function carveRivers(s, tiles, res, low) {
+  const sd = s.seed;
+  const A_RIVER = +(process.env.ARIV || 150), A_WIDE = +(process.env.AWIDE || 900); // how much land must drain through a spot for a river, and for a wide one
+  // the lie of the land: low where the lakes are, rising from the coast toward the middle, a little rough
+  const elev = new Float32Array(W * H);
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) elev[idx(x, y)] = 1 - low[idx(x, y)] + 0.5 * Math.min(x, y, W - 1 - x, H - 1 - y) / 90 + 0.12 * fbm(x * 0.18, y * 0.18, sd + 97);
+  // the sea: water joined to the edge of the map
+  const sea = new Uint8Array(W * H), q = [];
+  for (let i = 0; i < W * H; i++) {
+    const x = i % W, y = (i / W) | 0;
+    if (tiles[i] === T.WATER && (x === 0 || y === 0 || x === W - 1 || y === H - 1)) {
+      sea[i] = 1;
+      q.push(i);
+    }
+  }
+  while (q.length) {
+    const i = q.pop(), x = i % W, y = (i / W) | 0;
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!inMap(x + a, y + b)) continue;
+      const j = idx(x + a, y + b);
+      if (tiles[j] === T.WATER && !sea[j]) {
+        sea[j] = 1;
+        q.push(j);
+      }
+    }
+  }
+  // where the rain on each spot runs: filling every hollow until it spills, out from the sea (a lake
+  // fills its basin and spills over at its lowest rim)
+  const heap = [];
+  const push = (d, i) => {
+    heap.push([d, i]);
+    for (let c = heap.length - 1; c > 0; ) {
+      const p = (c - 1) >> 1;
+      if (heap[p][0] <= heap[c][0]) break;
+      [heap[p], heap[c]] = [heap[c], heap[p]];
+      c = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      for (let c = 0; ; ) {
+        const l = 2 * c + 1, r = l + 1;
+        let m = c;
+        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (m === c) break;
+        [heap[m], heap[c]] = [heap[c], heap[m]];
+        c = m;
+      }
+    }
+    return top;
+  };
+  const to = new Int32Array(W * H).fill(-1), seen = new Uint8Array(W * H), order = [];
+  for (let i = 0; i < W * H; i++) if (sea[i]) {
+    seen[i] = 1;
+    push(elev[i], i);
+  }
+  while (heap.length) {
+    const [h, i] = pop();
+    if (!sea[i]) order.push(i);
+    const x = i % W, y = (i / W) | 0;
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!inMap(x + a, y + b)) continue;
+      const j = idx(x + a, y + b);
+      if (seen[j]) continue;
+      seen[j] = 1;
+      to[j] = i;
+      push(Math.max(elev[j], h + 1e-5), j);
+    }
+  }
+  // how much land drains through each spot
+  const acc = new Float32Array(W * H);
+  for (let k = order.length - 1; k >= 0; k--) {
+    const i = order[k];
+    acc[i] += 1;
+    if (to[i] >= 0 && !sea[to[i]]) acc[to[i]] += acc[i];
+  }
+  const river = new Uint8Array(W * H);
+  for (const i of order) {
+    if (tiles[i] === T.WATER || acc[i] < A_RIVER) continue;
+    river[i] = 1;
+    tiles[i] = T.WATER;
+    res[i] = 2 + Math.floor(hash(i % W, (i / W) | 0, sd + 73) * 4);
+  }
+  // a big river is two spots wide
+  for (const i of order) {
+    if (river[i] !== 1 || acc[i] < A_WIDE || to[i] < 0) continue;
+    const x = i % W, y = (i / W) | 0, j = to[i];
+    const along = Math.abs((j % W) - x) > 0 ? [0, 1] : [1, 0]; // widen across the way the water runs
+    if (!inMap(x + along[0], y + along[1])) continue;
+    const k = idx(x + along[0], y + along[1]);
+    if (tiles[k] !== T.WATER) {
+      tiles[k] = T.WATER;
+      res[k] = res[i];
+      river[k] = 2;
+    }
+  }
+  // fords: a brook can be waded almost anywhere, a stream every few hundred paces, a big river seldom
+  for (const i of order) {
+    if (river[i] !== 1) continue;
+    const every = acc[i] < A_RIVER * 2 ? +(process.env.FB || 3) : acc[i] < A_WIDE ? +(process.env.FS || 8) : +(process.env.FR || 14);
+    if (hash(i % W, (i / W) | 0, sd + 409) >= 1 / every) continue;
+    tiles[i] = T.FORD;
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = (i % W) + a, y = ((i / W) | 0) + b;
+      if (inMap(x, y) && river[idx(x, y)] === 2) tiles[idx(x, y)] = T.FORD; // the shallows run right across
     }
   }
 }
@@ -543,6 +663,7 @@ function newTribe(now = Date.now(), seed) {
     fishV: 1,
     buildV: 1, // streets and roads are built by workers
     dirty: [], // tile indices changed since the renderer last synced
+    rivers: !process.env.NORIVERS, // the land has rivers (worlds from before have only lakes and the sea)
   };
   s.rng = s.seed | 0;
   genWorld(s);
@@ -867,6 +988,9 @@ function nearestTile(s, x, y, pred, maxR = 40) {
   const blk = blocks;
   blocks = null;
   const own = landOf || landClan ? landOwner(s) : null, reg = reach !== null ? regions(s) : null;
+  // across a river is further than it looks: the way goes by a ford or a bridge
+  const bk = reg && s.rivers ? banks(s) : null, myBank = bk ? bankAt(s, x, y) : -1;
+  let far = null, farR = Infinity, fd = Infinity;
   for (let r = 0; r <= maxR; r++) {
     let best = null, bd = Infinity;
     for (let dy = -r; dy <= r; dy++) {
@@ -885,6 +1009,14 @@ function nearestTile(s, x, y, pred, maxR = 40) {
         }
         if (!pred(i, tx, ty)) continue;
         const d = dx * dx + dy * dy;
+        if (bk && myBank >= 0 && bk[i] !== myBank) {
+          if (d < fd) {
+            fd = d;
+            far = { x: tx, y: ty, i };
+            farR = Math.min(farR, r + CROSS_FAR);
+          }
+          continue;
+        }
         if (d < bd) {
           bd = d;
           best = { x: tx, y: ty, i };
@@ -892,8 +1024,9 @@ function nearestTile(s, x, y, pred, maxR = 40) {
       }
     }
     if (best) return best;
+    if (far && r >= farR) return far;
   }
-  return null;
+  return far;
 }
 
 let avoid = null; // tiles a builder has already found unusable this time
@@ -907,6 +1040,7 @@ function speedOf(s, p) {
   v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(kx).walk;
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
+  else if (t === T.FORD) v *= 0.55; // wading
   return v;
 }
 
@@ -955,6 +1089,48 @@ function regionAt(s, x, y) {
   return -1;
 }
 const canBoat = (c) => !!(c && c.techs.canoes);
+// The banks: land split by every river and lake, fords included (a bridge joins them). Something on
+// the far bank is CROSS_FAR tiles further than it looks.
+const CROSS_FAR = +(process.env.CROSS || 6);
+const bankCache = new WeakMap();
+function banks(s) {
+  let r = bankCache.get(s.tiles);
+  if (r) return r;
+  r = new Int32Array(W * H).fill(-1);
+  let next = 0;
+  const q = new Int32Array(W * H), open = (i) => s.tiles[i] !== T.WATER && s.tiles[i] !== T.FORD;
+  for (let i = 0; i < W * H; i++) {
+    if (r[i] !== -1 || !open(i)) continue;
+    let head = 0, tail = 0;
+    q[tail++] = i;
+    r[i] = next;
+    while (head < tail) {
+      const j = q[head++], x = j % W, y = (j / W) | 0;
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (!inMap(x + a, y + b)) continue;
+        const k = idx(x + a, y + b);
+        if (r[k] === -1 && open(k)) {
+          r[k] = next;
+          q[tail++] = k;
+        }
+      }
+    }
+    next++;
+  }
+  bankCache.set(s.tiles, r);
+  return r;
+}
+function bankAt(s, x, y) {
+  const r = banks(s), cx = Math.floor(x), cy = Math.floor(y);
+  for (let d = 0; d <= 3; d++)
+    for (let dy = -d; dy <= d; dy++)
+      for (let dx = -d; dx <= d; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== d || !inMap(cx + dx, cy + dy)) continue;
+        const v = r[idx(cx + dx, cy + dy)];
+        if (v >= 0) return v;
+      }
+  return -1;
+}
 let reach = null; // while choosing work: the land region a person can reach on foot (null = anywhere)
 
 // does the straight line between two points cross water (not counting where it starts and ends)?
@@ -969,10 +1145,53 @@ function lineWet(s, x0, y0, x1, y1) {
   return false;
 }
 
+// ---- bridges ----
+// Where a road meets water narrow enough to span, a people that can builds a bridge: at first a few
+// logs over a stream, with bronze or iron tools a timber bridge on piles, and with Roads a stone
+// bridge on arches. A bridge is a way over the water for everyone on foot, friend or foe. A spring
+// flood can carry a timber bridge away; stone ones stand.
+const BRIDGE_COST = +(process.env.BCOST || 6); // a tile of bridge is worth building only to save a long way round
+const BRIDGE_WOOD = 3, BRIDGE_STONE = 3; // per tile of water spanned
+const spanCache = new WeakMap();
+// how wide the water is at each water tile: the shorter of its runs across and down that have land at
+// both ends (0: wider than any bridge, or open sea)
+function spans(s) {
+  let a = spanCache.get(s);
+  if (a) return a;
+  a = new Uint8Array(W * H);
+  const wet = (i) => s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD;
+  const run = (len, at) => {
+    for (let u = 0; u < len; ) {
+      if (!wet(at(u))) {
+        u++;
+        continue;
+      }
+      let e = u;
+      while (e < len && wet(at(e))) e++;
+      const n = e - u;
+      if (u > 0 && e < len && n <= 4) for (let k = u; k < e; k++) a[at(k)] = a[at(k)] ? Math.min(a[at(k)], n) : n;
+      u = e;
+    }
+  };
+  for (let y = 0; y < H; y++) run(W, (x) => idx(x, y));
+  for (let x = 0; x < W; x++) run(H, (y) => idx(x, y));
+  spanCache.set(s, a);
+  return a;
+}
+// the widest water a people can bridge
+const bridgeSpan = (c) => (!c ? 0 : c.techs.roads ? 4 : c.techs.bronzetools || c.techs.iron ? 3 : c.techs.woodworking && c.techs.farming ? 1 : 0);
+// the land changed under the walkers' feet: work out who can reach where again
+function waterMoved(s) {
+  regionCache.delete(s.tiles);
+  bankCache.delete(s.tiles);
+  walkRoutes.clear();
+}
+
 // A* over tiles. Without boats water is closed; with canoes it is open but costs 3x, so people
 // still walk round a lake unless rowing across saves a long way.
 let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0;
-function findPath(s, x0, y0, x1, y1, boat, worn) {
+function findPath(s, x0, y0, x1, y1, boat, worn, span) {
+  const sp = span && !boat ? spans(s) : null; // a road may cross water narrow enough to bridge
   if (!pfG) {
     pfG = new Float32Array(W * H);
     pfFrom = new Int32Array(W * H);
@@ -1034,11 +1253,12 @@ function findPath(s, x0, y0, x1, y1, boat, worn) {
         if (!inMap(nx, ny)) continue;
         const j = idx(nx, ny);
         const wet = s.tiles[j] === T.WATER && j !== goal;
-        if (wet && !boat) continue;
-        // no cutting corners past water on foot
-        if (dx && dy && !boat && (s.tiles[idx(x + dx, y)] === T.WATER || s.tiles[idx(x, y + dy)] === T.WATER)) continue;
+        const over = wet && sp && sp[j] && sp[j] <= span;
+        if (wet && !boat && !over) continue;
+        // no cutting corners past water on foot; a bridge goes straight across
+        if (dx && dy && !boat && (s.tiles[idx(x + dx, y)] === T.WATER || s.tiles[idx(x, y + dy)] === T.WATER || (sp && (wet || s.tiles[i] === T.WATER)))) continue;
         // a road's route keeps to the tracks people have already worn, where there are any
-        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (wet ? 3 : 1) * (worn && worn[j] >= WEAR_SEEN ? 0.5 : 1);
+        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (over ? BRIDGE_COST : wet ? 3 : s.tiles[j] === T.FORD ? 2 : 1) * (worn && worn[j] >= WEAR_SEEN ? 0.5 : 1); // wading a ford is slow
         if (pfStamp[j] === pfRun && pfG[j] <= g) continue;
         pfStamp[j] = pfRun;
         pfG[j] = g;
@@ -1828,6 +2048,8 @@ function springFloods(s) {
         lost++;
       }
     st.floods = (st.floods || 0) + 1;
+    const gone = floodBridges(s, st, severe);
+    if (gone) log(s, `The flood at ${st.name} carried away ${gone > 1 ? `${gone} timber bridges` : 'a timber bridge'}.`, 'weather');
     if (!severe) {
       if (lost || st.fields > 0) plain.push(st.name); // nobody remarks on a river rising where nothing is sown
       plainLost += lost;
@@ -7702,6 +7924,27 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       p.carry = null;
       return true;
+    case 'bridge': {
+      // fetch the timber or stone from the stores, then work from the shore
+      const k = task.stone ? 'stone' : 'wood', need = task.tiles.length * (task.stone ? BRIDGE_STONE : BRIDGE_WOOD);
+      if (!task.got) {
+        if (!walk(s, p, st.x, st.y)) return false;
+        if ((st[k] || 0) < need) return true;
+        st[k] -= need;
+        tally(st, 'us', k, need);
+        buy(s, st, null, k, need, 'chest');
+        p.carry = { kind: k, n: need };
+        task.got = true;
+      }
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      task.work = (task.work || 0) + STRIDE;
+      if (task.work < (task.stone ? 200 : 120) * task.tiles.length * workMul(s, kx, p)) return false;
+      p.carry = null;
+      chestPay(s, st, p, (task.stone ? 3 : 1.5) * task.tiles.length);
+      addKnowledge(s, 0.3 * task.tiles.length, p, 'build');
+      buildBridge(s, st, task, kx);
+      return true;
+    }
     case 'street':
     case 'road':
     case 'wall': {
@@ -8021,8 +8264,9 @@ function withLen(path) {
 }
 // the route between two places over land, as points (empty when only water joins them)
 function routeOf(s, st, p, worn) {
-  if (regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) return [];
-  const mid = findPath(s, st.x, st.y, p.x, p.y, false, worn ? wearOf(s) : null);
+  const span = bridgeSpan(clanOfSt(s, st));
+  if (!span && regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) return [];
+  const mid = findPath(s, st.x, st.y, p.x, p.y, false, worn ? wearOf(s) : null, span);
   if (!mid) return [];
   let pts = mid.map((q) => [q.x, q.y]);
   if (worn) {
@@ -8044,6 +8288,81 @@ function routeOf(s, st, p, worn) {
     pts = dry ? sub : pts;
   }
   return [[st.x, st.y], ...pts, [p.x, p.y]];
+}
+function buildBridge(s, st, task, c) {
+  const tiles = task.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.BRIDGE || s.tiles[j] === T.FORD);
+  if (!tiles.length) return;
+  const was = tiles.some((j) => s.tiles[j] === T.BRIDGE);
+  s.bridges = s.bridges || {};
+  for (const j of tiles) {
+    const ford = s.tiles[j] === T.FORD || !!(s.bridges[j] && s.bridges[j].ford);
+    s.tiles[j] = T.BRIDGE;
+    s.dirty.push(j);
+    s.bridges[j] = { stone: !!task.stone, st: st.id, d: +(task.d || 0).toFixed(1), n: tiles.length, ford };
+  }
+  waterMoved(s);
+  const r = st.road;
+  if (r && r.mend) r.mend = r.mend.filter((m) => !m.tiles.some((j) => tiles.includes(j)));
+  const to = s.settlements[(task.to || (r && r.to) || st.id) - 1] || st;
+  st.bridges = (st.bridges || 0) + (was ? 0 : 1);
+  if (task.stone && was) log(s, `The people of ${st.name} rebuilt their bridge on the road to ${to.name} in stone, on arches. No flood will carry this one away.`, 'build');
+  else if (task.mend) log(s, `The people of ${st.name} put up their bridge on the road to ${to.name} again.`, 'build');
+  else if (st.bridges === 1 || task.stone) log(s, `The people of ${st.name} ${task.stone ? 'built a stone bridge on arches' : c.techs.bronzetools || c.techs.iron ? 'built a timber bridge on piles driven into the bed' : 'laid tree trunks across the water'} on the road to ${to.name}${tiles.length > 1 ? `, ${tiles.length * 15} paces long` : ''}. Now anyone can walk over dry-shod.`, 'build');
+}
+// A spring flood carries off timber bridges near a place it reaches; the road's people will put them up again.
+function floodBridges(s, st, severe) {
+  if (!s.bridges) return 0;
+  let n = 0;
+  const gone = new Set();
+  for (const k in s.bridges) {
+    const j = +k, b = s.bridges[k];
+    if (b.stone || gone.has(j)) continue;
+    const x = j % W, y = (j / W) | 0;
+    if (Math.abs(x - st.x) > 14 || Math.abs(y - st.y) > 14 || rnd(s) > (severe ? 0.5 : 0.12)) continue;
+    // the whole bridge goes: every bridge tile joined to this one
+    const q = [j], all = [];
+    gone.add(j);
+    while (q.length) {
+      const i = q.pop();
+      all.push(i);
+      for (const [a, c] of N4) {
+        const nx = (i % W) + a, ny = ((i / W) | 0) + c;
+        if (!inMap(nx, ny)) continue;
+        const m = idx(nx, ny);
+        if (s.tiles[m] === T.BRIDGE && !gone.has(m) && s.bridges[m] && !s.bridges[m].stone) {
+          gone.add(m);
+          q.push(m);
+        }
+      }
+    }
+    for (const i of all) {
+      s.tiles[i] = s.bridges[i].ford ? T.FORD : T.WATER;
+      s.dirty.push(i);
+      delete s.bridges[i];
+    }
+    const own = s.settlements[b.st - 1];
+    if (own && own.road) (own.road.mend = own.road.mend || []).push({ tiles: all, d: b.d });
+    n++;
+  }
+  if (n) waterMoved(s);
+  return n;
+}
+// the stretch of water a route crosses around d tiles along it: its tiles in order, how far along the
+// route it begins and ends, and the dry point on the near shore where the builders stand
+function crossingAt(s, path, d) {
+  const wet = (q) => {
+    const x = Math.floor(q[0]), y = Math.floor(q[1]);
+    return inMap(x, y) && (s.tiles[idx(x, y)] === T.WATER || s.tiles[idx(x, y)] === T.BRIDGE || s.tiles[idx(x, y)] === T.FORD);
+  };
+  let a = d;
+  while (a > 0 && wet(alongPath(path, a - 0.2))) a -= 0.2;
+  const tiles = [];
+  let b = a;
+  for (; b <= path.len && wet(alongPath(path, b)); b += 0.2) {
+    const q = alongPath(path, b), j = idx(Math.floor(q[0]), Math.floor(q[1]));
+    if (!tiles.includes(j)) tiles.push(j);
+  }
+  return { tiles, from: a, to: b, shore: alongPath(path, Math.max(0, a - 0.4)) };
 }
 // the point d tiles along a route
 function alongPath(path, d) {
@@ -8179,6 +8498,16 @@ function nextWork(s, st) {
     else if (!claimed.has(i) && rnd(s) < 0.6) return { type: 'wall', i, tx, ty, stone: true, n: 2 };
   }
   const r = roadOf(s, st);
+  if (r && r.mend && r.mend.length && rnd(s) < 0.5) {
+    // a bridge the flood took: put it up again
+    const m = r.mend[0], path = roadPath(s, st);
+    const open = m.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.FORD);
+    if (!open.length || !path || !bridgeSpan(c)) r.mend.shift();
+    else if ((st.wood || 0) >= m.tiles.length * BRIDGE_WOOD && !claimed.has(m.tiles[0])) {
+      const [tx, ty] = alongPath(path, Math.max(0, m.d - 0.4));
+      return { type: 'bridge', i: m.tiles[0], tiles: m.tiles, tx, ty, stone: false, d: m.d, to: r.to, mend: true };
+    }
+  }
   if (r && rnd(s) < 0.5) {
     const paving = r.done >= r.len && c.techs.roads && r.paved < r.len && (st.stone || 0) >= 1;
     if (r.done < r.len || paving) {
@@ -8188,12 +8517,23 @@ function nextWork(s, st) {
         routeCache.delete(st.id);
       }
       // the road is built from this end toward the parent
-      const [tx, ty] = alongPath(roadPath(s, st), paving ? r.paved : r.done);
+      const path = roadPath(s, st), at = paving ? r.paved : r.done;
+      const [tx, ty] = alongPath(path, at);
       const i = idx(Math.floor(tx), Math.floor(ty));
-      if (s.tiles[i] === T.WATER) {
-        // a ford: the stretch over water is simply passed
-        if (paving) r.paved++;
-        else r.done++;
+      if (s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD) {
+        const x = crossingAt(s, path, at), span = bridgeSpan(c), sp = spans(s);
+        const open = x.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.FORD); // a bridge is often built where the ford was
+        const can = span && open.every((j) => sp[j] && sp[j] <= span);
+        const toStone = paving && x.tiles.some((j) => s.bridges && s.bridges[j] && !s.bridges[j].stone);
+        if (can && (open.length || toStone)) {
+          // a bridge to build (or a timber one to rebuild in stone); wait for the timber or stone
+          const k = toStone || (open.length && c.techs.roads && paving) ? 'stone' : 'wood';
+          if ((st[k] || 0) < x.tiles.length * (k === 'stone' ? BRIDGE_STONE : BRIDGE_WOOD) || claimed.has(x.tiles[0])) return null;
+          return { type: 'bridge', i: x.tiles[0], tiles: x.tiles, tx: x.shore[0], ty: x.shore[1], stone: k === 'stone', d: x.from, to: r.to };
+        }
+        // a ford, or a bridge already standing: the stretch over the water is passed
+        if (paving) r.paved = Math.min(r.len, Math.max(r.paved + 1, Math.ceil(x.to)));
+        else r.done = Math.min(r.len, Math.max(r.done + 1, Math.ceil(x.to)));
         return null;
       }
       if (!claimed.has(i)) return { type: 'road', i, tx, ty, stone: paving };
@@ -10248,7 +10588,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', wall: 'Building the city wall',
+  raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -10543,6 +10883,11 @@ function snapshot(s) {
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
+    // bridges: x, y, stone, which way the deck runs (0 east-west, 1 north-south)
+    bridges: s.bridges ? Object.keys(s.bridges).map((k) => {
+      const i = +k, x = i % W, y = (i / W) | 0, dry = (a, b) => (inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] !== T.WATER ? 1 : 0);
+      return [x, y, s.bridges[k].stone ? 1 : 0, dry(1, 0) + dry(-1, 0) >= dry(0, 1) + dry(0, -1) ? 0 : 1];
+    }) : [],
     buildings: s.buildings.map((b) => ({ yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,
@@ -10557,14 +10902,14 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.tiles, res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
+  return { W, H, tiles: s.bridges || s.rivers ? s.tiles.map((v) => (v === T.BRIDGE || v === T.FORD ? T.WATER : v)) : s.tiles, fords: s.rivers ? s.tiles.reduce((a, v, i) => (v === T.FORD || (v === T.BRIDGE && s.bridges && s.bridges[i] && s.bridges[i].ford) ? (a.push(i), a) : a), []) : [], res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
 }
 
 function takeDirty(s) {
   if (!s.dirty.length) return null;
   const seen = new Set(s.dirty);
   s.dirty = [];
-  return [...seen].map((i) => [i, s.tiles[i], Math.round(s.res[i])]);
+  return [...seen].map((i) => [i, s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD ? T.WATER : s.tiles[i], Math.round(s.res[i])]); // the map shows the water under a bridge; the bridge is drawn over it
 }
 
 function serialize(s) {
@@ -10640,5 +10985,6 @@ module.exports = {
   _bandSite: bandSite,
   _shaky: shaky,
   _landOwner: landOwner,
+  _spans: (s) => spans(s), _routeOf: (s, st, p, worn) => routeOf(s, st, p, worn), _bridgeSpan: bridgeSpan,
   _wildDay: (s) => wildDay(s),
 };
