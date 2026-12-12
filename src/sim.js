@@ -168,7 +168,7 @@ function genWorld(s) {
 const FORD_MAX = 4; // the widest water a ford runs across
 function carveRivers(s, tiles, res, low) {
   const sd = s.seed;
-  const A_RIVER = +(process.env.ARIV || 150), A_WIDE = +(process.env.AWIDE || 900); // how much land must drain through a spot for a river, and for a wide one
+  const A_RIVER = 150, A_WIDE = 900; // how much land must drain through a spot for a river, and for a wide one
   // the lie of the land: low where the lakes are, rising from the coast toward the middle, a little rough
   const elev = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
@@ -269,7 +269,7 @@ function carveRivers(s, tiles, res, low) {
   // fords: a brook can be waded almost anywhere, a stream every few hundred paces, a big river seldom
   for (const i of order) {
     if (river[i] !== 1) continue;
-    const every = acc[i] < A_RIVER * 2 ? +(process.env.FB || 3) : acc[i] < A_WIDE ? +(process.env.FS || 8) : +(process.env.FR || 14);
+    const every = acc[i] < A_RIVER * 2 ? 3 : acc[i] < A_WIDE ? 8 : 14;
     if (hash(i % W, (i / W) | 0, sd + 409) >= 1 / every) continue;
     // the shallows run right across, from dry land to dry land, the short way over; where the water
     // is too wide that way (two channels side by side, or the mouth of a lake) there is no ford
@@ -682,7 +682,7 @@ function newTribe(now = Date.now(), seed) {
     fishV: 1,
     buildV: 1, // streets and roads are built by workers
     dirty: [], // tile indices changed since the renderer last synced
-    rivers: !process.env.NORIVERS, // the land has rivers (worlds from before have only lakes and the sea)
+    rivers: true, // the land has rivers (worlds from before have only lakes and the sea)
   };
   s.rng = s.seed | 0;
   genWorld(s);
@@ -1111,7 +1111,7 @@ function regionAt(s, x, y) {
 }
 const canBoat = (c) => !!(c && c.techs.canoes);
 // The banks: land split by every river and lake, fords included (a bridge joins them).
-const FAR_EAT = +(process.env.FAREAT || 10); // tiles from the camp beyond which the hungry feed themselves
+const FAR_EAT = 10; // tiles from the camp beyond which the hungry feed themselves
 const FAR_BANK = 0.15; // the least that what lies on a far bank counts for, to a camp or a village, when the way round is long
 const bankCache = new WeakMap();
 function banks(s) {
@@ -1230,7 +1230,7 @@ function lineWet(s, x0, y0, x1, y1) {
 // logs over a stream, with bronze or iron tools a timber bridge on piles, and with Roads a stone
 // bridge on arches. A bridge is a way over the water for everyone on foot, friend or foe. A spring
 // flood can carry a timber bridge away; stone ones stand.
-const BRIDGE_COST = +(process.env.BCOST || 6); // a tile of bridge is worth building only to save a long way round
+const BRIDGE_COST = 6; // a tile of bridge is worth building only to save a long way round
 const BRIDGE_WOOD = 3, BRIDGE_STONE = 3; // per tile of water spanned
 const FERRY_MAX = 8, FERRY_COST = 8, FERRY_WOOD = 4; // a ferry crosses water too wide to bridge, if not too wide to row over and back all day
 const spanCache = new WeakMap();
@@ -1319,7 +1319,7 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
   pfFrom[start] = -1;
   push(h(start), start);
   let found = false, expanded = 0;
-  while (heap.length && expanded < +(process.env.PFMAX || 25000)) {
+  while (heap.length && expanded < 25000) {
     const [f, i] = pop();
     if (i === goal) {
       found = true;
@@ -11094,7 +11094,10 @@ module.exports = {
   _bandSite: bandSite,
   _shaky: shaky,
   _landOwner: landOwner,
-  _findPath: (...a) => findPath(...a), _regionAt: (s, x, y) => regionAt(s, x, y),
-  _spans: (s) => spans(s), _routeOf: (s, st, p, worn) => routeOf(s, st, p, worn), _bridgeSpan: bridgeSpan,
+  _findPath: findPath,
+  _regionAt: regionAt,
+  _spans: spans,
+  _routeOf: routeOf,
+  _bridgeSpan: bridgeSpan,
   _wildDay: (s) => wildDay(s),
 };
