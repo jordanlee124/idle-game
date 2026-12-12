@@ -8,18 +8,21 @@ function run(s, ticks) {
   for (let i = 0; i < ticks; i++) S.step(s);
 }
 
-test('a new tribe starts with two adult partners and knows nothing, not even fire', () => {
+test('a new tribe starts as two adult partners and their children, and knows nothing, not even fire', () => {
   const s = S.newTribe(T0, 42);
   assert.deepStrictEqual(s.clans[0].techs, {});
   const own = s.people.filter((p) => s.settlements[p.settle - 1].clan === 1);
-  assert.strictEqual(own.length, 2);
-  const [a, b] = own;
+  const adults = own.filter((p) => S.ageYears(s, p) >= 18), kids = own.filter((p) => S.ageYears(s, p) < 18);
+  assert.strictEqual(adults.length, 2);
+  const [a, b] = adults;
   assert.strictEqual(a.partner, b.id);
-  assert.ok(S.ageYears(s, a) >= 18);
   assert.notStrictEqual(a.sex, b.sex);
+  assert.ok(kids.length >= 3 && kids.length <= 4);
+  const mum = adults.find((p) => p.sex === 'f');
+  assert.ok(kids.every((k) => k.mother === mum.id && S.ageYears(s, k) < 16));
 });
 
-test('other bands of strangers already live on the land, far from the two', () => {
+test('other bands of strangers already live on the land, far from the first family', () => {
   const s = S.newTribe(T0, 42);
   const bands = s.clans.filter((c) => c.stranger);
   assert.ok(bands.length >= 3);

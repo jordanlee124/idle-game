@@ -553,17 +553,27 @@ function newTribe(now = Date.now(), seed) {
   home.trail = [];
   home.food = 20;
   home.wood = 4;
-  const a = addPerson(s, 'f', -20 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
-  const b = addPerson(s, 'm', -21 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
+  // a family on its own: a couple in their thirties and the three or four children they have raised so far
+  const a = addPerson(s, 'f', -30 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
+  const b = addPerson(s, 'm', -31 * YEAR - Math.floor(rnd(s) * YEAR * 3), null, null);
   a.partner = b.id;
   b.partner = a.id;
   a.gen = b.gen = 1;
+  const kids = rnd(s) < 0.5 ? 3 : 4;
+  for (let k = 0; k < kids; k++) {
+    const age = [12, 8, 4, 1][4 - kids + k] + Math.floor(rnd(s) * 3);
+    const c = addPerson(s, k % 2 ? 'f' : 'm', -age * YEAR - Math.floor(rnd(s) * YEAR), a, b);
+    c.gen = 2;
+    a.children++;
+    b.children++;
+  }
+  s.generation = Math.max(s.generation || 1, 2);
   s.peopled = true;
   s.grainLands = wildGrain(s);
   peopleTheLand(s);
   countSettlements(s);
   for (let i = 0; i < 6; i++) spawnDeer(s);
-  log(s, `${a.name} and ${b.name} arrive in a wide land with nothing but each other. Other bands roam it, strangers who speak other tongues. The two wander, sleeping where the food is. The nights are cold and dark.`, 'start');
+  log(s, `${a.name} and ${b.name} arrive in a wide land with their ${kids} children and nothing else. Other bands roam it, strangers who speak other tongues. The family wanders, sleeping where the food is. The nights are cold and dark.`, 'start');
   return s;
 }
 
@@ -9425,7 +9435,15 @@ function historyView(s) {
 // many ticks of walking and work. Everything else (hunger, health, crops, days) still runs every tick.
 let STRIDE = 1;
 const setStride = (n) => (STRIDE = Math.max(1, Math.floor(n) || 1));
+let cacheWorld = null;
 function step(s) {
+  // caches keyed by place or search, not by world: a different world (a new one, or one loaded) starts them afresh
+  if (cacheWorld !== s) {
+    cacheWorld = s;
+    foodMiss.clear();
+    todoCache.clear();
+    routeCache.clear();
+  }
   s.tick++;
   earnS = s;
   eraTick++;
