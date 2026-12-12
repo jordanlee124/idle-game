@@ -17,7 +17,7 @@ const W = 260;
 const H = 180;
 const MAX_LOG = 200;
 
-const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5, BRIDGE: 6, FORD: 7 }; // a bridge is water with a way over it; a ford, shallows one can wade
+const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5, BRIDGE: 6, FORD: 7, FERRY: 8 }; // a bridge is water with a way over it; a ford, shallows one can wade; a ferry, a crossing where a boat takes people over
 const FISH_MAX = 10; // fish stock of one water tile (kept in res)
 
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
@@ -573,6 +573,7 @@ function landValue(s, x, y, techs = {}) {
   const here = s.tiles[idx(x, y)];
   if (here === T.WATER || here === T.SAND) return -1;
   const soil = soilOf(s);
+  const bk = s.rivers ? banks(s) : null, my = bk ? bk[idx(x, y)] : -1; // what lies over a river counts for less
   let wd = 99, waterN = 0, land = 0, bushes = 0, trees = 0, soilSum = 0;
   for (let dy = -7; dy <= 7; dy++)
     for (let dx = -7; dx <= 7; dx++) {
@@ -586,10 +587,11 @@ function landValue(s, x, y, techs = {}) {
         wd = Math.min(wd, Math.sqrt(d2));
         continue;
       }
-      land++;
-      if (t === T.BUSH) bushes++;
-      else if (t === T.TREE) trees++;
-      else if (t === T.GRASS || t === T.FIELD) soilSum += soilLeft(s, soil, i);
+      const k = bk && bk[i] !== my ? FAR_BANK : 1;
+      land += k;
+      if (t === T.BUSH) bushes += k;
+      else if (t === T.TREE) trees += k;
+      else if (t === T.GRASS || t === T.FIELD) soilSum += soilLeft(s, soil, i) * k;
     }
   if (land < 60) return 0; // a spit of land in a lake
   let v = wd <= 3 ? 10 : wd <= 7 ? 6 : 0;
@@ -1041,6 +1043,7 @@ function speedOf(s, p) {
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
   else if (t === T.FORD) v *= 0.55; // wading
+  else if (t === T.FERRY) v *= 0.8; // rowed over
   return v;
 }
 
@@ -1092,6 +1095,7 @@ const canBoat = (c) => !!(c && c.techs.canoes);
 // The banks: land split by every river and lake, fords included (a bridge joins them). Something on
 // the far bank is CROSS_FAR tiles further than it looks.
 const CROSS_FAR = +(process.env.CROSS || 6);
+const FAR_BANK = +(process.env.FARBANK || 0.4); // what lies on the far bank, as a share of its worth to a camp or a village
 const bankCache = new WeakMap();
 function banks(s) {
   let r = bankCache.get(s.tiles);
@@ -1152,14 +1156,15 @@ function lineWet(s, x0, y0, x1, y1) {
 // flood can carry a timber bridge away; stone ones stand.
 const BRIDGE_COST = +(process.env.BCOST || 6); // a tile of bridge is worth building only to save a long way round
 const BRIDGE_WOOD = 3, BRIDGE_STONE = 3; // per tile of water spanned
+const FERRY_MAX = 8, FERRY_COST = 8, FERRY_WOOD = 4; // a ferry crosses water too wide to bridge, if not too wide to row over and back all day
 const spanCache = new WeakMap();
 // how wide the water is at each water tile: the shorter of its runs across and down that have land at
-// both ends (0: wider than any bridge, or open sea)
+// both ends (0: wider than any ferry, or open sea)
 function spans(s) {
   let a = spanCache.get(s);
   if (a) return a;
   a = new Uint8Array(W * H);
-  const wet = (i) => s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD;
+  const wet = (i) => s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD || s.tiles[i] === T.FERRY;
   const run = (len, at) => {
     for (let u = 0; u < len; ) {
       if (!wet(at(u))) {
@@ -1169,7 +1174,7 @@ function spans(s) {
       let e = u;
       while (e < len && wet(at(e))) e++;
       const n = e - u;
-      if (u > 0 && e < len && n <= 4) for (let k = u; k < e; k++) a[at(k)] = a[at(k)] ? Math.min(a[at(k)], n) : n;
+      if (u > 0 && e < len && n <= FERRY_MAX) for (let k = u; k < e; k++) a[at(k)] = a[at(k)] ? Math.min(a[at(k)], n) : n;
       u = e;
     }
   };
@@ -1190,8 +1195,8 @@ function waterMoved(s) {
 // A* over tiles. Without boats water is closed; with canoes it is open but costs 3x, so people
 // still walk round a lake unless rowing across saves a long way.
 let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0;
-function findPath(s, x0, y0, x1, y1, boat, worn, span) {
-  const sp = span && !boat ? spans(s) : null; // a road may cross water narrow enough to bridge
+function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
+  const sp = cross && (cross.b || cross.f) && !boat ? spans(s) : null; // a road may cross water narrow enough to bridge, or to keep a ferry over
   if (!pfG) {
     pfG = new Float32Array(W * H);
     pfFrom = new Int32Array(W * H);
@@ -1253,12 +1258,12 @@ function findPath(s, x0, y0, x1, y1, boat, worn, span) {
         if (!inMap(nx, ny)) continue;
         const j = idx(nx, ny);
         const wet = s.tiles[j] === T.WATER && j !== goal;
-        const over = wet && sp && sp[j] && sp[j] <= span;
+        const over = wet && sp && sp[j] ? (sp[j] <= cross.b ? BRIDGE_COST : sp[j] <= cross.f ? FERRY_COST : 0) : 0;
         if (wet && !boat && !over) continue;
         // no cutting corners past water on foot; a bridge goes straight across
         if (dx && dy && !boat && (s.tiles[idx(x + dx, y)] === T.WATER || s.tiles[idx(x, y + dy)] === T.WATER || (sp && (wet || s.tiles[i] === T.WATER)))) continue;
         // a road's route keeps to the tracks people have already worn, where there are any
-        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (over ? BRIDGE_COST : wet ? 3 : s.tiles[j] === T.FORD ? 2 : 1) * (worn && worn[j] >= WEAR_SEEN ? 0.5 : 1); // wading a ford is slow
+        const g = pfG[i] + (dx && dy ? 1.414 : 1) * (over || (wet ? 3 : s.tiles[j] === T.FORD ? 2 : 1)) * (worn && worn[j] >= WEAR_SEEN ? 0.5 : 1); // wading a ford is slow
         if (pfStamp[j] === pfRun && pfG[j] <= g) continue;
         pfStamp[j] = pfRun;
         pfG[j] = g;
@@ -7935,7 +7940,7 @@ function act(s, p, task) {
       return true;
     case 'bridge': {
       // fetch the timber or stone from the stores, then work from the shore
-      const k = task.stone ? 'stone' : 'wood', need = task.tiles.length * (task.stone ? BRIDGE_STONE : BRIDGE_WOOD);
+      const k = task.stone ? 'stone' : 'wood', need = task.ferry ? FERRY_WOOD : task.tiles.length * (task.stone ? BRIDGE_STONE : BRIDGE_WOOD);
       if (!task.got) {
         if (!walk(s, p, st.x, st.y)) return false;
         if ((st[k] || 0) < need) return true;
@@ -7947,9 +7952,9 @@ function act(s, p, task) {
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
       task.work = (task.work || 0) + STRIDE;
-      if (task.work < (task.stone ? 200 : 120) * task.tiles.length * workMul(s, kx, p)) return false;
+      if (task.work < (task.ferry ? 240 : (task.stone ? 200 : 120) * task.tiles.length) * workMul(s, kx, p)) return false;
       p.carry = null;
-      chestPay(s, st, p, (task.stone ? 3 : 1.5) * task.tiles.length);
+      chestPay(s, st, p, task.ferry ? 3 : (task.stone ? 3 : 1.5) * task.tiles.length);
       addKnowledge(s, 0.3 * task.tiles.length, p, 'build');
       buildBridge(s, st, task, kx);
       return true;
@@ -8273,9 +8278,9 @@ function withLen(path) {
 }
 // the route between two places over land, as points (empty when only water joins them)
 function routeOf(s, st, p, worn) {
-  const span = bridgeSpan(clanOfSt(s, st));
-  if (!span && regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) return [];
-  const mid = findPath(s, st.x, st.y, p.x, p.y, false, worn ? wearOf(s) : null, span);
+  const c = clanOfSt(s, st), cross = { b: bridgeSpan(c), f: canBoat(c) ? FERRY_MAX : 0 };
+  if (!cross.b && !cross.f && regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) return [];
+  const mid = findPath(s, st.x, st.y, p.x, p.y, false, worn ? wearOf(s) : null, cross);
   if (!mid) return [];
   let pts = mid.map((q) => [q.x, q.y]);
   if (worn) {
@@ -8299,22 +8304,28 @@ function routeOf(s, st, p, worn) {
   return [[st.x, st.y], ...pts, [p.x, p.y]];
 }
 function buildBridge(s, st, task, c) {
-  const tiles = task.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.BRIDGE || s.tiles[j] === T.FORD);
+  const tiles = task.tiles.filter((j) => [T.WATER, T.BRIDGE, T.FORD, T.FERRY].includes(s.tiles[j]));
   if (!tiles.length) return;
-  const was = tiles.some((j) => s.tiles[j] === T.BRIDGE);
+  const was = tiles.some((j) => s.tiles[j] === T.BRIDGE), ferried = tiles.some((j) => s.tiles[j] === T.FERRY);
   s.bridges = s.bridges || {};
   for (const j of tiles) {
     const ford = s.tiles[j] === T.FORD || !!(s.bridges[j] && s.bridges[j].ford);
-    s.tiles[j] = T.BRIDGE;
+    s.tiles[j] = task.ferry ? T.FERRY : T.BRIDGE;
     s.dirty.push(j);
-    s.bridges[j] = { stone: !!task.stone, st: st.id, d: +(task.d || 0).toFixed(1), n: tiles.length, ford };
+    s.bridges[j] = { stone: !!task.stone, st: st.id, d: +(task.d || 0).toFixed(1), n: tiles.length, ford, ...(task.ferry ? { ferry: true, boat: j === tiles[tiles.length >> 1] } : {}) };
   }
   waterMoved(s);
   const r = st.road;
   if (r && r.mend) r.mend = r.mend.filter((m) => !m.tiles.some((j) => tiles.includes(j)));
   const to = s.settlements[(task.to || (r && r.to) || st.id) - 1] || st;
+  if (task.ferry) {
+    st.ferries = (st.ferries || 0) + 1;
+    log(s, `The people of ${st.name} set up a ferry on the road to ${to.name}: a boat on a rope across the water, ${tiles.length * 15} paces, and a ferryman to row it.`, 'build');
+    return;
+  }
   st.bridges = (st.bridges || 0) + (was ? 0 : 1);
-  if (task.stone && was) log(s, `The people of ${st.name} rebuilt their bridge on the road to ${to.name} in stone, on arches. No flood will carry this one away.`, 'build');
+  if (ferried) log(s, `The people of ${st.name} bridged the water on the road to ${to.name} where the ferry used to cross.`, 'build');
+  else if (task.stone && was) log(s, `The people of ${st.name} rebuilt their bridge on the road to ${to.name} in stone, on arches. No flood will carry this one away.`, 'build');
   else if (task.mend) log(s, `The people of ${st.name} put up their bridge on the road to ${to.name} again.`, 'build');
   else if (st.bridges === 1 || task.stone) log(s, `The people of ${st.name} ${task.stone ? 'built a stone bridge on arches' : c.techs.bronzetools || c.techs.iron ? 'built a timber bridge on piles driven into the bed' : 'laid tree trunks across the water'} on the road to ${to.name}${tiles.length > 1 ? `, ${tiles.length * 15} paces long` : ''}. Now anyone can walk over dry-shod.`, 'build');
 }
@@ -8325,7 +8336,7 @@ function floodBridges(s, st, severe) {
   const gone = new Set();
   for (const k in s.bridges) {
     const j = +k, b = s.bridges[k];
-    if (b.stone || gone.has(j)) continue;
+    if (b.stone || b.ferry || gone.has(j)) continue;
     const x = j % W, y = (j / W) | 0;
     if (Math.abs(x - st.x) > 14 || Math.abs(y - st.y) > 14 || rnd(s) > (severe ? 0.5 : 0.12)) continue;
     // the whole bridge goes: every bridge tile joined to this one
@@ -8361,7 +8372,7 @@ function floodBridges(s, st, severe) {
 function crossingAt(s, path, d) {
   const wet = (q) => {
     const x = Math.floor(q[0]), y = Math.floor(q[1]);
-    return inMap(x, y) && (s.tiles[idx(x, y)] === T.WATER || s.tiles[idx(x, y)] === T.BRIDGE || s.tiles[idx(x, y)] === T.FORD);
+    return inMap(x, y) && [T.WATER, T.BRIDGE, T.FORD, T.FERRY].includes(s.tiles[idx(x, y)]);
   };
   let a = d;
   while (a > 0 && wet(alongPath(path, a - 0.2))) a -= 0.2;
@@ -8529,10 +8540,16 @@ function nextWork(s, st) {
       const path = roadPath(s, st), at = paving ? r.paved : r.done;
       const [tx, ty] = alongPath(path, at);
       const i = idx(Math.floor(tx), Math.floor(ty));
-      if (s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD) {
+      if (s.tiles[i] === T.WATER || s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD || s.tiles[i] === T.FERRY) {
         const x = crossingAt(s, path, at), span = bridgeSpan(c), sp = spans(s);
-        const open = x.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.FORD); // a bridge is often built where the ford was
+        const open = x.tiles.filter((j) => s.tiles[j] === T.WATER || s.tiles[j] === T.FORD || s.tiles[j] === T.FERRY); // a bridge is often built where the ford or the ferry was
         const can = span && open.every((j) => sp[j] && sp[j] <= span);
+        const wide = x.tiles.filter((j) => s.tiles[j] === T.WATER);
+        if (!can && !paving && wide.length && canBoat(c) && wide.every((j) => sp[j] && sp[j] <= FERRY_MAX)) {
+          // too wide to bridge: a ferry, a boat on a rope, rowed over and back
+          if ((st.wood || 0) < FERRY_WOOD || claimed.has(x.tiles[0])) return null;
+          return { type: 'bridge', ferry: true, i: x.tiles[0], tiles: x.tiles, tx: x.shore[0], ty: x.shore[1], d: x.from, to: r.to };
+        }
         const toStone = paving && x.tiles.some((j) => s.bridges && s.bridges[j] && !s.bridges[j].stone);
         if (can && (open.length || toStone)) {
           // a bridge to build (or a timber one to rebuild in stone); wait for the timber or stone
@@ -8942,10 +8959,11 @@ const dearAt = (s, st) => !!(s.dearths && s.dearths.length && s.dearths.some((d)
 const SETTLE_POP = 12; // a band this big stops wandering and builds a home
 function wildFood(s, x, y, r) {
   let n = 0;
+  const bk = s.rivers ? banks(s) : null, my = bk ? bankAt(s, x, y) : -1;
   for (let dy = -r; dy <= r; dy++)
     for (let dx = -r; dx <= r; dx++) {
       const tx = Math.floor(x) + dx, ty = Math.floor(y) + dy;
-      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.BUSH) n += s.res[idx(tx, ty)];
+      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.BUSH) n += s.res[idx(tx, ty)] * (bk && bk[idx(tx, ty)] !== my ? FAR_BANK : 1);
     }
   return n;
 }
@@ -10743,7 +10761,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -10892,10 +10910,10 @@ function snapshot(s) {
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
-    // bridges: x, y, stone, which way the deck runs (0 east-west, 1 north-south)
+    // bridges and ferries: x, y, kind (0 timber, 1 stone, 2 ferry rope, 3 ferry rope with the boat), which way it runs (0 east-west, 1 north-south)
     bridges: s.bridges ? Object.keys(s.bridges).map((k) => {
-      const i = +k, x = i % W, y = (i / W) | 0, dry = (a, b) => (inMap(x + a, y + b) && s.tiles[idx(x + a, y + b)] !== T.WATER ? 1 : 0);
-      return [x, y, s.bridges[k].stone ? 1 : 0, dry(1, 0) + dry(-1, 0) >= dry(0, 1) + dry(0, -1) ? 0 : 1];
+      const i = +k, b = s.bridges[k], x = i % W, y = (i / W) | 0, dry = (a, c) => (inMap(x + a, y + c) && s.tiles[idx(x + a, y + c)] !== T.WATER ? 1 : 0);
+      return [x, y, b.ferry ? (b.boat ? 3 : 2) : b.stone ? 1 : 0, dry(1, 0) + dry(-1, 0) >= dry(0, 1) + dry(0, -1) ? 0 : 1];
     }) : [],
     buildings: s.buildings.map((b) => ({ yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
     log: s.log.slice(-40),
@@ -10911,14 +10929,14 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.bridges || s.rivers ? s.tiles.map((v) => (v === T.BRIDGE || v === T.FORD ? T.WATER : v)) : s.tiles, fords: s.rivers ? s.tiles.reduce((a, v, i) => (v === T.FORD || (v === T.BRIDGE && s.bridges && s.bridges[i] && s.bridges[i].ford) ? (a.push(i), a) : a), []) : [], res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
+  return { W, H, tiles: s.bridges || s.rivers ? s.tiles.map((v) => (v === T.BRIDGE || v === T.FORD || v === T.FERRY ? T.WATER : v)) : s.tiles, fords: s.rivers ? s.tiles.reduce((a, v, i) => (v === T.FORD || (v === T.BRIDGE && s.bridges && s.bridges[i] && s.bridges[i].ford) ? (a.push(i), a) : a), []) : [], res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
 }
 
 function takeDirty(s) {
   if (!s.dirty.length) return null;
   const seen = new Set(s.dirty);
   s.dirty = [];
-  return [...seen].map((i) => [i, s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD ? T.WATER : s.tiles[i], Math.round(s.res[i])]); // the map shows the water under a bridge; the bridge is drawn over it
+  return [...seen].map((i) => [i, s.tiles[i] === T.BRIDGE || s.tiles[i] === T.FORD || s.tiles[i] === T.FERRY ? T.WATER : s.tiles[i], Math.round(s.res[i])]); // the map shows the water under a bridge; the bridge is drawn over it
 }
 
 function serialize(s) {

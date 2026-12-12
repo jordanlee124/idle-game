@@ -1818,23 +1818,51 @@ const TribeMap = (() => {
       for (const i of world.fords) {
         const fx = i % world.W, fy = (i / world.W) | 0, cx = sx(fx + 0.5), cy = sy(fy + 0.5);
         if (cx < -s || cy < -s || cx > W + s || cy > H + s) continue;
-        ctx.fillStyle = 'rgba(190,215,200,0.35)';
-        ctx.fillRect(cx - s * 0.5, cy - s * 0.5, s, s);
-        ctx.fillStyle = '#9c9686';
-        for (let k = 0; k < 4; k++) {
-          const a = h(i * 4 + k, 61), b = h(i * 4 + k, 62);
+        // the shallows show paler over the gravel, with a few stones breaking the surface
+        const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, s * 0.6);
+        g.addColorStop(0, 'rgba(170,200,185,0.35)');
+        g.addColorStop(1, 'rgba(170,200,185,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(cx - s * 0.6, cy - s * 0.6, s * 1.2, s * 1.2);
+        for (let k = 0; k < 3; k++) {
+          const a = h(i * 4 + k, 61), b = h(i * 4 + k, 62), px = cx + (a - 0.5) * s * 0.6, py = cy + (b - 0.5) * s * 0.6;
+          ctx.fillStyle = 'rgba(225,235,235,0.35)';
           ctx.beginPath();
-          ctx.ellipse(cx + (a - 0.5) * s * 0.7, cy + (b - 0.5) * s * 0.7, s * 0.11, s * 0.08, 0, 0, Math.PI * 2);
+          ctx.ellipse(px, py + s * 0.03, s * 0.1, s * 0.05, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#8d877a';
+          ctx.beginPath();
+          ctx.ellipse(px, py, s * 0.07, s * 0.05, 0, 0, Math.PI * 2);
           ctx.fill();
         }
       }
     }
-    for (const [bx, by, stone, dir] of snap.bridges || []) {
-      const cx = sx(bx + 0.5), cy = sy(by + 0.5);
+    for (const [bx, by, kind, dir] of snap.bridges || []) {
+      const cx = sx(bx + 0.5), cy = sy(by + 0.5), stone = kind === 1;
       if (cx < -s * 2 || cy < -s * 2 || cx > W + s * 2 || cy > H + s * 2) continue;
       ctx.save();
       ctx.translate(cx, cy);
       if (dir) ctx.rotate(Math.PI / 2);
+      if (kind >= 2) {
+        // a ferry: the rope across the water, and the flat boat that is pulled along it
+        ctx.strokeStyle = 'rgba(70,52,30,0.8)';
+        ctx.lineWidth = Math.max(1, s * 0.04);
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.53, 0);
+        ctx.lineTo(s * 0.53, 0);
+        ctx.stroke();
+        if (kind === 3) {
+          const bob = Math.sin(performance.now() / 700 + bx) * s * 0.03;
+          ctx.fillStyle = 'rgba(0,0,0,0.25)';
+          ctx.fillRect(-s * 0.34, -s * 0.2 + s * 0.08 + bob, s * 0.68, s * 0.4);
+          ctx.fillStyle = '#7a5532';
+          ctx.fillRect(-s * 0.34, -s * 0.2 + bob, s * 0.68, s * 0.4);
+          ctx.fillStyle = '#93693f';
+          ctx.fillRect(-s * 0.28, -s * 0.14 + bob, s * 0.56, s * 0.28);
+        }
+        ctx.restore();
+        continue;
+      }
       const L = s * 0.53, w = s * (stone ? 0.3 : 0.26);
       // shadow on the water, and the arch or the piles under it
       ctx.fillStyle = 'rgba(0,0,0,0.28)';
