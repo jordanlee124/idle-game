@@ -165,6 +165,7 @@ function genWorld(s) {
 // one can step across, then streams, then rivers too deep to wade except at a ford. Worked out once,
 // when the world is made: each spot's way down to the water is found by spreading out from every lake
 // and shore, cheapest through low ground, and a river follows it back down from its spring.
+const FORD_MAX = 4; // the widest water a ford runs across
 function carveRivers(s, tiles, res, low) {
   const sd = s.seed;
   const A_RIVER = +(process.env.ARIV || 150), A_WIDE = +(process.env.AWIDE || 900); // how much land must drain through a spot for a river, and for a wide one
@@ -270,11 +271,27 @@ function carveRivers(s, tiles, res, low) {
     if (river[i] !== 1) continue;
     const every = acc[i] < A_RIVER * 2 ? +(process.env.FB || 3) : acc[i] < A_WIDE ? +(process.env.FS || 8) : +(process.env.FR || 14);
     if (hash(i % W, (i / W) | 0, sd + 409) >= 1 / every) continue;
-    tiles[i] = T.FORD;
-    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const x = (i % W) + a, y = ((i / W) | 0) + b;
-      if (inMap(x, y) && river[idx(x, y)] === 2) tiles[idx(x, y)] = T.FORD; // the shallows run right across
+    // the shallows run right across, from dry land to dry land, the short way over; where the water
+    // is too wide that way (two channels side by side, or the mouth of a lake) there is no ford
+    const x = i % W, y = (i / W) | 0;
+    let best = null;
+    for (const [a, b] of [[1, 0], [0, 1]]) {
+      const run = [i];
+      let ok = true;
+      for (const sg of [1, -1]) {
+        let k = 1;
+        for (; k <= FORD_MAX; k++) {
+          const nx = x + a * k * sg, ny = y + b * k * sg;
+          if (!inMap(nx, ny)) { ok = false; break; }
+          const j = idx(nx, ny);
+          if (tiles[j] !== T.WATER && tiles[j] !== T.FORD) break;
+          run.push(j);
+        }
+        if (k > FORD_MAX) ok = false;
+      }
+      if (ok && run.length <= FORD_MAX && (!best || run.length < best.length)) best = run;
     }
+    if (best) for (const j of best) tiles[j] = T.FORD;
   }
 }
 
@@ -573,7 +590,7 @@ function landValue(s, x, y, techs = {}) {
   const here = s.tiles[idx(x, y)];
   if (here === T.WATER || here === T.SAND) return -1;
   const soil = soilOf(s);
-  const bk = s.rivers ? banks(s) : null, my = bk ? bk[idx(x, y)] : -1; // what lies over a river counts for less
+  const bk = s.rivers ? banks(s) : null, my = bk ? bankAt(s, x, y) : -1; // what lies over a river counts for less
   let wd = 99, waterN = 0, land = 0, bushes = 0, trees = 0, soilSum = 0;
   for (let dy = -7; dy <= 7; dy++)
     for (let dx = -7; dx <= 7; dx++) {
@@ -587,7 +604,7 @@ function landValue(s, x, y, techs = {}) {
         wd = Math.min(wd, Math.sqrt(d2));
         continue;
       }
-      const k = bk && bk[i] !== my ? FAR_BANK : 1;
+      const k = bk && bk[i] !== my ? farShare(s, x, y, i, Math.sqrt(d2)) : 1;
       land += k;
       if (t === T.BUSH) bushes += k;
       else if (t === T.TREE) trees += k;
@@ -992,7 +1009,7 @@ function nearestTile(s, x, y, pred, maxR = 40) {
   const own = landOf || landClan ? landOwner(s) : null, reg = reach !== null ? regions(s) : null;
   // across a river is further than it looks: the way goes by a ford or a bridge
   const bk = reg && s.rivers ? banks(s) : null, myBank = bk ? bankAt(s, x, y) : -1;
-  let far = null, farR = Infinity, fd = Infinity;
+  let far = null, farR = Infinity;
   for (let r = 0; r <= maxR; r++) {
     let best = null, bd = Infinity;
     for (let dy = -r; dy <= r; dy++) {
@@ -1012,10 +1029,11 @@ function nearestTile(s, x, y, pred, maxR = 40) {
         if (!pred(i, tx, ty)) continue;
         const d = dx * dx + dy * dy;
         if (bk && myBank >= 0 && bk[i] !== myBank) {
-          if (d < fd) {
-            fd = d;
+          // over the water: it is as far as the way round by the nearest fords
+          const e = Math.max(r, crossWay(s, x, y, i));
+          if (e < farR) {
+            farR = e;
             far = { x: tx, y: ty, i };
-            farR = Math.min(farR, r + CROSS_FAR);
           }
           continue;
         }
@@ -1028,7 +1046,7 @@ function nearestTile(s, x, y, pred, maxR = 40) {
     if (best) return best;
     if (far && r >= farR) return far;
   }
-  return far;
+  return far && farR <= maxR * 1.3 ? far : null;
 }
 
 let avoid = null; // tiles a builder has already found unusable this time
@@ -1092,10 +1110,9 @@ function regionAt(s, x, y) {
   return -1;
 }
 const canBoat = (c) => !!(c && c.techs.canoes);
-// The banks: land split by every river and lake, fords included (a bridge joins them). Something on
-// the far bank is CROSS_FAR tiles further than it looks.
-const CROSS_FAR = +(process.env.CROSS || 6);
-const FAR_BANK = +(process.env.FARBANK || 0.4); // what lies on the far bank, as a share of its worth to a camp or a village
+// The banks: land split by every river and lake, fords included (a bridge joins them).
+const FAR_EAT = +(process.env.FAREAT || 10); // tiles from the camp beyond which the hungry feed themselves
+const FAR_BANK = 0.15; // the least that what lies on a far bank counts for, to a camp or a village, when the way round is long
 const bankCache = new WeakMap();
 function banks(s) {
   let r = bankCache.get(s.tiles);
@@ -1135,16 +1152,75 @@ function bankAt(s, x, y) {
       }
   return -1;
 }
+// How far each spot is from the nearest ford, over its own bank: the way to anything on another
+// bank is at least the way to a ford from here plus the way from a ford to there.
+const crossCache = new WeakMap();
+const NO_FORD = 9999;
+function crossDist(s) {
+  let r = crossCache.get(s.tiles);
+  if (r) return r;
+  r = new Uint16Array(W * H).fill(NO_FORD);
+  const q = new Int32Array(W * H);
+  let head = 0, tail = 0;
+  for (let i = 0; i < W * H; i++)
+    if (s.tiles[i] === T.FORD) {
+      r[i] = 0;
+      q[tail++] = i;
+    }
+  while (head < tail) {
+    const j = q[head++], x = j % W, y = (j / W) | 0;
+    for (let b = -1; b <= 1; b++)
+      for (let a = -1; a <= 1; a++) {
+        if ((!a && !b) || !inMap(x + a, y + b)) continue;
+        const k = idx(x + a, y + b);
+        if (r[k] !== NO_FORD || s.tiles[k] === T.WATER) continue;
+        r[k] = r[j] + 1;
+        q[tail++] = k;
+      }
+  }
+  crossCache.set(s.tiles, r);
+  return r;
+}
+// the shortest the way from (x, y) to tile i on another bank can be
+const crossWay = (s, x, y, i) => {
+  const c = crossDist(s), here = c[idx(Math.floor(x), Math.floor(y))];
+  return here >= NO_FORD || c[i] >= NO_FORD ? NO_FORD : here + c[i] + 2;
+};
+// what lies over the water counts for as much as its way round lets it
+const farShare = (s, x, y, i, d) => Math.max(FAR_BANK, Math.min(1, (d + 3) / (crossWay(s, x, y, i) + 3)));
 let reach = null; // while choosing work: the land region a person can reach on foot (null = anywhere)
 
 // does the straight line between two points cross water (not counting where it starts and ends)?
 function lineWet(s, x0, y0, x1, y1) {
-  const d = Math.hypot(x1 - x0, y1 - y0), n = Math.ceil(d / 0.4);
-  const a = idx(Math.floor(x0), Math.floor(y0)), b = idx(Math.floor(x1), Math.floor(y1));
-  for (let k = 1; k < n; k++) {
-    const x = Math.floor(x0 + ((x1 - x0) * k) / n), y = Math.floor(y0 + ((y1 - y0) * k) / n);
-    const i = idx(x, y);
-    if (i !== a && i !== b && s.tiles[i] === T.WATER) return true;
+  // every tile the straight way touches, corners too: a walker going by the corner of a pond
+  // steps into it as surely as one going through the middle
+  let x = Math.floor(x0), y = Math.floor(y0);
+  const ex = Math.floor(x1), ey = Math.floor(y1), a = idx(x, y), b = idx(ex, ey);
+  const dx = x1 - x0, dy = y1 - y0, sx = dx > 0 ? 1 : -1, sy = dy > 0 ? 1 : -1;
+  const tdx = dx ? Math.abs(1 / dx) : Infinity, tdy = dy ? Math.abs(1 / dy) : Infinity;
+  let tmx = dx ? (dx > 0 ? x + 1 - x0 : x0 - x) * tdx : Infinity;
+  let tmy = dy ? (dy > 0 ? y + 1 - y0 : y0 - y) * tdy : Infinity;
+  const wet = (u, v) => {
+    if (!inMap(u, v)) return false;
+    const i = idx(u, v);
+    return i !== a && i !== b && s.tiles[i] === T.WATER;
+  };
+  for (let n = 0; n < 1000 && (x !== ex || y !== ey) && Math.min(tmx, tmy) <= 1; n++) {
+    if (Math.abs(tmx - tmy) < 1e-9) {
+      // right through a corner: both tiles beside it count
+      if (wet(x + sx, y) || wet(x, y + sy)) return true;
+      x += sx;
+      y += sy;
+      tmx += tdx;
+      tmy += tdy;
+    } else if (tmx < tmy) {
+      x += sx;
+      tmx += tdx;
+    } else {
+      y += sy;
+      tmy += tdy;
+    }
+    if (wet(x, y)) return true;
   }
   return false;
 }
@@ -1189,6 +1265,7 @@ const bridgeSpan = (c) => (!c ? 0 : c.techs.roads ? 4 : c.techs.bronzetools || c
 function waterMoved(s) {
   regionCache.delete(s.tiles);
   bankCache.delete(s.tiles);
+  crossCache.delete(s.tiles);
   walkRoutes.clear();
 }
 
@@ -1293,7 +1370,8 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
     cy = pts[far].y;
     k = far + 1;
   }
-  out.pop(); // the last point is the goal tile; the walk finishes at the exact target instead
+  // the walk ends at the middle of the goal tile and then the exact target in it, so the last
+  // stretch never clips the corner of water on the way to a point off the middle
   return out;
 }
 
@@ -7133,9 +7211,12 @@ function decide(s, p) {
     return { type: 'sleep', tx: h.x, ty: h.y };
   }
   if (p.hunger < 45) {
-    if (st.food >= 1) return { type: 'eat', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
+    // far out from the camp, the hungry eat what they gather where they find it rather than walk back
+    const far = s.rivers && Math.hypot(st.x - p.x, st.y - p.y) > FAR_EAT;
+    if (st.food >= 1 && !far) return { type: 'eat', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
     const f = foodTarget(s, p);
     if (f && f.type === 'forage') return { ...f, selfFeed: true };
+    if (st.food >= 1) return { type: 'eat', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
   }
   // the very sick lie abed and work at nothing
   if (p.sick && p.health < 45 && age >= 6) {
@@ -8963,7 +9044,7 @@ function wildFood(s, x, y, r) {
   for (let dy = -r; dy <= r; dy++)
     for (let dx = -r; dx <= r; dx++) {
       const tx = Math.floor(x) + dx, ty = Math.floor(y) + dy;
-      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.BUSH) n += s.res[idx(tx, ty)] * (bk && bk[idx(tx, ty)] !== my ? FAR_BANK : 1);
+      if (inMap(tx, ty) && s.tiles[idx(tx, ty)] === T.BUSH) n += s.res[idx(tx, ty)] * (bk && bk[idx(tx, ty)] !== my ? farShare(s, x, y, idx(tx, ty), Math.hypot(dx, dy)) : 1);
     }
   return n;
 }
@@ -8992,12 +9073,13 @@ function moveBands(s) {
     const days = (s.tick - (st.lastMove || 0)) / DAY;
     // move on when the berries nearby run low, or after a few days in one place
     if (days < 2 || (days < 5 && wildFood(s, st.x, st.y, 8) > st.pop * 4)) continue;
-    const here = regionAt(s, st.x, st.y);
+    const here = regionAt(s, st.x, st.y), bk = s.rivers ? banks(s) : null, myBank = bk ? bankAt(s, st.x, st.y) : -1;
     let best = null;
     for (let k = 0; k < 40; k++) {
       const a = rnd(s) * Math.PI * 2, r = 10 + rnd(s) * 18;
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
       if (!inMap(x, y) || regions(s)[idx(x, y)] !== here) continue;
+      if (bk && bk[idx(x, y)] !== myBank && crossWay(s, st.x, st.y, idx(x, y)) > r * 1.5 + 6) continue; // never to a far bank that is a long way round
       const v = landValue(s, x, y, kx.techs);
       if (v <= 0) continue;
       // fresh ground with ripe berries, and not straight back to where they just were
