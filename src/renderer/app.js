@@ -190,6 +190,9 @@ async function refreshPerson() {
   if (p.partner) fam.push(`Partner: ${p.partner}`);
   if (p.mother || p.father) fam.push(`Parents: ${[p.mother, p.father].filter(Boolean).join(' & ')}`);
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
+  if (p.raised) fam.push(p.raised);
+  if (p.dowry) fam.push(p.dowry);
+  if (p.feud) fam.push(p.feud);
   if (p.children) fam.push(`Children: ${p.children}`);
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
   fam.push(`Lives in ${p.settlement} · ${p.clan}`);

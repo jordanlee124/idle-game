@@ -759,6 +759,9 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
     partner: null,
     mother: mother ? mother.id : null,
     father: father ? father.id : null,
+    // the family line runs through the father (else the mother); grandparents are remembered by name
+    line: father ? lineOf(father) : mother ? lineOf(mother) : null,
+    gp: [mother && mother.mother, mother && mother.father, father && father.mother, father && father.father].filter(Boolean),
     gen: mother ? (mother.gen || 1) + 1 : 1,
     home: mother ? mother.home : null,
     pregnantUntil: -1,
@@ -1278,7 +1281,11 @@ const tiedHome = (s, p) => p.sex === 'f' && (p.nursingUntil > s.tick || (p.pregn
 // a boy learns his father's trade from thirteen, a girl her mother's (not the priesthood or the road)
 const PRENTICE = new Set(['gatherer', 'hunter', 'fisher', 'farmer', 'herder', 'forester', 'builder', 'toolmaker', 'tailor', 'potter', 'miner', 'healer']);
 function prenticeOf(s, p) {
-  const par = byId(s, p.sex === 'm' ? p.father : p.mother);
+  let par = byId(s, p.sex === 'm' ? p.father : p.mother);
+  if (!par && p.foster) {
+    const f = byId(s, p.foster);
+    if (f && f.sex === p.sex) par = f; // an orphan learns the trade of the kin who raise them
+  }
   return par && par.job && par.settle === p.settle && PRENTICE.has(par.job) ? par.job : null;
 }
 const JOB_CODE = { gatherer: 1, hunter: 2, fisher: 3, farmer: 4, herder: 5, forester: 6, builder: 7, toolmaker: 8, healer: 9, tailor: 10, potter: 11, miner: 12, trader: 13, priest: 14 };
@@ -2765,6 +2772,225 @@ function townFireDay(s) {
     if (rnd(s) < IGNITE * (FIERY[b.type] || 1) * (winter ? 1.6 : 1) * (b.style === 'stone' ? 0.5 : 1) * (st.fireRules ? 0.6 : 1)) b.smoulder = s.tick + 1 + Math.floor(rnd(s) * DAY);
   }
 }
+// ---- households and kin ----
+// A family line runs from father to son (or through the mother where there is no father). When both
+// parents are dead or gone, a child is raised by kin: a grandmother or grandfather, a grown brother or
+// sister, an aunt or uncle, in the same place if they can, or sent to them in a place nearby. A baby
+// can be put to a nursing kinswoman's breast. A child with no kin at all is raised by the village and
+// is more likely to die young.
+const lineOf = (p) => p.line || p.father || p.mother || p.id;
+function fosterOf(s, p, near) {
+  const gp = p.gp || [];
+  let best = null, bestR = 99;
+  for (const q of near) {
+    if (q === p || q.outlaw || q.unfree) continue;
+    const a = ageYears(s, q);
+    if (a < 17 || a > 70) continue;
+    let r = gp.includes(q.id) ? 1 : (p.mother && q.mother === p.mother) || (p.father && q.father === p.father) ? 2 : (q.mother && gp.includes(q.mother)) || (q.father && gp.includes(q.father)) ? 3 : 0;
+    if (!r) continue;
+    if (q.sex === 'f' || (q.partner && byId(s, q.partner))) r -= 0.5; // a household with a woman in it
+    if (q.settle !== p.settle) r += 2; // kin far off only if there are none at home
+    if (r < bestR) {
+      best = q;
+      bestR = r;
+    }
+  }
+  return best;
+}
+const KIN_WORD = (p, q) => ((p.gp || []).includes(q.id) ? (q.sex === 'f' ? 'grandmother' : 'grandfather') : (p.mother && q.mother === p.mother) || (p.father && q.father === p.father) ? (q.sex === 'f' ? 'sister' : 'brother') : q.sex === 'f' ? 'aunt' : 'uncle');
+function fosterDay(s) {
+  const live = new Map(s.people.map((p) => [p.id, p]));
+  const byClan = new Map();
+  for (const p of s.people) if (!p.outlaw) (byClan.get(p.settle) || byClan.set(p.settle, []).get(p.settle)).push(p);
+  const told = new Set();
+  for (const p of s.people) {
+    if (p.outlaw || ageYears(s, p) >= 14) continue;
+    const m = live.get(p.mother), f = live.get(p.father);
+    if ((m && m.settle === p.settle && !m.outlaw) || (f && f.settle === p.settle && !f.outlaw)) {
+      if (p.foster) delete p.foster; // a parent is home again
+      continue;
+    }
+    const cur = p.foster && live.get(p.foster);
+    if (cur && cur.settle === p.settle && !cur.outlaw) continue;
+    const st = s.settlements[p.settle - 1];
+    if (!st || !st.pop) continue;
+    // kin at home first, then kin of the same people in the places round about
+    let near = byClan.get(p.settle) || [];
+    let q = fosterOf(s, p, near);
+    if (!q && !st.nomad) {
+      near = [];
+      for (const t of s.settlements) if (t.pop && t !== st && t.clan === st.clan && !t.nomad && Math.hypot(t.x - st.x, t.y - st.y) < 40) near.push(...(byClan.get(t.id) || []));
+      q = fosterOf(s, p, near);
+    }
+    if (!q) {
+      if (p.foster !== 0) p.orphanAt = s.tick;
+      p.foster = 0; // no kin: the village raises them
+      continue;
+    }
+    const word = KIN_WORD(p, q);
+    p.foster = q.id;
+    p.fosterWord = `${word} ${q.name}`;
+    if (q.settle !== p.settle) {
+      cancel(p);
+      p.settle = q.settle;
+      p.task = { type: 'homeward', tx: q.x, ty: q.y };
+      p.path = null;
+    }
+    p.home = q.home || p.home;
+    const dead = [p.mother, p.father].filter(Boolean)[0];
+    const key = `${dead}|${q.id}`;
+    if (!told.has(key) && (!s.peopled || isMine(kp(s, p))) && rnd(s) < 0.35) {
+      told.add(key);
+      const sibs = s.people.filter((o) => o !== p && ageYears(s, o) < 14 && ((p.mother && o.mother === p.mother) || (p.father && o.father === p.father))).length;
+      const there = q.settle === st.id ? '' : ` in ${s.settlements[q.settle - 1].name}`;
+      log(s, `${sibs ? `${p.name} and ${sibs === 1 ? 'a brother or sister' : `${sibs} brothers and sisters`}, left` : `${p.name}, left`} without father or mother, went to live with ${p.sex === 'f' || sibs ? 'their' : 'his'} ${word} ${q.name}${there}.`, 'love');
+    }
+  }
+}
+
+// Quarrels and blood feuds. Now and then a quarrel between men ends in a killing: over a field
+// boundary, a stolen sheep, a debt, a woman, or drink. Without courts the dead man's kin must avenge
+// him, and the killer's kin answer, until the families are worn out or make peace; a chief can make
+// the killer's family pay blood money instead, and courts of law try the killer, take the price from
+// his family, and outlaw him if they cannot pay. Feuding families do not marry each other.
+const KILL_RATE = 0.0016; // a man killing another in a quarrel, per grown man per year, where there is no one to judge
+const feudsOf = (s) => s.feuds || (s.feuds = []);
+const feudBetween = (s, a, b) => feudsOf(s).some((f) => (f.a === a && f.b === b) || (f.a === b && f.b === a));
+function quarrelWhy(s, c, st) {
+  const w = ['over an insult at a feast'];
+  if (c.techs.farming) w.push('over a field boundary', 'over water for the fields');
+  if (c.techs.husbandry) w.push('over a stolen sheep');
+  if (c.techs.barter) w.push('over a debt');
+  if (st.aleDay >= 0.15) w.push('in a drunken brawl', 'in a drunken brawl');
+  w.push('over a woman');
+  return pick(s, w);
+}
+// how the killing is answered: blood money, the law, or the feud
+function bloodPrice(s, killer, dead, c, st) {
+  const price = Math.round(20 + 0.5 * Math.max(dead.wealth || 0, 10));
+  const kinOf = (p) => s.people.filter((q) => q.settle && lineOf(q) === lineOf(p) && ageYears(s, q) >= 16 && !q.outlaw);
+  const payers = [killer, ...kinOf(killer).filter((q) => q !== killer)];
+  const can = payers.reduce((n, q) => n + Math.max(0, q.wealth || 0), 0);
+  const heirs = kinOf(dead).filter((q) => q.id !== dead.id);
+  const judged = c.techs.law ? 0.75 : c.techs.chiefdom ? 0.45 : 0.12;
+  if (rnd(s) < judged && (can >= price * 0.6 || !c.techs.barter)) {
+    // blood money: the killer's kin pay the dead man's kin (in a people without silver, in cattle and goods)
+    if (c.techs.barter && heirs.length) {
+      let owed = Math.min(price, can);
+      for (const q of payers) {
+        const t = Math.min(owed, Math.max(0, q.wealth || 0));
+        q.wealth -= t;
+        owed -= t;
+        if (owed <= 0) break;
+      }
+      for (const q of heirs) q.wealth = (q.wealth || 0) + Math.min(price, can) / heirs.length;
+    }
+    log(s, c.techs.law ? `The judges at ${st.name} made the kin of ${killer.name} pay ${dead.name}'s family ${c.techs.barter ? `${price} in blood money` : 'blood money in cattle and goods'}. The matter is closed.` : `The ${c.rulerTitle ? c.rulerTitle.toLowerCase() : 'elders'} of the ${c.name} made the kin of ${killer.name} pay ${dead.name}'s family blood money, and there will be no feud.`, 'info');
+    return;
+  }
+  if (c.techs.law) {
+    // the court outlaws a killer whose kin cannot pay: he runs to the woods, or abroad
+    const band = bandsOf(s).filter((b) => b.men < BAND_MAX && Math.hypot(b.x - st.x, b.y - st.y) < 60).sort((a, b) => Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
+    if (band) {
+      goOutlaw(s, killer, band);
+      band.men = (band.men || 0) + 1;
+      log(s, `${killer.name}'s kin could not pay the blood price for ${dead.name}, and the court at ${st.name} declared him an outlaw. He has run to the woods.`, 'hurt');
+      return;
+    }
+  }
+  const f = { a: lineOf(dead), b: lineOf(killer), at: st.id, n: 1, since: s.tick, last: s.tick, turn: 'a', aName: dead.name, bName: killer.name };
+  feudsOf(s).push(f);
+  log(s, `${dead.name}'s kin at ${st.name} have sworn to avenge him. A blood feud has begun between the families of ${dead.name} and ${killer.name}.`, 'war');
+}
+function feudDay(s) {
+  const winter = seasonOf(s) === 3;
+  for (const st of s.settlements) {
+    if (!st.pop || st.pop < 8) continue;
+    const c = clanOfSt(s, st);
+    const men = s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !p.outlaw && !p.unfree && ageYears(s, p) >= 17 && ageYears(s, p) <= 50);
+    if (men.length < 3) continue;
+    const q = (KILL_RATE / 4) * men.length * (c.techs.law ? 0.35 : c.techs.chiefdom ? 0.6 : 1) * (st.aleDay >= 0.15 ? 1.3 : 1) * ((st.unrest || 0) >= 50 ? 1.5 : 1) * (winter ? 0.8 : 1);
+    if (rnd(s) >= q) continue;
+    const killer = pick(s, men), dead = pick(s, men.filter((p) => p !== killer && lineOf(p) !== lineOf(killer) && !kin(s, p, killer)));
+    if (!dead) continue;
+    const why = quarrelWhy(s, c, st);
+    log(s, `${cap1(why)}, ${killer.name} killed ${dead.name} at ${st.name}.`, 'death');
+    die(s, dead, `was killed by ${killer.name} in a quarrel`);
+    bloodPrice(s, killer, dead, c, st);
+  }
+  // the feuds: a killing answers a killing, until the families make peace or are worn out
+  const fs = feudsOf(s);
+  for (let i = fs.length - 1; i >= 0; i--) {
+    const f = fs[i];
+    const st = s.settlements[f.at - 1];
+    const c = st && st.pop ? clanOfSt(s, st) : null;
+    const tired = s.tick - f.last > YEAR * 3;
+    const peace = c ? 0.03 * (c.techs.law ? 3 : c.techs.chiefdom ? 2 : 1) * (1 + 0.6 * (f.n - 1)) : 1;
+    if (!c || tired || rnd(s) < peace) {
+      fs.splice(i, 1);
+      if (c && !tired) log(s, `After ${f.n === 1 ? 'one death' : `${f.n} deaths`}, the families of ${f.aName} and ${f.bName} at ${st.name} made peace${c.techs.chiefdom ? ` before the ${c.rulerTitle ? c.rulerTitle.toLowerCase() : 'elders'}` : ' at the elders\' fire'}, and the feud is over.`, 'info');
+      continue;
+    }
+    if (rnd(s) >= 0.07 * (c.techs.law ? 0.4 : c.techs.chiefdom ? 0.7 : 1)) continue;
+    // the side whose turn it is takes its revenge on a man of the other line
+    const [avenge, on] = f.turn === 'a' ? [f.a, f.b] : [f.b, f.a];
+    const grown = (line) => s.people.filter((p) => lineOf(p) === line && p.sex === 'm' && !p.unfree && ageYears(s, p) >= 16 && ageYears(s, p) <= 60 && p.settle && Math.hypot(stOf(s, p).x - st.x, stOf(s, p).y - st.y) < 40);
+    const by = grown(avenge).filter((p) => !p.outlaw), targets = grown(on);
+    if (!by.length || !targets.length) continue;
+    const k = pick(s, by), v = targets.find((p) => p.name === (f.turn === 'a' ? f.bName : f.aName)) || pick(s, targets);
+    f.n++;
+    f.last = s.tick;
+    f.turn = f.turn === 'a' ? 'b' : 'a';
+    log(s, `${k.name} killed ${v.name} at ${stOf(s, v).name} in the feud between the families of ${f.aName} and ${f.bName}.${f.n >= 4 ? ' The feud has taken ' + f.n + ' lives.' : ''}`, 'war');
+    die(s, v, `was killed by ${k.name} in a blood feud`);
+  }
+}
+
+// What passes at a wedding. Where people plough, the bride's family gives a dowry, which goes with
+// her to her new household, and a poor man's daughter marries late or not at all. Where people hoe
+// their fields or keep herds, the groom's family pays a bride price to hers, and a poor young man must
+// wait. Foragers give neither. (Only where people own things: from Barter on.)
+const customOf = (c) => (!c.techs.barter || !c.techs.farming ? null : c.techs.plough ? 'dowry' : 'bridewealth');
+const familyWealth = (s, p) => (p.wealth || 0) + [p.father, p.mother].reduce((n, id) => { const q = id && byId(s, id); return n + (q ? q.wealth || 0 : 0); }, 0);
+function marryOdds(s, p) {
+  const c = kp(s, p), cus = customOf(c);
+  if (!cus || (cus === 'dowry') !== (p.sex === 'f')) return 1;
+  const st = p.settle && s.settlements[p.settle - 1];
+  return st && st.midWealth > 0 && familyWealth(s, p) < st.midWealth * 0.5 ? 0.65 : 1;
+}
+function weddingGifts(s, bride, groom) {
+  const c = kp(s, groom), cus = customOf(c);
+  if (!cus) return;
+  if (cus === 'dowry') {
+    const payer = [bride.father, bride.mother].map((id) => id && byId(s, id)).filter((q) => q && (q.wealth || 0) > 2).sort((a, b) => b.wealth - a.wealth)[0];
+    if (!payer) return;
+    const d = Math.round(payer.wealth * 0.25);
+    payer.wealth -= d;
+    bride.wealth = (bride.wealth || 0) + d;
+    bride.dowry = d;
+    if (d >= 60 && rnd(s) < 0.4) log(s, `${bride.name}, daughter of ${payer.name}, brought a dowry of ${d} to her marriage with ${groom.name}.`, 'love');
+  } else {
+    const payer = [groom.father, groom.mother].map((id) => id && byId(s, id)).filter((q) => q && (q.wealth || 0) > 2).sort((a, b) => b.wealth - a.wealth)[0] || ((groom.wealth || 0) > 2 ? groom : null);
+    if (!payer) return;
+    const b = Math.round(payer.wealth * 0.15);
+    const to = [bride.father, bride.mother].map((id) => id && byId(s, id)).find(Boolean) || bride;
+    payer.wealth -= b;
+    to.wealth = (to.wealth || 0) + b;
+    groom.bridePrice = bride.bridePrice = b;
+    if (b >= 40 && rnd(s) < 0.4) log(s, `${groom.name}'s family paid a bride price of ${b} for ${bride.name}.`, 'love');
+  }
+}
+function kinDay(s) {
+  // what a family of middling means has, in each place: the measure of a rich or a poor match
+  for (const st of s.settlements) {
+    if (!st.pop || !customOf(clanOfSt(s, st))) continue;
+    const w = s.people.filter((p) => p.settle === st.id && ageYears(s, p) >= 30).map((p) => p.wealth || 0).sort((a, b) => a - b);
+    st.midWealth = w.length ? w[Math.floor(w.length / 2)] : 0;
+  }
+  fosterDay(s);
+  feudDay(s);
+}
+
 // ---- wolves ----
 // Wolves live where the deer are and the land is wild. They come down on the flocks, worst in a hard
 // winter, unless herders watch them; now and then a herd boy out alone with the sheep does not come
@@ -8331,9 +8557,9 @@ function dailyEvents(s) {
   const royal = new Set();
   for (const c of livingClans(s)) if (c.techs.chiefdom && c.ruler) for (const p of houseOf(s, c)) if (p.id !== c.ruler) royal.add(p.id);
   for (const p of single) {
-    if (p.partner || rnd(s) > 0.08 * (reboundAt(s, p) ? 1.8 : 1)) continue;
+    if (p.partner || rnd(s) > 0.08 * (reboundAt(s, p) ? 1.8 : 1) * marryOdds(s, p)) continue;
     if (royal.has(p.id) && ageYears(s, p) < 24 && rnd(s) < 0.85) continue;
-    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12;
+    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12 && !(s.feuds && s.feuds.length && feudBetween(s, lineOf(p), lineOf(q)));
     // farming folk mostly married out of their own village: a match is sought in the places nearby
     // first (among a neighbouring people too, if they are at peace), and the bride goes to her
     // husband's village. Kin ties grow between the places, and between the peoples
@@ -8379,6 +8605,8 @@ function dailyEvents(s) {
     if (match) {
       p.partner = match.id;
       match.partner = p.id;
+      if (p.sex === 'f') weddingGifts(s, p, match);
+      else weddingGifts(s, match, p);
       // a new couple needs its own hut unless one of them already owns one
       const owned = s.buildings.find((b) => b.built && (b.owner === p.id || b.owner === match.id));
       p.home = match.home = owned ? owned.id : null;
@@ -8507,13 +8735,17 @@ function dailyEvents(s) {
       const st = stOf(s, p);
       if (st.food / Math.max(1, st.pop) < 3 || p.lean > s.tick - DAY) h *= 1.6; // hungry mothers, thin milk
       // a baby whose mother has died needs another woman's milk, or a goat's
-      if (a < 2 && !byId(s, p.mother)) h *= kx.techs.husbandry ? 2 : 3.5;
+      if (a < 2 && !byId(s, p.mother)) {
+        const nurse = p.foster && byId(s, p.foster);
+        h *= nurse && nurse.sex === 'f' && nurse.nursingUntil > s.tick ? 1.3 : kx.techs.husbandry ? 2 : 3.5; // a kinswoman with milk of her own
+      }
       if (healers.has(p.settle)) h *= 0.9;
       // a grandmother close by feeds and minds the small ones while their mother works
       h *= granny(s, p) ? 0.9 : 1.05;
       if (stOf(s, p).poorDiet) h *= 1.12;
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
+    if (a < 14 && p.foster === 0) h *= 1.4; // nobody's child
     h *= Math.pow(0.85, lvl(s, 'health'));
     // a big place's fouled water and dirt kill more of everyone, the young above all, until it has
     // wells and aqueducts (its crowd diseases are counted on their own)
@@ -8588,6 +8820,7 @@ function dailyEvents(s) {
   sicknessDay(s);
   townFireDay(s);
   wolfDay(s);
+  kinDay(s);
   lodeDay(s);
   steppeDay(s);
   diplomacyDay(s);
@@ -10038,7 +10271,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, burned: t.burned || 0, burning: !!t.blaze, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -10068,7 +10301,10 @@ function personView(s, p) {
     sick: p.sick ? DISEASES[p.sick.k].name : null,
     had: Object.keys(p.immune || {}).filter((k) => DISEASES[k]).map((k) => DISEASES[k].name),
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
-    owes: Math.round(owedOf(p)), bound: (() => { const q = p.bond && byId(s, p.bond); return q ? q.name : null; })(),
+    owes: Math.round(owedOf(p)),
+    raised: p.foster ? `Raised by ${p.sex === 'f' ? 'her' : 'his'} ${p.fosterWord || 'kin'}` : p.foster === 0 && ageYears(s, p) < 14 ? 'An orphan with no kin, raised by the village' : null,
+    dowry: p.dowry ? `Brought a dowry of ${p.dowry}` : p.bridePrice ? (p.sex === 'm' ? `Paid a bride price of ${p.bridePrice}` : `Her family received a bride price of ${p.bridePrice}`) : null,
+    feud: (() => { const f = s.feuds && s.feuds.find((f) => f.a === lineOf(p) || f.b === lineOf(p)); return f ? `${p.sex === 'f' ? 'Her' : 'His'} family is in a blood feud (the killing of ${f.a === lineOf(p) ? f.aName : f.bName}): ${f.n} dead so far` : null; })(), bound: (() => { const q = p.bond && byId(s, p.bond); return q ? q.name : null; })(),
     land: (() => {
       let n = 0;
       if (s.fieldOwner) for (const k in s.fieldOwner) if (s.fieldOwner[k] === p.id && s.tiles[+k] === T.FIELD) n++;
