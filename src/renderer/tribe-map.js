@@ -682,6 +682,68 @@ const TribeMap = (() => {
         circle(cx, cy - s * 0.05, s * 0.09, '#3a2a1a');
         return;
       }
+      case 'barrow': { // a long grassy mound with a forecourt of great stones at its east end
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.beginPath();
+        ctx.ellipse(cx + s * 0.15, cy + s * 0.2, s * 1.35, s * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#6e8a48';
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, s * 1.35, s * 0.48, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#87a55a';
+        ctx.beginPath();
+        ctx.ellipse(cx - s * 0.1, cy - s * 0.12, s * 1.05, s * 0.24, 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (const [dx, dy] of [[1.3, -0.35], [1.45, 0], [1.3, 0.35]]) {
+          rect(cx + dx * s - s * 0.09 + s * 0.05, cy + dy * s - s * 0.14 + s * 0.06, s * 0.18, s * 0.28, 'rgba(0,0,0,0.3)');
+          rect(cx + dx * s - s * 0.09, cy + dy * s - s * 0.14, s * 0.18, s * 0.28, '#a9a59a');
+        }
+        return;
+      }
+      case 'mound': { // a chief's round barrow, ringed by its ditch
+        ctx.strokeStyle = 'rgba(60,50,30,0.35)';
+        ctx.lineWidth = Math.max(1, s * 0.1);
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * 1.05, 0, Math.PI * 2);
+        ctx.stroke();
+        circle(cx + s * 0.14, cy + s * 0.18, s * 0.85, 'rgba(0,0,0,0.25)');
+        circle(cx, cy, s * 0.85, '#6e8a48');
+        circle(cx - s * 0.18, cy - s * 0.2, s * 0.45, '#87a55a');
+        return;
+      }
+      case 'henge': { // a bank and ditch round a great ring of standing stones, lintels across some, an altar stone
+        ctx.strokeStyle = 'rgba(70,62,40,0.45)'; // the ditch
+        ctx.lineWidth = Math.max(1, s * 0.12);
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * 1.42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(150,160,95,0.75)'; // the grassed bank
+        ctx.lineWidth = Math.max(1, s * 0.2);
+        ctx.beginPath();
+        ctx.arc(cx, cy, s * 1.6, 0, Math.PI * 2);
+        ctx.stroke();
+        const n = 12;
+        for (let k = 0; k < n; k++) {
+          const a = (k / n) * Math.PI * 2;
+          const px = cx + Math.cos(a) * s * 1.05, py = cy + Math.sin(a) * s * 1.05;
+          rect(px - s * 0.12 + s * 0.08, py - s * 0.22 + s * 0.1, s * 0.24, s * 0.4, 'rgba(0,0,0,0.35)');
+          rect(px - s * 0.12, py - s * 0.22, s * 0.24, s * 0.4, '#8f8a7e');
+          rect(px - s * 0.12, py - s * 0.22, s * 0.24, s * 0.1, '#aaa497');
+          if (k % 3 === 0) { // a lintel to the next stone
+            const a2 = ((k + 1) / n) * Math.PI * 2, qx = cx + Math.cos(a2) * s * 1.05, qy = cy + Math.sin(a2) * s * 1.05;
+            ctx.strokeStyle = '#7d786c';
+            ctx.lineWidth = Math.max(1, s * 0.12);
+            ctx.beginPath();
+            ctx.moveTo(px, py - s * 0.2);
+            ctx.lineTo(qx, qy - s * 0.2);
+            ctx.stroke();
+          }
+        }
+        rect(cx - s * 0.26 + s * 0.06, cy - s * 0.1 + s * 0.06, s * 0.52, s * 0.2, 'rgba(0,0,0,0.3)');
+        rect(cx - s * 0.26, cy - s * 0.1, s * 0.52, s * 0.2, '#8f8a7e');
+        return;
+      }
       case 'monastery': { // a cloister round a green garth, the church along one side, a bell tower
         const w = s * 2.4;
         shadow(w, w);
@@ -1600,7 +1662,7 @@ const TribeMap = (() => {
       roofSnow(b, 0, 0, s);
     } else {
       drawCivic(b, 0, 0, s, t);
-      roofSnow(b, 0, 0, s);
+      if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge') roofSnow(b, 0, 0, s);
     }
     ctx.restore();
   }
