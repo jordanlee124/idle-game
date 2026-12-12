@@ -2738,20 +2738,175 @@ function startBattle(s, r, x, y) {
   }
 }
 // raiders who win set a few roofs alight on their way out
-function burnSome(s, to, x, y, n) {
-  const homes = s.buildings.filter((b) => b.built && b.settle === to.id && (!b.type || b.type === 'hut')).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
-  for (const b of homes.slice(0, n)) b.fire = s.tick + Math.floor(DAY * 0.3);
+function burnSome(s, to, x, y, n, why = 'raid') {
+  const homes = s.buildings.filter((b) => b.built && !b.fire && b.settle === to.id && (!b.type || b.type === 'hut')).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+  for (const b of homes.slice(0, n)) catchFire(s, b, why);
   return Math.min(n, homes.length);
 }
-function fireDay(s) {
+// ---- fire in the town ----
+// Every hearth, oven, kiln and forge could set a roof alight. In a village the houses stand apart and
+// a fire takes one home; in a crowded town of thatch and timber it leaps from roof to roof, downwind,
+// faster in a dry summer or a drought, while the neighbours run with buckets to beat it out (fewer of
+// them at night, when it is found late). Stone walls and slate hardly burn. Those asleep in a house
+// that catches may not wake. After a great fire a people with laws makes rules: hearths covered at the
+// curfew bell, buckets at every door, no thatch inside the town; and what burned is built again in
+// the new way.
+const IGNITE = 0.0012; // a building catching fire, per day: about one in two hundred a year
+const SPREAD = { hide: 0.08, mud: 0.07, stone: 0.05 }; // a burning roof setting a neighbour's alight, per check (20 ticks): stone houses still have timber floors and roofs
+const SPREAD_R = 3.3, BURN_TIME = Math.floor(DAY * 0.25), GREAT_FIRE = 10;
+const FIERY = { forge: 3, kiln: 3 }; // the fires that were always lit
+const windOf = (s) => hash(Math.floor(s.tick / (DAY / 2)), 977, s.seed) * Math.PI * 2; // the wind turns twice a day
+function townFireDay(s) {
+  const winter = seasonOf(s) === 3; // every hearth lit all day
   for (const b of s.buildings) {
-    if (!b.fire || s.tick < b.fire) continue;
-    // burnt out: only the blackened ground is left, and it has to be built again
+    if (!b.built || b.fire || b.smoulder) continue;
+    const st = s.settlements[b.settle - 1];
+    if (!st || !st.pop || st.nomad || st.steppe) continue;
+    if (rnd(s) < IGNITE * (FIERY[b.type] || 1) * (winter ? 1.6 : 1) * (b.style === 'stone' ? 0.5 : 1) * (st.fireRules ? 0.6 : 1)) b.smoulder = s.tick + 1 + Math.floor(rnd(s) * DAY);
+  }
+}
+// ---- wolves ----
+// Wolves live where the deer are and the land is wild. They come down on the flocks, worst in a hard
+// winter, unless herders watch them; now and then a herd boy out alone with the sheep does not come
+// home. As the woods are cleared and the deer hunted out the wolves go too, and a people with chiefs
+// puts a price on wolf heads once they have cost it dear.
+const WOLF_RAID = 0.6; // chance a day of wolves at a flock where the land is as wild as it gets
+function wolvesAt(s, x, y) {
+  const g = gameOf(s);
+  let w = 0, n = 0;
+  const bx0 = Math.floor(x / CHB), by0 = Math.floor(y / CHB);
+  for (let by = by0 - 2; by <= by0 + 2; by++)
+    for (let bx = bx0 - 2; bx <= bx0 + 2; bx++) {
+      if (bx < 0 || by < 0 || bx >= CW || by >= CH) continue;
+      w += g[by * CW + bx];
+      n++;
+    }
+  return n ? Math.min(1, w / n / 8) : 0;
+}
+function wolfDay(s) {
+  const sn = seasonOf(s), harsh = weatherNow(s) === 'harsh';
+  s.wolfSeen = (s.wolfSeen || []).filter((w) => w[3] > s.tick);
+  for (const st of s.settlements) {
+    if (!st.pop || !(st.herd > 0)) continue;
+    const at = grazeAt(s, st) || st; // where the flocks are today: the summer pasture is wilder
+    const w = wolvesAt(s, at.x, at.y) * (st.bounty ? 0.4 : 1);
+    st.wolves = +w.toFixed(2);
+    const care = st.care || 0;
+    const q = WOLF_RAID * w * w * (sn === 3 ? (harsh ? 3 : 2) : sn === 2 ? 1.2 : 0.6) * (1 - 0.7 * care);
+    if (rnd(s) >= q) continue;
+    // a raid on the flock: the fewer watching, the more are killed
+    const f = Math.min(0.4, 0.04 + 0.2 * rnd(s) * (1.3 - care));
+    const n = Math.max(1, Math.round(st.herd * f));
+    const was = st.flockLoss && st.flockLoss.until > s.tick ? st.flockLoss.f : 0;
+    st.flockLoss = { f: Math.min(0.5, was + f), until: s.tick + YEAR / 2 }; // fewer to milk and kill until the lambs grow
+    st.wolfKills = (st.wolfKills || 0) + n;
+    const ox = at.x + 0.5 + (rnd(s) - 0.5) * 6, oy = at.y + 0.5 + (rnd(s) - 0.5) * 6;
+    s.wolfSeen.push([+ox.toFixed(1), +oy.toFixed(1), 2 + Math.floor(rnd(s) * 3), s.tick + Math.floor(DAY * 0.35)]);
+    const animals = clanOfSt(s, st).techs.weaving ? 'sheep' : 'goats';
+    // a child minding the flock alone
+    const boy = sn === 3 && rnd(s) < 0.06 * (1 - care) && s.people.find((p) => p.settle === st.id && p.task && p.task.type === 'herd' && p.task.child);
+    if (boy) {
+      log(s, `Wolves came down on the ${animals} of ${st.name}${harsh ? ' in the hard winter' : ''}, and ${boy.name}, who was minding them, never came home.`, 'hurt');
+      die(s, boy, 'was taken by wolves while minding the flock');
+    } else if (!(st.wolfLogged > s.tick - YEAR) && (n >= 3 || harsh)) {
+      st.wolfLogged = s.tick;
+      log(s, `Wolves came down on the ${animals} of ${st.name}${harsh ? ' in the hard winter' : sn === 3 ? ' in the winter dark' : ' in the night'} and killed ${n}.`, 'hurt');
+    }
+    const c = clanOfSt(s, st);
+    if (!st.bounty && c.techs.chiefdom && st.wolfKills >= 12) {
+      st.bounty = true;
+      log(s, `The ${c.name} put a price on wolf heads, and the hunters of ${st.name} go out after them. The wolves will be fewer round ${st.name} now.`, 'info');
+    }
+  }
+}
+function catchFire(s, b, why) {
+  b.fire = s.tick + BURN_TIME;
+  const st = s.settlements[b.settle - 1];
+  if (!st || !st.pop) return;
+  const bz = st.blaze || (st.blaze = { at: s.tick, n: 0, dead: 0, food: 0, first: why || b.type || 'hut', night: s.tick % DAY >= DAY * NIGHT_START });
+  bz.n++;
+  bz.until = Math.max(bz.until || 0, b.fire);
+  if (b.type === 'granary') {
+    // the grain in the granary burns with it
+    const lost = st.food * 0.3;
+    st.food -= lost;
+    st.grain = Math.min(st.grain || 0, st.food);
+    bz.food += Math.round(lost);
+  }
+  if (b.type === 'forge') st.tools = (st.tools || 0) * 0.95;
+  // those asleep inside may not wake in time
+  const night = s.tick % DAY >= DAY * NIGHT_START;
+  for (const p of [...s.people]) {
+    if (p.home !== b.id || Math.hypot(p.x - b.x, p.y - b.y) > 2.5) continue;
+    const a = ageYears(s, p);
+    if (rnd(s) < (night ? 0.05 : 0.006) * (a < 5 || a > 65 ? 2 : 1)) {
+      bz.dead++;
+      die(s, p, `was killed in the fire at ${st.name}`);
+    }
+  }
+}
+function fireOver(s, st, bz) {
+  if (!st.pop) return;
+  const src = { hut: 'a hearth', forge: 'the forge', kiln: 'the kiln', raid: 'the roofs the raiders fired', riot: 'a house the rioters fired', granary: 'the granary' }[bz.first] || `the ${bz.first}`;
+  const dead = bz.dead ? `, and ${bz.dead === 1 ? 'one person' : `${bz.dead} people`} died in it` : '';
+  if (bz.n >= GREAT_FIRE) {
+    log(s, `The great fire of ${st.name}. It began at ${src}${bz.night ? ' in the night' : ''} and ran from roof to roof before the wind, and before it was beaten out ${bz.n} buildings had burned${bz.food ? ', with the grain in the granary' : ''}${dead}.`, 'hurt');
+    histMark(s, 'land', `Great fire at ${st.name}`);
+    const c = clanOfSt(s, st);
+    if (!st.fireRules && c.techs.law) {
+      st.fireRules = true;
+      log(s, `After the fire ${st.name} made rules: every hearth is covered at the curfew bell, buckets hang by every door, and no roof inside the town may be thatched again.`, 'info');
+    }
+  } else if (bz.first === 'raid' || bz.first === 'riot') {
+    if (bz.n >= 4) log(s, `The fire spread through ${st.name}: ${bz.n} buildings burned${dead}.`, 'hurt');
+  } else if (bz.n >= 2 || bz.dead || bz.food) log(s, `Fire in ${st.name}: it began at ${src}${bz.night ? ' in the night' : ''}, and ${bz.n === 1 ? 'one building' : `${bz.n} buildings`} burned before the neighbours put it out${bz.food ? ', with much of the grain' : ''}${dead}.`, 'hurt');
+  st.burned = (st.burned || 0) + bz.n;
+}
+function fireDay(s) {
+  let burning = null;
+  for (const b of s.buildings) {
+    if (b.smoulder && s.tick >= b.smoulder) {
+      delete b.smoulder;
+      if (b.built && !b.fire) catchFire(s, b, null);
+    }
+    if (!b.fire) continue;
+    if (s.tick < b.fire) {
+      (burning = burning || []).push(b);
+      continue;
+    }
+    // burnt out: only the blackened ground is left, and it has to be built again, the new way
     delete b.fire;
     b.built = false;
     b.wood = 0;
     b.work = 0;
     b.burnt = s.tick;
+    const st = s.settlements[b.settle - 1];
+    if (st && st.pop) b.style = homeStyle(clanOfSt(s, st));
+  }
+  if (burning) {
+    const wind = windOf(s), wx = Math.cos(wind), wy = Math.sin(wind);
+    const wx2 = weatherNow(s), sn = seasonOf(s);
+    const dry = wx2 === 'drought' ? 1.8 : wx2 === 'flood' ? 0.5 : sn === 1 ? 1.2 : sn === 3 ? 0.9 : 1;
+    const night = s.tick % DAY >= DAY * NIGHT_START;
+    for (const b of burning) {
+      const st = s.settlements[b.settle - 1];
+      // the neighbours with buckets: more hands in a bigger place, few at night, more with a well
+      const hands = st && st.pop ? Math.min(0.6, (0.15 + st.pop * 0.004) * (night ? 0.5 : 1) * (hasCivic(s, st, 'well') ? 1.25 : 1)) : 0;
+      for (const o of s.buildings) {
+        if (o === b || !o.built || o.fire || Math.abs(o.x - b.x) > SPREAD_R || Math.abs(o.y - b.y) > SPREAD_R) continue;
+        const d = Math.hypot(o.x - b.x, o.y - b.y);
+        if (d > SPREAD_R || d < 0.01) continue;
+        const down = ((o.x - b.x) * wx + (o.y - b.y) * wy) / d;
+        const ot = s.settlements[o.settle - 1];
+        const q = (SPREAD[o.style || 'hide'] || 0.045) * (d < 2.1 ? 1.4 : d < 2.9 ? 1 : 0.5) * (1 + 0.8 * down) * dry * (1 - hands) * (ot && ot.fireRules ? 0.6 : 1);
+        if (rnd(s) < q) catchFire(s, o, null);
+      }
+    }
+  }
+  for (const st of s.settlements) if (st.blaze && s.tick > st.blaze.until) {
+    const bz = st.blaze;
+    delete st.blaze;
+    fireOver(s, st, bz);
   }
 }
 function resolveRaid(s, r) {
@@ -4367,7 +4522,7 @@ function riot(s, st, ad, why) {
   for (const p of poor) p.wealth = (p.wealth || 0) + loot / poor.length;
   st.food *= 0.9; // trampled and spoilt
   const home = s.buildings.find((b) => b.built && b.owner === rich[0].id);
-  const burnt = burnSome(s, st, home ? home.x : st.x, home ? home.y : st.y, st.pop > 60 ? 2 : 1);
+  const burnt = burnSome(s, st, home ? home.x : st.x, home ? home.y : st.y, st.pop > 60 ? 2 : 1, 'riot');
   let dead = null;
   if (rnd(s) < 0.3) {
     dead = rich[Math.floor(rnd(s) * Math.min(rich.length, 4))];
@@ -8385,13 +8540,15 @@ function dailyEvents(s) {
     const herders = here.filter((p) => p.job === 'herder').length;
     const herdPart = c.techs.husbandry ? 0.6 : 0;
     const care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
-    st.herd = herdPart ? Math.round(Math.min(40, 4 + herders * 7 * (0.5 + care))) : 0;
+    st.herd = herdPart ? Math.round(Math.min(40, 4 + herders * 7 * (0.5 + care)) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1)) : 0;
     if (st.steppe) {
       // a horde's flocks and horses graze all round its tents
       st.herd = Math.round(Math.min(70, st.pop * 1.4));
       st.pasture = { x: Math.floor(st.x) + 3, y: Math.floor(st.y) + 2 };
     }
-    const lush = summerOn(s, st) ? 1.15 : 1; // the sweet grass of the high pastures
+    st.care = care;
+    // the sweet grass of the high pastures, and the flock the wolves have thinned
+    const lush = (summerOn(s, st) ? 1.15 : 1) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1);
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care * lush);
     dietAdd(st, 'milk', st.pop * 0.7 * herdPart * care * lush);
     dietAdd(st, 'meat', st.pop * 0.7 * (fxOf(c).passive - herdPart));
@@ -8429,6 +8586,8 @@ function dailyEvents(s) {
   capacityDay(s);
   demoDay(s);
   sicknessDay(s);
+  townFireDay(s);
+  wolfDay(s);
   lodeDay(s);
   steppeDay(s);
   diplomacyDay(s);
@@ -9879,7 +10038,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, burned: t.burned || 0, burning: !!t.blaze, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -10023,6 +10182,7 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
     buildings: s.buildings.map((b) => ({ yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
     log: s.log.slice(-40),
     extinct: s.people.length === 0,

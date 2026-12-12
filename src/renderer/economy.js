@@ -270,6 +270,9 @@ const Economy = (() => {
       if (t.mines && t.mines.length) top.appendChild(el('span', 'muted', `mines ${t.mines.join(' and ')}`));
       if (t.bronze === false) top.appendChild(el('span', 'e-short', 'no tin: copper tools, not bronze'));
       if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
+      if (t.burning) top.appendChild(el('span', 'e-short', 'on fire: the neighbours are out with buckets'));
+      if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
+      if (t.wolves && (t.wolves.n >= 0.2 || t.wolves.killed)) top.appendChild(el('span', t.wolves.thin ? 'e-short' : 'muted', `${t.wolves.n >= 0.45 ? 'many wolves' : t.wolves.n >= 0.2 ? 'wolves' : 'few wolves'} in the wild land round its pastures${t.wolves.killed ? ` · ${t.wolves.killed} of its flock killed` : ''}${t.wolves.thin ? ` · flock down ${t.wolves.thin}%` : ''}${t.wolves.bounty ? ' · a price on wolf heads' : ''}`));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));

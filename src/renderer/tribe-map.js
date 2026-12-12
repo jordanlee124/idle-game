@@ -2724,6 +2724,34 @@ const TribeMap = (() => {
       circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
     }
 
+    // wolves at a flock: a few grey shapes slinking round the edge of the pasture
+    for (const [wx, wy, n] of snap.wolves || []) {
+      for (let k = 0; k < n; k++) {
+        const ph = t * 0.6 + k * 2.1 + wx;
+        const x = sx(wx + Math.cos(ph) * (0.8 + k * 0.5)), y = sy(wy + Math.sin(ph * 0.8) * (0.6 + k * 0.4));
+        if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
+        const dir = Math.cos(ph + Math.PI / 2) > 0 ? -1 : 1;
+        circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
+        ctx.fillStyle = '#5d5953';
+        ctx.beginPath();
+        ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
+        ctx.fillStyle = '#4a4741'; // pricked ears
+        ctx.beginPath();
+        ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
+        ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
+        ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
+        ctx.fill();
+        ctx.strokeStyle = '#5d5953';
+        ctx.lineWidth = Math.max(1, s * 0.08);
+        ctx.beginPath();
+        ctx.moveTo(x - dir * s * 0.34, y);
+        ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
+        ctx.stroke();
+      }
+    }
+
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
     for (const o of list) drawPerson(o.pr, o.x, o.y, s, t);
