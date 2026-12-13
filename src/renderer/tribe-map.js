@@ -2740,7 +2740,7 @@ const TribeMap = (() => {
         ctx.fillRect(x - 1.5, y - 0.5, 3, 1.5);
         continue;
       }
-      const r = s * 0.28;
+      const r = s * 0.34;
       ctx.fillStyle = col;
       ctx.beginPath();
       ctx.ellipse(x, y, r * 1.4, r * 0.75, h(k, 93) - 0.5, 0, Math.PI * 2);
@@ -2758,8 +2758,20 @@ const TribeMap = (() => {
     // the pyre: smoke from afar, flames close up
     const fx = sx(px + 3.4), fy = sy(py - 1.2), z = Math.max(s, 5);
     if (s >= CLOSE * 0.6) {
-      ctx.fillStyle = '#4a3a2c';
-      ctx.fillRect(fx - z * 0.9, fy - z * 0.15, z * 1.8, z * 0.35);
+      // logs laid crosswise, with a dead beast heaved on top
+      ctx.strokeStyle = '#4a3a2c';
+      ctx.lineWidth = Math.max(1.5, z * 0.16);
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const d = (k - 1.5) * z * 0.28;
+        ctx.moveTo(fx - z * 0.9, fy + d * 0.5);
+        ctx.lineTo(fx + z * 0.9, fy - d * 0.5);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#5c4a3a';
+      ctx.beginPath();
+      ctx.ellipse(fx, fy - z * 0.3, z * 0.55, z * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
       for (let k = 0; k < 5; k++) circle(fx + Math.sin(t * 5 + k * 1.9) * z * 0.45, fy - z * 0.2 - Math.abs(Math.sin(t * 4 + k)) * z * 0.5, z * 0.28, k % 2 ? 'rgba(255,150,40,0.85)' : 'rgba(230,70,20,0.8)');
     }
     for (let k = 0; k < 6; k++) {

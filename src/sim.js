@@ -2163,7 +2163,11 @@ function woodsLeft(s, x, y, r = 16) {
 }
 function springFloods(s) {
   const wetYear = rnd(s) < 0.25 * climateFx(s, 'flood'); // a wet spring swells every river at once
-  if (wetYear) s.wetAt = s.tick; // and the low pastures stay sodden all summer: the rot comes after
+  // and the low pastures stay sodden all summer; now and then (a warm wet summer, the snails thick in the grass) the rot comes after
+  if (wetYear) {
+    s.wetAt = s.tick;
+    s.rotYear = hash(s.tick, 7, 4133 + (s.seed | 0)) < ROT_YEAR;
+  }
   const plain = [];
   let plainLost = 0, any = false;
   const owner = landOwner(s), f = fertOf(s);
@@ -3762,6 +3766,7 @@ const HERD_ILLS = {
   murrain: { name: 'the murrain', kill: 0.45, more: 0.35, years: 5, catching: true },
   rot: { name: 'the rot', kill: 0.15, more: 0.2, years: 2 },
 };
+const ROT_YEAR = 0.15; // of wet years, the share that bring the rot to the low pastures
 const MURRAIN_P = 0.0012; // a day, in a place with a big herd: rare, about once in a long lifetime somewhere in a grown world
 // what is left of a herd that a sickness killed, while it breeds back (1 = whole)
 function herdLeft(s, st) {
@@ -3783,7 +3788,8 @@ function herdSick(s, st, k, from, how, news) {
   const d = HERD_ILLS[k];
   st.herdIll = { k, at: s.tick, until: s.tick + Math.floor(DAY * (1 + rnd(s) * 1.2)), f: Math.min(0.9, d.kill + d.more * rnd(s)), from: from ? from.id : 0 };
   const beasts = k === 'rot' ? (clanOfSt(s, st).techs.plough || clanOfSt(s, st).techs.weaving ? 'sheep' : 'goats') : herdBeasts(s, st);
-  if (k === 'rot') log(s, `After the wet year the ${beasts} of ${st.name} have the rot: they grow thin and listless, and one after another they lie down and do not get up.`, 'hurt');
+  if (k === 'rot' && news) news.rot.push(st.name);
+  else if (k === 'rot') log(s, `After the wet year the ${beasts} of ${st.name} have the rot: they grow thin and listless, and one after another they lie down and do not get up.`, 'hurt');
   else if (!from) log(s, `The murrain has broken out among the ${beasts} of ${st.name}. The beasts stop eating, run at the nose and mouth, and die where they stand.`, 'hurt');
   else if (news) news.spread.push([from.name, st.name, beasts, how]);
   else log(s, `The murrain has spread from ${from.name} to the ${beasts} of ${st.name}${how ? ` ${how}` : ''}.`, 'hurt');
@@ -3806,7 +3812,7 @@ function herdPlagueDay(s) {
     (traded.get(t[0]) || traded.set(t[0], []).get(t[0])).push(t[1]);
     (traded.get(t[1]) || traded.set(t[1], []).get(t[1])).push(t[0]);
   }
-  const news = { spread: [], passed: [], ban: [] }; // told together at the end of the day when there are many
+  const news = { spread: [], passed: [], ban: [], rot: [] }; // told together at the end of the day when there are many
   for (const st of live) {
     const ill = st.herdIll;
     if (!ill) continue;
@@ -3842,26 +3848,28 @@ function herdPlagueDay(s) {
       news.ban.push(c.name);
     }
   }
-  herdNews(s, news);
   for (const st of live) st.herdBan = !!clanOfSt(s, st).herdBan && s.settlements.some((o) => o.herdIll && o.herdIll.k === 'murrain');
   // new outbreaks: the murrain out of nowhere (most often on the steppe and among big herds), the rot after a wet year
   for (const st of live) {
     if (st.herdIll || (st.herd || 0) < 12) continue;
     const c = clanOfSt(s, st);
     if (!c.techs.husbandry && !st.steppe) continue;
-    if (!(st.herdSafe && st.herdSafe.murrain > s.tick) && rnd(s) < MURRAIN_P * (st.herd / 30) * (st.steppe ? 3 : 1) * (sn === 1 ? 1.5 : 1)) {
+    // (rolled on a hash, not the world's dice, so that a world where nothing happens runs exactly as before)
+    if (!(st.herdSafe && st.herdSafe.murrain > s.tick) && hash(st.id, s.tick, 4111 + (s.seed | 0)) < MURRAIN_P * (st.herd / 30) * (st.steppe ? 3 : 1) * (sn === 1 ? 1.5 : 1)) {
       herdSick(s, st, 'murrain', null);
       // an old faith lights the need-fire and drives what cattle are left through the smoke
       const f = c.faith && faithById(s, c.faith);
       if (!f || f.old) needFire(s, st, c);
       continue;
     }
-    if (sn === 2 && s.wetAt && s.tick - s.wetAt < YEAR && !(st.herdSafe && st.herdSafe.rot > s.tick) && !st.steppe && waterNear(s, Math.round((grazeAt(s, st) || st).x), Math.round((grazeAt(s, st) || st).y), 6) <= 6 && rnd(s) < 0.1)
-      herdSick(s, st, 'rot', null);
+    if (sn === 2 && s.rotYear && s.wetAt && s.tick - s.wetAt < YEAR && !(st.herdSafe && st.herdSafe.rot > s.tick) && !st.steppe && waterNear(s, Math.round((grazeAt(s, st) || st).x), Math.round((grazeAt(s, st) || st).y), 6) <= 6 && hash(st.id, s.tick, 4127 + (s.seed | 0)) < 0.5)
+      herdSick(s, st, 'rot', null, null, news);
   }
+  herdNews(s, news);
 }
 function herdNews(s, news) {
   const list = (a) => (a.length <= 3 ? a.slice(0, -1).join(', ') + (a.length > 1 ? ' and ' : '') + a[a.length - 1] : `${a.slice(0, 3).join(', ')} and ${a.length - 3} more`);
+  if (news.rot.length) log(s, news.rot.length === 1 ? `After the wet year the sheep of ${news.rot[0]} have the rot: they grow thin and listless, and one after another they lie down and do not get up.` : `After the wet year the rot is in the flocks on the low pastures of ${list(news.rot)}: the sheep grow thin and listless and lie down and do not get up.`, 'hurt');
   if (news.spread.length <= 2) for (const [f, t, b, how] of news.spread) log(s, `The murrain has spread from ${f} to the ${b} of ${t}${how ? ` ${how}` : ''}.`, 'hurt');
   else log(s, `The murrain is running from herd to herd, on shared pastures, at the markets and along the drove roads: it has reached ${list(news.spread.map((x) => x[1]))}.`, 'hurt');
   if (news.passed.length <= 2) for (const [n, d, b, tenths, plough] of news.passed) log(s, `${cap1(d.name)} has passed from ${n}. It killed ${tenths === 10 ? 'all' : `${tenths} in every ten`} of its ${b}, and it will be ${d.years >= 4 ? 'years' : 'a year or two'} before the herds are what they were.${plough}`, 'hurt');
