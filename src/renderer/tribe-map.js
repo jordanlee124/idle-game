@@ -2703,7 +2703,7 @@ const TribeMap = (() => {
   function drawFlocks(s, t, far) {
     if (far >= 1) return;
     for (const st of snap.settlements) {
-      if (!st.herd || !st.pasture || !st.pop) continue;
+      if ((!st.herd && !st.herdIll) || !st.pasture || !st.pop) continue;
       const px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
       if (sx(px) < -s * 6 || sy(py) < -s * 6 || sx(px) > W + s * 6 || sy(py) > H + s * 6) continue;
       for (let k = 0; k < st.herd; k++) {
@@ -2724,6 +2724,52 @@ const TribeMap = (() => {
         ctx.fill();
         circle(x + dir * r * 1.2, y - r * 0.2, r * 0.45, cow ? '#5a3e28' : '#3a3430');
       }
+      if (st.herdIll) drawMurrain(st, px, py, s, t);
+    }
+  }
+  // a cattle plague: dead beasts lying on their sides with their legs in the air, and a pyre of
+  // carcasses burning at the edge of the pasture (and the need-fire, where an old faith lit one)
+  function drawMurrain(st, px, py, s, t) {
+    const ill = st.herdIll, dead = Math.max(2, Math.round(Math.min(18, 3 + 14 * ill.f * ill.p)));
+    for (let k = 0; k < dead; k++) {
+      const ang = h(st.id * 61 + k, 91) * Math.PI * 2, rad = 0.8 + h(st.id * 61 + k, 92) * 2.8;
+      const x = sx(px + Math.cos(ang) * rad), y = sy(py + Math.sin(ang) * rad * 0.8);
+      const col = ill.k === 'rot' ? '#cfc6b2' : st.id % 2 ? '#6e5640' : '#8a7a66';
+      if (s < CLOSE * 0.6) {
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 1.5, y - 0.5, 3, 1.5);
+        continue;
+      }
+      const r = s * 0.28;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * 1.4, r * 0.75, h(k, 93) - 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40,30,25,0.85)';
+      ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.beginPath();
+      for (let l = 0; l < 4; l++) {
+        const lx = x + (l - 1.5) * r * 0.55;
+        ctx.moveTo(lx, y - r * 0.5);
+        ctx.lineTo(lx + (l % 2 ? 1 : -1) * r * 0.15, y - r * 1.3);
+      }
+      ctx.stroke();
+    }
+    // the pyre: smoke from afar, flames close up
+    const fx = sx(px + 3.4), fy = sy(py - 1.2), z = Math.max(s, 5);
+    if (s >= CLOSE * 0.6) {
+      ctx.fillStyle = '#4a3a2c';
+      ctx.fillRect(fx - z * 0.9, fy - z * 0.15, z * 1.8, z * 0.35);
+      for (let k = 0; k < 5; k++) circle(fx + Math.sin(t * 5 + k * 1.9) * z * 0.45, fy - z * 0.2 - Math.abs(Math.sin(t * 4 + k)) * z * 0.5, z * 0.28, k % 2 ? 'rgba(255,150,40,0.85)' : 'rgba(230,70,20,0.8)');
+    }
+    for (let k = 0; k < 6; k++) {
+      const u = (t * 0.25 + k / 6) % 1;
+      circle(fx + u * z * 1.6 + Math.sin(u * 5 + st.id) * z * 0.4, fy - z * 0.6 - u * z * 4.5, z * (0.35 + u * 0.9), `rgba(70,64,58,${0.5 * (1 - u)})`);
+    }
+    if (st.needFire && s >= CLOSE * 0.6) {
+      const nx = sx(st.x + 0.5), ny = sy(st.y + 2.5);
+      circle(nx, ny, z * 1.2, 'rgba(255,140,40,0.18)');
+      for (let k = 0; k < 6; k++) circle(nx + Math.sin(t * 6 + k) * z * 0.3, ny - Math.abs(Math.sin(t * 5 + k * 2)) * z * 0.7, z * 0.3, k % 2 ? 'rgba(255,220,110,0.9)' : 'rgba(255,120,30,0.85)');
     }
   }
 
@@ -2937,7 +2983,7 @@ const TribeMap = (() => {
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.fillText(st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
         const taker = st.conquered && snap.clans[st.conquered - 1];
-        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
+        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join('  ');
         if (warn) {
           ctx.fillStyle = '#e8a070';
           ctx.fillText(warn, x, y + size + 25);

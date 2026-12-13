@@ -286,6 +286,11 @@ const Economy = (() => {
       }
       if (t.pilgrims) top.appendChild(el('span', 'muted', `${t.pilgrims.n} of its people went on pilgrimage ${t.pilgrims.now ? 'this' : 'last'} summer, to ${t.pilgrims.to}`));
       if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
+      if (t.herds) {
+        const q = t.herds, ban = q.ban ? " · strangers' beasts kept off its pastures" : '';
+        const text = q.ill ? `${q.ill} is in its herds now${q.down ? ` · ${q.down}% dead so far` : ''}` : q.down ? `herds down ${q.down}% after a cattle plague · ${q.years === 1 ? 'about a year' : `about ${q.years} years`} to breed back` : `its herds have come through ${q.times === 1 ? 'a cattle plague' : `${q.times} cattle plagues`}`;
+        top.appendChild(el('span', q.ill || q.down >= 20 ? 'e-short' : 'muted', text + ban));
+      }
       if (t.wolves && (t.wolves.n >= 0.2 || t.wolves.killed)) top.appendChild(el('span', t.wolves.thin ? 'e-short' : 'muted', `${t.wolves.n >= 0.45 ? 'many wolves' : t.wolves.n >= 0.2 ? 'wolves' : 'few wolves'} in the wild land round its pastures${t.wolves.killed ? ` · ${t.wolves.killed} of its flock killed` : ''}${t.wolves.thin ? ` · flock down ${t.wolves.thin}%` : ''}${t.wolves.bounty ? ' · a price on wolf heads' : ''}`));
       const full = t.stock.food >= t.cap * 0.95;
       top.appendChild(el('span', full ? 'e-short' : 'muted', `food ${t.stock.food.toLocaleString()} of ${t.cap.toLocaleString()} it can store${t.rot ? ` · ${t.rot} rots a day` : ''}${t.granary ? '' : ' · no granary'}`));
