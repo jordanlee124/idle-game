@@ -116,11 +116,13 @@ function genWorld(s) {
   const tiles = new Array(W * H).fill(T.GRASS);
   const res = new Array(W * H).fill(0);
   const low = new Float32Array(W * H); // how low-lying each spot is: the lakes and the sea lie in the lowest
+  const isles = s.isles ? isleSpots(s) : null;
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
       const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
       let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+      if (isles) wet = isleWet(s, isles, x, y, wet);
       low[i] = wet;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) {
@@ -137,6 +139,7 @@ function genWorld(s) {
       }
     }
   if (s.rivers) carveRivers(s, tiles, res, low);
+  if (isles) s.isles = isles.map(({ id, name, x, y, r }) => ({ id, name, x, y, r }));
   s.tiles = tiles;
   s.res = res;
   // the first pair arrive somewhere good, not at the centre of the map
@@ -159,6 +162,43 @@ function genWorld(s) {
       near++;
     }
   }
+}
+
+// ---- islands ----
+// Along one side of the land the coast falls away to the open sea, and out in it lie a few islands,
+// too far to paddle to in a dugout. Nobody lives on them until a people learns to sail: then crowded
+// coastal towns send families across to found villages there (see isleYear).
+const ISLE_SEA = 40; // how far the open sea reaches in from that side
+const ISLE_NAMES = ['Gull Isle', 'Sealholm', 'Thornay', 'Ravensey', 'Skerry Mor', 'Hollow Isle', 'Lambholm', 'Wrenay', 'Cold Isle', 'Brandsey'];
+function isleSpots(s) {
+  const sd = s.seed, h = (a, b) => hash(a, b, sd + 4601);
+  const side = h(1, 1) < 0.5 ? 0 : 1; // the west or the east
+  const n = 2 + Math.floor(h(1, 2) * 3), out = [];
+  const names = ISLE_NAMES.slice();
+  for (let k = 0; k < n; k++) {
+    const r = 7 + Math.floor(h(k, 3) * 5);
+    const d = Math.max(r + 1, 9 + Math.floor(h(k, 4) * 6)), far = Math.min(d, 28 - r);
+    const band = (H - 30) / n, y = Math.round(15 + band * k + band * (0.25 + 0.5 * h(k, 5)));
+    const x = side ? W - 1 - far : far;
+    const name = names.splice(Math.floor(h(k, 6) * names.length), 1)[0];
+    out.push({ id: k + 1, name, x, y, r, side });
+  }
+  return out;
+}
+function isleWet(s, isles, x, y, wet) {
+  const side = isles[0].side, d = side ? W - 1 - x : x;
+  if (d < ISLE_SEA) wet += Math.min(1, (ISLE_SEA - d) / 12) * 0.6;
+  for (const I of isles) {
+    const e = Math.hypot(x - I.x, y - I.y) / I.r + 0.5 * (fbm(x * 0.15, y * 0.15, s.seed + 4611 + I.id) - 0.5);
+    if (e < 1) wet = Math.min(wet, 0.4 + 0.25 * e);
+  }
+  return wet;
+}
+// the island a spot is on (or just off), if any
+function isleAt(s, x, y) {
+  if (!s.isles || !s.isles.length) return null;
+  for (const I of s.isles) if (Math.hypot(x - I.x, y - I.y) <= I.r + 3) return I;
+  return null;
 }
 
 // Rivers rise in the uplands and run down the valleys to a lake or the sea, joining as they go: brooks
@@ -625,7 +665,7 @@ function pickStart(s) {
   const cand = [];
   for (let k = 0; k < 400; k++) {
     const x = 20 + Math.floor(hash(k, 7, s.seed + 61) * (W - 40)), y = 20 + Math.floor(hash(k, 8, s.seed + 61) * (H - 40));
-    const v = landValue(s, x, y);
+    const v = isleAt(s, x, y) ? 0 : landValue(s, x, y);
     if (v > 0) cand.push({ x, y, v });
   }
   if (!cand.length) return { x: W >> 1, y: H >> 1 };
@@ -683,6 +723,7 @@ function newTribe(now = Date.now(), seed) {
     buildV: 1, // streets and roads are built by workers
     dirty: [], // tile indices changed since the renderer last synced
     rivers: true, // the land has rivers (worlds from before have only lakes and the sea)
+    isles: [], // open sea along one side, with islands out in it (worlds from before have none)
   };
   s.rng = s.seed | 0;
   genWorld(s);
@@ -728,7 +769,7 @@ function peopleTheLand(s) {
   const placed = [s.start], cand = [];
   for (let k = 0; k < 600; k++) {
     const x = 12 + Math.floor(hash(k, 17, s.seed + 63) * (W - 24)), y = 12 + Math.floor(hash(k, 18, s.seed + 63) * (H - 24));
-    const v = landValue(s, x, y);
+    const v = isleAt(s, x, y) ? 0 : landValue(s, x, y);
     if (v > 0) cand.push({ x, y, v });
   }
   cand.sort((p, q) => q.v - p.v);
@@ -4383,6 +4424,72 @@ function colonyYear(s) {
       log(s, `${col.name} on ${land.name}, ${Math.round(age)} years old and ${col.pop} strong, has thrown off the rule of the ${c.name}${weak ? ' while the realm at home was weak' : ''}. It answers to nobody over the sea now.`, 'rule');
       histMark(s, 'rule', `${col.name} broke free of the ${c.name}`);
     }
+  }
+}
+
+// The islands off the coast: once a people can sail, a crowded port sends a few families over to found
+// a village on the nearest empty island. They go with seed corn and tools and paddle the last of the
+// way in; from then on the island town is a place like any other, of the people who sent it.
+const ISLE_P = 0.12; // a year, for each empty island with a sailing people's port in reach
+const ISLE_REACH = 120;
+function isleYear(s) {
+  if (!s.isles || !s.isles.length) return;
+  for (const I of s.isles) {
+    if (s.settlements.some((t) => t.pop && !t.nomad && isleAt(s, t.x, t.y) === I)) continue;
+    let port = null, pd = ISLE_REACH;
+    for (const t of s.settlements) {
+      if (t.pop < 25 || t.nomad || t.steppe || isleAt(s, t.x, t.y)) continue;
+      const c = clanOfSt(s, t);
+      if (!c.techs.sailing) continue;
+      const d = Math.hypot(t.x - I.x, t.y - I.y);
+      if (d < pd && landingFor(s, t)) {
+        port = t;
+        pd = d;
+      }
+    }
+    if (!port) continue;
+    const c = clanOfSt(s, port), q = ISLE_P * (crowdOf(s, port) > 0.9 ? 2 : 1) * (pd < 60 ? 1.5 : 1);
+    if (hash(I.id, s.tick, 4621) >= q) continue;
+    // the best spot on the island to farm and fish from
+    let best = null;
+    for (let y = Math.floor(I.y - I.r); y <= I.y + I.r; y++)
+      for (let x = Math.floor(I.x - I.r); x <= I.x + I.r; x += 2) {
+        if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER || isleAt(s, x, y) !== I) continue;
+        const v = landValue(s, x, y, c.techs);
+        if (v > 0 && (!best || v > best.v)) best = { x, y, v };
+      }
+    if (!best) continue;
+    // a few young families
+    const couples = s.people.filter((p) => p.settle === port.id && p.sex === 'f' && p.partner && !p.unfree && ageYears(s, p) >= 18 && ageYears(s, p) <= 36)
+      .sort((a, b) => hash(a.id, s.tick, 4623) - hash(b.id, s.tick, 4623));
+    const group = new Set(), want = 8 + Math.floor(hash(I.id, s.tick, 4625) * 9);
+    for (const w of couples) {
+      if (group.size >= want) break;
+      const m = byId(s, w.partner);
+      if (!m || m.unfree || m.id === c.ruler || w.id === c.ruler) continue;
+      for (const k of [w, m, ...s.people.filter((k) => k.mother === w.id && ageYears(s, k) < 14 && k.settle === port.id)]) group.add(k);
+    }
+    if (group.size < 6) continue;
+    if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
+    const nu = foundSettlement(s, best.x, best.y, c.id, port.id);
+    nu.isle = I.id;
+    const food = Math.min(port.food * 0.3, group.size * 15), wood = Math.min(port.wood * 0.3, 10);
+    port.food -= food;
+    port.wood -= wood;
+    nu.food = food;
+    nu.wood = wood;
+    for (const p of group) {
+      p.settle = nu.id;
+      p.home = null;
+      if (p.task && p.task.type === 'hunt' && p.task.deer) p.task.deer.hunted = false;
+      p.task = null;
+    }
+    countSettlements(s);
+    (s.voyages = s.voyages || []).push({ st: port.id, isle: I.id, to: nu.id, at: s.tick, out: true, n: group.size });
+    const first = !I.by;
+    I.by = I.by || c.id;
+    log(s, `${group.size} people of the ${c.name} sailed from ${port.name} to ${I.name}${first ? ', where nobody had ever lived,' : ''} and founded ${nu.name} on the island.`, 'found');
+    histMark(s, 'found', `The ${c.name} settled ${I.name}`);
   }
 }
 
@@ -10677,6 +10784,7 @@ function dailyEvents(s) {
     bynamesYear(s);
     coinYear(s);
     colonyYear(s);
+    isleYear(s);
   }
   kinDay(s);
   readDay(s);
@@ -11230,6 +11338,7 @@ function splitSettlements(s) {
       const x = Math.floor(st.x + Math.cos(a) * r), y = Math.floor(st.y + Math.sin(a) * r);
       if (s.settlements.some((o) => Math.hypot(o.x - x, o.y - y) < 16)) continue;
       if (!canBoat(kx) && (!inMap(x, y) || regions(s)[idx(x, y)] !== regionAt(s, st.x, st.y))) continue;
+      if (!kx.techs.sailing && isleAt(s, x, y) && !isleAt(s, st.x, st.y)) continue; // the islands lie over open sea
       if (inMap(x, y) && landOwner(s)[idx(x, y)]) continue; // new places go on unclaimed land // no boats: only land they can walk to
       const v = landValue(s, x, y, kx.techs);
       if (v <= 0) continue;
@@ -12328,8 +12437,9 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    isles: (s.isles || []).map((I) => ({ name: I.name, x: I.x, y: I.y, r: I.r })),
     colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, way: w } : null; }).filter(Boolean),
-    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
+    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && s.settlements[v.to - 1], L = to && t && t.landing, w = to ? (L && L.x >= 0 && s.tick - v.at < DAY ? [[L.x + 0.5, L.y + 0.5], [to.x, to.y]] : null) : t && t.seaWay && t.seaWay.pts; return w && to ? { way: w, p: +Math.min(1, (s.tick - v.at) / DAY).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
     heroStones: (s.legends || []).map((L) => [L.x, L.y, `${L.name} ${L.ep}`]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
     // bridges and ferries: x, y, kind (0 timber, 1 stone, 2 ferry rope, 3 ferry rope with the boat), which way it runs (0 east-west, 1 north-south)
@@ -12444,5 +12554,7 @@ module.exports = {
   _herdSick: (s, st, k) => herdSick(s, st, k, null),
   _seaWay: (s, st) => seaWayOf(s, st),
   _colonyYear: (s) => colonyYear(s),
+  _isleYear: (s) => isleYear(s),
+  _isleAt: isleAt,
   _herdPlagueDay: (s) => herdPlagueDay(s),
 };

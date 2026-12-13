@@ -2590,8 +2590,23 @@ const TribeMap = (() => {
     return [way[0][0], way[0][1], 0];
   };
   function drawColonies(s, t) {
-    if (!snap || !snap.colonies) return;
+    if (!snap) return;
     ctx.save();
+    // the islands' names, out on the water like on a sea chart
+    for (const I of snap.isles || []) {
+      const x = sx(I.x), y = sy(I.y - I.r) - 6;
+      if (x < -80 || x > W + 80 || y < -20 || y > H + 40) continue;
+      ctx.font = `italic 600 ${Math.round(Math.max(11, Math.min(16, s * 1.6)))}px Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,20,40,0.55)';
+      ctx.fillText(I.name, x + 1, y + 1);
+      ctx.fillStyle = 'rgba(225,240,255,0.9)';
+      ctx.fillText(I.name, x, y);
+    }
+    if (!snap.colonies) {
+      ctx.restore();
+      return;
+    }
     const seen = new Set();
     for (const k of snap.colonies) {
       const w = k.way, key = w[0].join(',');
