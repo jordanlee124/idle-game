@@ -4253,9 +4253,10 @@ function maybeLegend(s, p, c, a, home) {
   // the stone stands on open ground at the edge of the place, where the dead are buried
   let x = p.x, y = p.y;
   if (st) for (let k = 0; k < 24; k++) {
-    const ang = hash(p.id, k, 4221) * Math.PI * 2, r = 2.5 + hash(p.id, k, 4222) * 2.5 + k * 0.1;
+    const ang = hash(p.id, k, 4221) * Math.PI * 2, r = 3 + hash(p.id, k, 4222) * 3 + k * 0.2;
     const tx = Math.floor(st.x + Math.cos(ang) * r), ty = Math.floor(st.y + Math.sin(ang) * r);
     if (!inMap(tx, ty) || (s.tiles[idx(tx, ty)] !== T.GRASS && s.tiles[idx(tx, ty)] !== T.SAND)) continue;
+    if (s.buildings.some((b) => Math.abs(b.x - tx) < 2 && Math.abs(b.y - ty) < 2) || (s.legends || []).some((q) => Math.hypot(q.x - tx, q.y - ty) < 1.5)) continue; // not on a house or another stone
     x = tx + 0.5;
     y = ty + 0.7;
     break;
