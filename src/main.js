@@ -8,7 +8,7 @@ const SAVE_EVERY_MS = 10_000;
 const PUSH_EVERY_MS = 250;
 const CATCHUP_CAP_MS = 4 * 3600 * 1000; // at most 4 hours of missed time is simulated
 const CATCHUP_SLICE_MS = 150; // work this long, then show the world and let the app breathe
-const CATCHUP_STRIDE = 4; // people act every 4th tick while catching up (about 25% faster end to end)
+const CATCHUP_STRIDE = 16; // people act every 16th tick while catching up, and the slow world jobs run less often (see THIN in sim.js)
 const CATCHUP_EXACT_MS = 15 * 60e3;
 
 let state;

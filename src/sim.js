@@ -316,18 +316,18 @@ function catchFish(s, c, x, y, want) {
 
 // Fish breed back slowly where some remain, and drift in from neighbouring water. Emptied water recovers
 // only from its edges, so a lake fished to nothing takes a long time to come back.
-function growFish(s, i) {
+function growFish(s, i, K = 1) {
   const f = s.res[i];
   if (f >= FISH_MAX) return;
   if (f >= 1) {
-    if (hash(i, s.tick, 5) < 0.02 * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4 * (1 + 0.3 * lvl(s, 'waters'))) {
+    if (hash(i, s.tick, 5) < 0.02 * K * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4 * (1 + 0.3 * lvl(s, 'waters'))) {
       s.res[i] = f + 1;
       s.dirty.push(i);
     }
     return;
   }
   const x = i % W, y = (i / W) | 0;
-  if (hash(i, s.tick, 6) > 0.01 * (1 + 0.3 * lvl(s, 'waters'))) return;
+  if (hash(i, s.tick, 6) > 0.01 * K * (1 + 0.3 * lvl(s, 'waters'))) return;
   for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     if (!inMap(x + a, y + b)) continue;
     const j = idx(x + a, y + b);
@@ -5965,7 +5965,7 @@ const ripeLeft = (r) => (r <= RIPE_KEEP ? 1 : Math.max(0, 1 - (r - RIPE_KEEP) / 
 const reapW = new WeakMap(); // the ripe fields of each place, rebuilt with every growth step
 function ripeFields(s, st) {
   let c = reapW.get(s);
-  const blk = Math.floor(s.tick / 10);
+  const blk = Math.floor(s.tick / GROW_EVERY);
   if (!c || c.blk !== blk) {
     // not built this step (a world just loaded): look over the ground
     c = { blk, by: new Map() };
@@ -9989,10 +9989,12 @@ function dailyEvents(s) {
   beliefDay(s);
   faithDay(s);
   holyDay(s);
-  rebuildHomes(s);
-  replanTowns(s);
+  // catching up, towns rebuild and re-lay their lanes every few days instead of daily
+  const relay = THINNED === 1 || dayOf(s) % THINNED === 0;
+  if (relay) rebuildHomes(s);
+  if (relay) replanTowns(s);
   clearTownFields(s);
-  ensureAccess(s);
+  if (relay) ensureAccess(s);
   roadsDay(s);
   // wildlife and plants
   // deer come near each place as often as the game around it allows
@@ -10044,6 +10046,18 @@ function planStyle(s, st) {
   st.planStyle = water && h < 0.6 ? 'linear' : capital && h < 0.5 ? 'rings' : h < 0.4 ? 'grid' : h < 0.78 ? 'organic' : 'rings';
   return st.planStyle;
 }
+// public buildings per place, counted again only when a building is added or taken away
+const civicCounts = new WeakMap();
+function civicCount(s, id) {
+  const B = s.buildings, last = B.length ? B[B.length - 1].id : 0;
+  let c = civicCounts.get(B);
+  if (!c || c.len !== B.length || c.last !== last) {
+    c = { len: B.length, last, n: new Map() };
+    for (const b of B) if (b.type && b.type !== 'hut') c.n.set(b.settle, (c.n.get(b.settle) || 0) + 1);
+    civicCounts.set(B, c);
+  }
+  return c.n.get(id) || 0;
+}
 function planOf(s, st) {
   const tier = tierOf(s, st);
   if (tier !== 'town' && tier !== 'city') return null;
@@ -10052,7 +10066,7 @@ function planOf(s, st) {
   // the streets reach only as far as the homes need: a town is laid out for the houses it has, and
   // a street is opened only when the frontage on the streets nearer the square has been taken up
   const homes = st.homes == null ? st.pop / 2.5 : st.homes;
-  const civics = s.buildings.filter((b) => b.settle === st.id && b.type && b.type !== 'hut').length;
+  const civics = civicCount(s, st.id);
   const maxR = Math.min(planRadius(s, st), 4 + Math.sqrt(homes + 4) * 1.2);
   let store = planStore.get(s);
   if (!store) planStore.set(s, (store = new Map()));
@@ -11060,7 +11074,15 @@ function historyView(s) {
 // Catching up a long absence can let people act only every STRIDE ticks, each time covering that
 // many ticks of walking and work. Everything else (hunger, health, crops, days) still runs every tick.
 let STRIDE = 1;
-const setStride = (n) => (STRIDE = Math.max(1, Math.floor(n) || 1));
+// While catching up, the slow jobs of the world (plants growing, finding building sites, towns
+// re-laying their streets) also run THIN times less often, each time covering that much more.
+const THIN = 4;
+let THINNED = 1, GROW_EVERY = 10;
+const setStride = (n) => {
+  STRIDE = Math.max(1, Math.floor(n) || 1);
+  THINNED = STRIDE > 1 ? THIN : 1;
+  GROW_EVERY = 10 * THINNED;
+};
 let cacheWorld = null;
 function step(s) {
   // caches keyed by place or search, not by world: a different world (a new one, or one loaded) starts them afresh
@@ -11083,7 +11105,7 @@ function step(s) {
   if (s.tick % 20 === 0) {
     fireDay(s);
     countSettlements(s);
-    for (const st of s.settlements) if (st.pop) {
+    if (s.tick % (20 * THINNED) === 0) for (const st of s.settlements) if (st.pop) {
       reach = regionAt(s, st.x, st.y);
       landOf = st.id; // build only inside its own borders
       planHut(s, st);
@@ -11105,31 +11127,32 @@ function step(s) {
   const wx = weatherNow(s);
   const rain = (s.rainUntil > s.tick ? 3 : 1) * GROW[seasonOf(s)] * (wx === 'drought' ? 0.25 : 1);
   // plants grow, helped by what the nearest tribe group knows
-  if (s.tick % 10 === 0) {
+  if (s.tick % GROW_EVERY === 0) {
+    const K = THINNED; // each growth step covers this many ordinary ones
     const own = ownerGrid(s);
     const soil = soilOf(s);
     const land = landOwner(s), by = new Map(), over = OVERRIPE[seasonOf(s)];
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
-      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow * (0.5 + soil[i])) {
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * K * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow * (0.5 + soil[i])) {
         s.res[i]++;
         s.dirty.push(i);
       } else if (t === T.WATER) {
-        growFish(s, i);
+        growFish(s, i, K);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       } else if (t === T.FIELD && s.res[i] >= 100) {
         // ripe grain left standing spoils, and the place it belongs to needs hands to cut it
-        const r = (s.res[i] = s.res[i] + over), o = land[i];
+        const r = (s.res[i] = s.res[i] + over * K), o = land[i];
         if (r >= 200) {
           s.res[i] = 0; // all of it lost: the stubble waits to be sown again
           s.dirty.push(i);
           if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * yieldAt(s, i % W, (i / W) | 0), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
           continue;
         }
-        if (r >= 140 && r - over < 140) s.dirty.push(i);
+        if (r >= 140 && r - over * K < 140) s.dirty.push(i);
         if (o) {
           let a = by.get(o);
           if (!a) by.set(o, (a = []));
@@ -11137,7 +11160,7 @@ function step(s) {
         }
       }
     }
-    reapW.set(s, { blk: Math.floor(s.tick / 10), by });
+    reapW.set(s, { blk: Math.floor(s.tick / GROW_EVERY), by });
     harvestCalls(s, by);
   }
   // spoilage, and food with nowhere dry and safe to keep it rots fast
