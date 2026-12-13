@@ -9,8 +9,8 @@ const History = (() => {
     ['hunger', 'Hunger and cold', '#00a888', 9],
     ['other', 'Age and other', '#5c5448', -1],
   ];
-  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪' };
-  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works' };
+  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆' };
+  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works', legend: 'Heroes and legends' };
   let data = null, range = 0, timer = null, hoverX = null;
 
   const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
@@ -256,6 +256,23 @@ const History = (() => {
       box.appendChild(r);
     }
   }
+  function legends() {
+    const box = $('hLegends');
+    box.innerHTML = '';
+    const list = (data.legends || []).slice(0, 12);
+    $('hLegHead').classList.toggle('hidden', !list.length);
+    for (const L of list) {
+      const r = document.createElement('div');
+      const d = document.createElement('span');
+      d.textContent = `Day ${L.day.toLocaleString()}`;
+      const i = document.createElement('i');
+      i.textContent = '☆';
+      const tx = document.createElement('b');
+      tx.textContent = `${L.name}, of the ${L.people}: ${{ warrior: `a warrior, first into the fight at ${L.at}`, defender: `held ${L.at} against raiders`, conqueror: `took ${L.at}`, ruler: 'a long reign', old: 'lived to a great age' }[L.kind]}${L.told ? ' · the songs have grown' : ''}`;
+      r.append(d, i, tx);
+      box.appendChild(r);
+    }
+  }
   function draw() {
     if (!data || $('hist').classList.contains('hidden')) return;
     const days = view();
@@ -270,6 +287,7 @@ const History = (() => {
     data = await window.tribe.history();
     draw();
     events();
+    legends();
   }
   function open() {
     $('hist').classList.remove('hidden');

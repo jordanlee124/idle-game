@@ -3158,6 +3158,40 @@ const TribeMap = (() => {
       circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
     }
 
+    // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
+    for (const [hx, hy, name] of snap.heroStones || []) {
+      const x = sx(hx), y = sy(hy);
+      if (x < -40 || y < -40 || x > W + 40 || y > H + 40) continue;
+      const w = s * 0.36, hgt = s * 1.15;
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.6, y + w * 0.25, w * 1.2, w * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9c9a90';
+      ctx.beginPath();
+      ctx.moveTo(x - w, y);
+      ctx.lineTo(x - w * 0.8, y - hgt);
+      ctx.quadraticCurveTo(x, y - hgt * 1.25, x + w * 0.8, y - hgt);
+      ctx.lineTo(x + w, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#a0402a'; // a band of runes painted red
+      ctx.lineWidth = Math.max(1, s * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(x - w * 0.5, y - hgt * 0.15);
+      ctx.quadraticCurveTo(x - w * 0.6, y - hgt * 0.9, x, y - hgt * 0.95);
+      ctx.quadraticCurveTo(x + w * 0.6, y - hgt * 0.9, x + w * 0.5, y - hgt * 0.15);
+      ctx.stroke();
+      if (s >= CLOSE * 0.6) {
+        ctx.font = '600 10px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillText(name, x + 1, y + w * 1.3 + 9);
+        ctx.fillStyle = '#f0e2b8';
+        ctx.fillText(name, x, y + w * 1.3 + 8);
+      }
+    }
+
     // wolves at a flock: a few grey shapes slinking round the edge of the pasture
     for (const [wx, wy, n] of snap.wolves || []) {
       for (let k = 0; k < n; k++) {

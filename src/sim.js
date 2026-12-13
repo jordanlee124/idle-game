@@ -891,7 +891,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -927,6 +927,11 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
   if (mother) {
     p.x = mother.x;
     p.y = mother.y;
+    // a child named after a hero of their people
+    if (s.legends && s.legends.length && hash(p.id, 3, 4251) < 0.05) {
+      const hs = s.legends.filter((L) => L.clan === st.clan && L.sex === sex);
+      if (hs.length) p.name = hs[Math.floor(hash(p.id, 4, 4251) * hs.length)].name;
+    }
   }
   s.people.push(p);
   peopleIndex.delete(s.people);
@@ -4105,7 +4110,7 @@ function resolveRaid(s, r) {
   if (!atk.length) return;
   const wall = wallNowOf(to);
   const help = allyHelp(s, cb, to, ca);
-  const sa = atk.length * arms(ca) * armedMul(s, ca, atk), sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) + help.str) * 1.2 * (1 + wall * 0.9) * holdOf(s, to, cb);
+  const sa = atk.length * arms(ca) * armedMul(s, ca, atk) * heroBoost(s, ca), sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * heroBoost(s, cb) + help.str) * 1.2 * (1 + wall * 0.9) * holdOf(s, to, cb);
   const won = rnd(s) < sa / (sa + sd);
   r.won = won;
   if (help.n && r.army) log(s, `The ${help.names.join(' and the ')}, allies of the ${cb.name}, sent ${help.n} men to help defend ${to.name}.`, 'war');
@@ -4117,6 +4122,8 @@ function resolveRaid(s, r) {
   };
   const lostA = kill(atk, won ? 0.08 : 0.3, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`, ca, won ? null : to);
   const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`, cb, won ? from : null);
+  if (won) creditFight(s, atk, r.army ? 2 : 1, 'warrior', to.name);
+  else creditFight(s, def, 2, 'defender', to.name);
   rel.raids++;
   to.raided = s.tick;
   if (r.army) {
@@ -4179,6 +4186,110 @@ function resolveRaid(s, r) {
     rel.t = Math.max(0, rel.t - 0.25);
     rel.truce = s.tick + DAY * 3;
     log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}`, 'war');
+  }
+}
+
+// ---- legends and heroes ----
+// Some of the dead are not forgotten. A warrior first into every fight, a defender who held the gate,
+// a chief who took town after town, a ruler who reigned for half a lifetime, someone who lived to see
+// every one of their age-mates buried: once a people has its storytellers, such a death is told of
+// for generations, and the tale grows in the telling. A hero gets a name of their own (the Bold,
+// Shield-breaker), a carved stone where they are buried, children named after them, and in the end a
+// house that claims to be descended from them. Young men who grow up on the songs fight harder.
+const LEGEND_FAME = 18, LEGEND_GAP = 25; // and a people makes a hero of at most one of its dead in a generation
+const EPITHET = {
+  warrior: ['the Bold', 'Strong-arm', 'Red-axe', 'Shield-breaker', 'the Fearless', 'Iron-hand', 'Wolf-heart'],
+  defender: ['the Steadfast', 'the Wall', 'Gate-keeper', 'the Unbowed', 'Stand-fast'],
+  conqueror: ['the Great', 'the Conqueror', 'the Hammer', 'Town-taker'],
+  ruler: { bold: 'the Bold', cautious: 'the Wary', wise: 'the Wise', greedy: 'the Grasping', pious: 'the Pious', just: 'the Just' },
+  old: ['the Old', 'Grey-head', 'the Long-lived', 'Many-winters'],
+};
+const TALL_TALE = {
+  warrior: (L) => `slew a hundred men at ${L.at} and walked home with not a scratch on ${L.him}`,
+  defender: (L) => `held the gate of ${L.at} alone for three days and three nights`,
+  conqueror: (L) => `took ${L.at} in a single night, and that the walls fell at the sound of ${L.his} horn`,
+  ruler: (L) => `reigned for a hundred years and was never once beaten`,
+  old: (L) => `lived to see a hundred and twenty winters and spoke with the first fathers`,
+};
+// a deed done: the biggest one is what they are remembered for
+function credit(s, p, n, kind, at) {
+  if (!p || p.unfree) return;
+  p.deeds = (p.deeds || 0) + n;
+  if (!p.deedKind || n >= 3 || kind === 'conqueror') {
+    p.deedKind = kind;
+    p.deedAt = at;
+  }
+}
+// after a fight: the survivors on the winning side earn something, and one stood out
+function creditFight(s, list, n, kind, at) {
+  const alive = list.filter((p) => byId(s, p.id) === p);
+  for (const p of alive) credit(s, p, n, kind, at);
+  if (alive.length) credit(s, alive[Math.floor(hash(alive.length, s.tick, 4201) * alive.length)], 3, kind, at);
+}
+const heroBoost = (s, c) => {
+  const n = (s.legends || []).filter((L) => L.clan === c.id && s.tick - L.tick < YEAR * 150 && L.kind !== 'old').length;
+  return 1 + 0.02 * Math.min(5, n);
+};
+// at a death: is this one remembered?
+function maybeLegend(s, p, c, a, home) {
+  if (p.unfree || !(c.techs.storytelling || c.techs.writing)) return;
+  let fame = p.deeds || 0, kind = p.deedKind || null;
+  const reign = c.ruler === p.id && c.techs.chiefdom && !c.regent ? (s.tick - (c.rulerSince || s.tick)) / YEAR : 0;
+  if (reign >= 30) {
+    fame += reign / 2;
+    if (!kind || kind === 'warrior' || kind === 'defender') kind = kind === 'conqueror' ? kind : 'ruler';
+  }
+  if (a >= 92) {
+    fame += 18;
+    kind = kind || 'old';
+  }
+  if (fame < LEGEND_FAME || !kind) return;
+  const L = (s.legends = s.legends || []);
+  if (L.some((q) => q.clan === c.id && s.tick - q.tick < YEAR * LEGEND_GAP)) return;
+  const ep = kind === 'ruler' ? EPITHET.ruler[c.rulerTrait] || 'the Great' : EPITHET[kind][Math.floor(hash(p.id, 5, 4211) * EPITHET[kind].length)];
+  const him = p.sex === 'f' ? 'her' : 'him', his = p.sex === 'f' ? 'her' : 'his', he = p.sex === 'f' ? 'She' : 'He';
+  const at = p.deedAt || (home && home.name) || 'home';
+  const st = home && home.pop ? home : null;
+  // the stone stands on open ground at the edge of the place, where the dead are buried
+  let x = p.x, y = p.y;
+  if (st) for (let k = 0; k < 24; k++) {
+    const ang = hash(p.id, k, 4221) * Math.PI * 2, r = 2.5 + hash(p.id, k, 4222) * 2.5 + k * 0.1;
+    const tx = Math.floor(st.x + Math.cos(ang) * r), ty = Math.floor(st.y + Math.sin(ang) * r);
+    if (!inMap(tx, ty) || (s.tiles[idx(tx, ty)] !== T.GRASS && s.tiles[idx(tx, ty)] !== T.SAND)) continue;
+    x = tx + 0.5;
+    y = ty + 0.7;
+    break;
+  }
+  const rec = { id: p.id, name: p.name, ep, kind, sex: p.sex, clan: c.id, cname: c.name, at, home: st ? st.name : null, deeds: Math.round(fame), tick: s.tick, x: +x.toFixed(1), y: +y.toFixed(1), told: 0, him, his };
+  L.push(rec);
+  if (L.length > 60) L.splice(0, L.length - 60);
+  const what = {
+    warrior: `${he} went out with the war bands more times than anyone could count, and was first into the fight at ${at}.`,
+    defender: `When the raiders came to ${at}, ${he.toLowerCase()} stood in the gap and would not give way.`,
+    conqueror: `${he} led the ${c.name} to take ${at}${(p.deeds || 0) >= 12 ? ' and more besides' : ''}.`,
+    ruler: `${he} ruled the ${c.name} for ${Math.round(reign)} years.`,
+    old: `${he} lived to ${a}, older than anyone the ${c.name} had known, and remembered things nobody else alive had seen.`,
+  }[kind];
+  log(s, `${p.name} ${ep} is dead. ${what} ${c.techs.writing ? `The scribes have written ${his} deeds down, and the ${c.name}` : `The ${c.name}`} will tell of ${him} for generations. A stone is raised over ${his} grave.`, 'legend');
+  histMark(s, 'legend', `${p.name} ${ep} died, a hero of the ${c.name}`);
+}
+// each year: the old tales grow, and a great house finds a hero among its forefathers
+function legendsYear(s) {
+  if (!s.legends || !s.legends.length) return;
+  for (const L of s.legends) {
+    const c = s.clans[L.clan - 1];
+    if (!c || !s.settlements.some((t) => t.pop && t.clan === c.id)) continue;
+    const age = (s.tick - L.tick) / YEAR;
+    if (L.told === 0 && age >= 30 && hash(L.id, s.tick, 4231) < 0.25) {
+      L.told = 1;
+      log(s, `The ${c.name} still sing of ${L.name} ${L.ep}. By now the songs say ${L.sex === 'f' ? 'she' : 'he'} ${TALL_TALE[L.kind](L)}.`, 'legend');
+      return; // one old tale a year is plenty
+    }
+    if (L.told === 1 && age >= 90 && c.techs.chiefdom && c.house && c.house !== L.name && hash(L.id, s.tick, 4241) < 0.2) {
+      L.told = 2;
+      log(s, `The house of ${c.house}, who rule the ${c.name}, now claim ${L.name} ${L.ep} as their forefather, and their bards trace the line back to ${L.his === 'her' ? 'her' : 'him'} in every hall.`, 'legend');
+      return;
+    }
   }
 }
 
@@ -4354,6 +4465,7 @@ function seaResolve(s, f, to) {
   to.seaAt = s.tick;
   to.seaRaids = (to.seaRaids || 0) + 1;
   if (!won) {
+    creditFight(s, def, 3, 'defender', to.name);
     log(s, `The men of ${to.name} drove the ${A.name} back to their ships.${lostA ? ` ${lostA} of the raiders died on the beach.` : ''}${dead.length ? ` ${dead.length} of the defenders fell.` : ''}`, 'war');
   } else {
     const food = Math.min(to.food * 0.35, f.men * 15), silver = Math.round((to.chest || 0) * 0.5);
@@ -5285,6 +5397,7 @@ function startSiege(s, r) {
 function warWon(s, r, from, to, ca, cb, how) {
   const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
   if (to.steppe) return hordeBeaten(s, to, from, ca, cb, rel);
+  if (!ca.regent) credit(s, rulerOf(s, ca), 5, 'conqueror', to.name);
   const food = Math.min(to.food * 0.4, r.party.length * 15);
   to.food -= food;
   from.food += food;
@@ -10230,6 +10343,7 @@ function dailyEvents(s) {
   townFireDay(s);
   wolfDay(s);
   herdPlagueDay(s);
+  if (s.tick % YEAR < DAY) legendsYear(s);
   kinDay(s);
   readDay(s);
   lodeDay(s);
@@ -10877,6 +10991,7 @@ function die(s, p, cause, quiet) {
       prophetTomb(s, f, home, p.name);
     }
   }
+  maybeLegend(s, p, c, a, home);
   // the house passes to the partner, or else the eldest child living in it
   for (const b of s.buildings) {
     if (b.owner !== p.id) continue;
@@ -11326,7 +11441,7 @@ function histDay(s) {
 }
 function historyView(s) {
   const h = histOf(s);
-  return { days: h.days, marks: h.marks, since: h.since, eras: ERAS, today: dayOf(s) };
+  return { days: h.days, marks: h.marks, since: h.since, eras: ERAS, today: dayOf(s), legends: (s.legends || []).slice().reverse().map((L) => ({ name: `${L.name} ${L.ep}`, people: L.cname, kind: L.kind, at: L.at, day: Math.floor(L.tick / DAY) + 1, told: L.told })) };
 }
 
 // ---------- tick ----------
@@ -11879,6 +11994,7 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    heroStones: (s.legends || []).map((L) => [L.x, L.y, `${L.name} ${L.ep}`]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
     // bridges and ferries: x, y, kind (0 timber, 1 stone, 2 ferry rope, 3 ferry rope with the boat), which way it runs (0 east-west, 1 north-south)
     bridges: s.bridges ? Object.keys(s.bridges).map((k) => {
