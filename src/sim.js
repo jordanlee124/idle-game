@@ -4191,6 +4191,201 @@ function resolveRaid(s, r) {
   }
 }
 
+// ---- lands over the sea ----
+// Once a people can sail the open sea and steer by the stars, its ships go beyond the edge of the known
+// world and find land there. A crowded realm with poor and landless families, or with people of a
+// faith it will not suffer, sends shiploads of them to found a colony: a few dozen settlers, many of
+// whom die in the first hard winters. A colony that lives sends home what its land is rich in (furs,
+// timber, salt fish, silver), fights or trades with the people who already live there, draws more
+// settlers from home, and in time, grown big and far from its masters, declares itself free. Some are
+// lost: the next ships find the houses empty.
+const FAR_LANDS = [
+  { name: 'the Fur Coast', good: 'hides', what: 'furs', natives: 0.5 },
+  { name: 'the Silver Shore', good: 'silver', what: 'silver', natives: 0.8 },
+  { name: 'the Timber Isles', good: 'wood', what: 'timber', natives: 0.3 },
+  { name: 'the Fish Banks', good: 'food', what: 'salt fish', natives: 0.2 },
+  { name: 'the Dye Coast', good: 'dye', what: 'dyes', natives: 0.6 },
+  { name: 'the Green Land', good: 'food', what: 'grain', natives: 0.4 },
+];
+const COLONY_P = 0.03; // a year, for a crowded seafaring realm
+const canColonise = (c) => !!(c.techs.sailing && c.techs.astronomy);
+// the way out to the open sea from a port: the nearest edge of the map over water (a few points to draw it)
+function seaWayOf(s, st) {
+  if (st.seaWay && st.seaWay.at > s.tick - YEAR * 20) return st.seaWay.pts ? st.seaWay : null;
+  const L = landingFor(s, st), sea = seaMask(s);
+  st.seaWay = { at: s.tick };
+  if (!L) return null;
+  let start = -1;
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (inMap(L.x + a, L.y + b) && sea[idx(L.x + a, L.y + b)]) start = idx(L.x + a, L.y + b);
+  if (start < 0) return null;
+  const prev = new Int32Array(W * H).fill(-2), q = new Int32Array(W * H);
+  let head = 0, tail = 0, end = -1;
+  q[tail++] = start;
+  prev[start] = -1;
+  while (head < tail) {
+    const j = q[head++], x = j % W, y = (j / W) | 0;
+    if (x === 0 || y === 0 || x === W - 1 || y === H - 1) {
+      end = j;
+      break;
+    }
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const k = idx(x + a, y + b);
+      if (prev[k] === -2 && sea[k]) {
+        prev[k] = j;
+        q[tail++] = k;
+      }
+    }
+  }
+  if (end < 0) return null;
+  const path = [];
+  for (let j = end; j >= 0; j = prev[j]) path.push(j);
+  path.reverse();
+  const pts = path.filter((_, i) => i % 6 === 0 || i === path.length - 1).map((j) => [(j % W) + 0.5, ((j / W) | 0) + 0.5]);
+  st.seaWay.pts = pts;
+  return st.seaWay;
+}
+// someone leaves for good: not a death, but gone from the world
+function emigrate(s, p) {
+  s.people.splice(s.people.indexOf(p), 1);
+  peopleIndex.delete(s.people);
+  for (const b of s.buildings) {
+    if (b.owner !== p.id) continue;
+    const heir = s.people.find((q) => q.home === b.id && (q.mother === p.id || q.father === p.id));
+    b.owner = heir ? heir.id : null;
+  }
+  inheritLand(s, p);
+  if (p.partner) {
+    const q = byId(s, p.partner);
+    if (q) q.partner = null;
+  }
+  s.emigrated = (s.emigrated || 0) + 1;
+}
+function sendSettlers(s, c, st, col, want) {
+  const nobles = new Set([c.ruler, c.regent, ...(c.nobles || [])]);
+  const cf = c.faith;
+  // households: the poor and landless first, and those who do not keep the faith of the realm
+  const F = s.fieldOwner || {};
+  const owns = new Set(Object.values(F));
+  const adults = s.people.filter((p) => p.settle && inClan(s, c, p) && !nobles.has(p.id) && !p.unfree && !p.outlaw && ageYears(s, p) >= 18 && ageYears(s, p) <= 40 && Math.hypot(stOf(s, p).x - st.x, stOf(s, p).y - st.y) < 60);
+  const score = (p) => (owns.has(p.id) ? 0 : 2) + ((p.wealth || 0) < 15 ? 2 : 0) + (stOf(s, p).faithClash ? 3 : 0) + hash(p.id, s.tick, 4501);
+  adults.sort((a, b) => score(b) - score(a));
+  const go = new Set();
+  for (const p of adults) {
+    if (go.size >= want) break;
+    if (go.has(p.id)) continue;
+    go.add(p.id);
+    const q = p.partner && byId(s, p.partner);
+    if (q && inClan(s, c, q) && !nobles.has(q.id)) go.add(q.id);
+    for (const k of s.people) if ((k.mother === p.id || k.father === p.id) && ageYears(s, k) < 14 && k.settle) go.add(k.id);
+  }
+  const list = s.people.filter((p) => go.has(p.id));
+  const faithful = list.filter((p) => stOf(s, p).faithClash).length;
+  for (const p of list) emigrate(s, p);
+  col.pop += list.length;
+  col.sent += list.length;
+  (s.voyages = s.voyages || []).push({ st: st.id, col: col.id, at: s.tick, out: true, n: list.length });
+  return { n: list.length, faithful };
+}
+function colonyYear(s) {
+  s.colonies = s.colonies || [];
+  s.voyages = (s.voyages || []).filter((v) => s.tick - v.at < DAY * 3);
+  // new colonies
+  for (const c of livingClans(s)) {
+    if (!canColonise(c) || !isState(c) || c.steppe) continue;
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
+    const pop = mine.reduce((n, t) => n + t.pop, 0);
+    if (pop < 100) continue;
+    const ports = mine.filter((t) => t.pop >= 20 && seaWayOf(s, t)).sort((a, b) => b.pop - a.pop);
+    if (!ports.length) continue;
+    const crowd = mine.reduce((n, t) => n + crowdOf(s, t) * t.pop, 0) / pop, clash = mine.some((t) => t.faithClash);
+    const have = s.colonies.filter((k) => k.clan === c.id && k.state !== 'lost' && k.state !== 'free').length;
+    const q = COLONY_P * (c.techs.compass ? 2 : 1) * (crowd > 0.9 ? 2 : 1) * (clash ? 1.5 : 1) / (1 + have * 2);
+    if (have >= 3 || hash(c.id, s.tick, 4511) >= q) continue;
+    const port = ports[0];
+    const lands = (s.farLands = s.farLands || []);
+    let land = lands.length && hash(c.id, s.tick, 4521) < 0.6 ? lands[Math.floor(hash(c.id, s.tick, 4523) * lands.length)] : null;
+    let found = false;
+    if (!land) {
+      const left = FAR_LANDS.filter((L) => !lands.some((x) => x.name === L.name));
+      if (!left.length) land = lands[0];
+      else {
+        land = { ...left[Math.floor(hash(c.id, s.tick, 4525) * left.length)], id: lands.length + 1, by: c.id };
+        lands.push(land);
+        found = true;
+      }
+    }
+    const col = { id: s.colonies.length + 1, clan: c.id, cname: c.name, land: land.id, lname: land.name, name: [`New ${port.name}`, `${port.name} Haven`, `Far ${port.name}`, `Port ${port.name}`].find((n) => !s.colonies.some((k) => k.name === n)) || `New ${port.name}`, port: port.id, at: s.tick, pop: 0, sent: 0, dead: 0, state: 'young', shipped: 0, wars: 0 };
+    s.colonies.push(col);
+    const sent = sendSettlers(s, c, port, col, Math.round(Math.min(30, Math.max(8, pop * (0.06 + 0.04 * hash(c.id, s.tick, 4531))))));
+    if (sent.n < 6) {
+      s.colonies.pop();
+      continue;
+    }
+    if (found) {
+      log(s, `Ships of the ${c.name}, sailing out of ${port.name} beyond the edge of the known sea, found land: ${land.name}. Nobody had known it was there.`, 'found');
+      histMark(s, 'found', `The ${c.name} found ${land.name} over the sea`);
+    }
+    log(s, `${sent.n} settlers sailed from ${port.name} to found ${col.name} on ${land.name}${sent.faithful >= sent.n / 3 ? `, many of them people of another faith who would rather leave than bow` : ', most of them poor families with no land of their own'}.`, 'found');
+    histMark(s, 'found', `The ${c.name} founded ${col.name} over the sea`);
+  }
+  // the colonies' years
+  for (const col of s.colonies) {
+    if (col.state === 'lost') continue;
+    const c = s.clans[col.clan - 1], land = (s.farLands || []).find((L) => L.id === col.land) || FAR_LANDS[0];
+    const home = livingClans(s).includes(c) ? c : null, port = s.settlements[col.port - 1];
+    const age = (s.tick - col.at) / YEAR, h = (k) => hash(col.id, s.tick, 4540 + k);
+    // the first winters: hunger and strange fevers
+    if (age < 4) {
+      const lost = Math.round(col.pop * (0.05 + 0.3 * h(1)));
+      col.pop -= lost;
+      col.dead += lost;
+      if (lost >= col.pop * 0.25 && !col.hardTold) {
+        col.hardTold = true;
+        log(s, `A hard first winter at ${col.name}: ${lost} of the settlers died of hunger and fever before spring.`, 'hurt');
+      }
+    } else col.pop = Math.round(col.pop * (1.025 + 0.02 * h(2)) + (col.state === 'free' ? 0 : 0));
+    // the people of the land: trade, or war
+    if (col.pop > 0 && h(3) < 0.08 * land.natives) {
+      col.wars++;
+      const lost = Math.round(col.pop * (0.05 + 0.25 * h(4) * land.natives));
+      col.pop -= lost;
+      col.dead += lost;
+      log(s, `The people who lived on ${land.name} before the settlers came fell on ${col.name}${lost ? ` and killed ${lost}` : ''}. ${col.pop < 30 ? 'The settlers barely hold on.' : 'The settlers drove them off and pushed further inland.'}`, 'war');
+    }
+    if (col.pop < Math.max(4, col.sent * 0.3)) {
+      col.state = 'lost';
+      log(s, `When the next ships from ${port ? port.name : 'home'} reached ${col.name}, they found the houses empty and the fields grown over. Nobody knows what became of the settlers.`, 'hurt');
+      histMark(s, 'found', `${col.name} on ${land.name} was lost`);
+      continue;
+    }
+    if (col.state === 'free' || !home) {
+      if (col.state !== 'free') col.state = 'free';
+      continue;
+    }
+    // more settlers follow, from a crowded home
+    if (port && port.pop >= 30 && h(5) < 0.25) sendSettlers(s, c, port, col, 4 + Math.floor(h(6) * 8));
+    // what the colony sends home
+    if (col.pop >= 30 && port && port.pop) {
+      const n = Math.round(col.pop * (0.08 + 0.08 * h(7)));
+      if (land.good === 'silver') port.chest = (port.chest || 0) + n * 0.4;
+      else port[land.good] = (port[land.good] || 0) + n * (land.good === 'food' ? 4 : land.good === 'dye' ? 0.3 : 1);
+      col.shipped += n;
+      (s.voyages = s.voyages || []).push({ st: port.id, col: col.id, at: s.tick, out: false, n });
+      if (!col.cargoTold || s.tick - col.cargoTold > YEAR * 15) {
+        col.cargoTold = s.tick;
+        log(s, `Ships came home to ${port.name} from ${col.name} laden with ${land.what}. ${col.name} has ${col.pop} people now.`, 'trade');
+      }
+    }
+    // grown big and far away, a colony goes its own way
+    const weak = c.regent || coinOf(c) < 0.8 || (c.stress || []).length >= 2 || c.beatenAt > s.tick - YEAR * 3;
+    if (col.pop >= 300 && age >= 40 && h(8) < (weak ? 0.12 : 0.03)) {
+      col.state = 'free';
+      log(s, `${col.name} on ${land.name}, ${Math.round(age)} years old and ${col.pop} strong, has thrown off the rule of the ${c.name}${weak ? ' while the realm at home was weak' : ''}. It answers to nobody over the sea now.`, 'rule');
+      histMark(s, 'rule', `${col.name} broke free of the ${c.name}`);
+    }
+  }
+}
+
 // ---- clipped and debased coin ----
 // A silver coin is only as good as the silver in it. In the markets people shave slivers off the edges
 // and pass the coin on at full value; worn and clipped coin grows lighter year by year, faster where no
@@ -10481,6 +10676,7 @@ function dailyEvents(s) {
     legendsYear(s);
     bynamesYear(s);
     coinYear(s);
+    colonyYear(s);
   }
   kinDay(s);
   readDay(s);
@@ -11989,7 +12185,7 @@ function economyView(s, clanId) {
           const trade = c.econ.partners.includes(k.name);
           return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
         }),
-        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
+        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, colonies: (s.colonies || []).filter((k) => k.clan === c.id && k.state !== 'lost').map((k) => ({ name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', years: Math.round((s.tick - k.at) / YEAR) })), debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
     goods: GOODS,
   };
@@ -12132,6 +12328,8 @@ function snapshot(s) {
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, way: w } : null; }).filter(Boolean),
+    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
     heroStones: (s.legends || []).map((L) => [L.x, L.y, `${L.name} ${L.ep}`]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
     // bridges and ferries: x, y, kind (0 timber, 1 stone, 2 ferry rope, 3 ferry rope with the boat), which way it runs (0 east-west, 1 north-south)
@@ -12244,5 +12442,7 @@ module.exports = {
   _wildDay: (s) => wildDay(s),
   _seaRaidDay: (s) => seaRaidDay(s),
   _herdSick: (s, st, k) => herdSick(s, st, k, null),
+  _seaWay: (s, st) => seaWayOf(s, st),
+  _colonyYear: (s) => colonyYear(s),
   _herdPlagueDay: (s) => herdPlagueDay(s),
 };

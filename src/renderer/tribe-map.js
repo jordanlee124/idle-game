@@ -2573,6 +2573,55 @@ const TribeMap = (() => {
     ctx.fill();
     if (loot) circle(px + r * 0.2, py - r * 0.9 + bob, r * 0.45, '#c8a860'); // a sack of plunder
   }
+  // the sea road to the colonies over the sea: a dotted line out to the edge of the map, the colony's
+  // name where it leaves the map, and ships sailing out with settlers and home with cargo
+  const along = (way, f) => {
+    let tot = 0;
+    for (let i = 1; i < way.length; i++) tot += Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]);
+    let d = f * tot;
+    for (let i = 1; i < way.length; i++) {
+      const l = Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]);
+      if (d <= l || i === way.length - 1) {
+        const u = l ? Math.min(1, d / l) : 0;
+        return [way[i - 1][0] + (way[i][0] - way[i - 1][0]) * u, way[i - 1][1] + (way[i][1] - way[i - 1][1]) * u, Math.atan2(way[i][1] - way[i - 1][1], way[i][0] - way[i - 1][0])];
+      }
+      d -= l;
+    }
+    return [way[0][0], way[0][1], 0];
+  };
+  function drawColonies(s, t) {
+    if (!snap || !snap.colonies) return;
+    ctx.save();
+    const seen = new Set();
+    for (const k of snap.colonies) {
+      const w = k.way, key = w[0].join(',');
+      ctx.strokeStyle = k.free ? 'rgba(200,200,200,0.5)' : 'rgba(250,236,190,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 6]);
+      ctx.lineDashOffset = -t * 6;
+      ctx.beginPath();
+      w.forEach(([x, y], i) => (i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // the label where the road leaves the map (stacked when several share a road)
+      const [ex, ey] = w[w.length - 1], n = [...seen].filter((q) => q === key).length;
+      seen.add(key);
+      const lx = Math.max(70, Math.min(W - 70, sx(ex))), ly = Math.max(20, Math.min(H - 14, sy(ey))) + n * 14;
+      ctx.font = '600 11px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(`⛵ ${k.name} · ${k.land} · ${k.pop}${k.free ? ' · free' : ''}`, lx + 1, ly + 1);
+      ctx.fillStyle = k.free ? '#cfcfcf' : '#f0e2b8';
+      ctx.fillText(`⛵ ${k.name} · ${k.land} · ${k.pop}${k.free ? ' · free' : ''}`, lx, ly);
+    }
+    for (const [i, v] of (snap.voyages || []).entries()) {
+      const f = v.out ? v.p : 1 - v.p;
+      if (v.p >= 1) continue;
+      const [x, y, ang] = along(v.way, f);
+      drawLongship(sx(x), sy(y), v.out ? ang : ang + Math.PI, Math.max(14, s * 2.6), t, i, true, 1 - Math.max(0, (v.out ? v.p : 1 - v.p) - 0.85) / 0.15);
+    }
+    ctx.restore();
+  }
   function drawFleets(s, t, a, close) {
     if (!snap || !snap.fleets || !snap.fleets.length) return;
     ctx.save();
@@ -3117,6 +3166,7 @@ const TribeMap = (() => {
     }
     drawShielings(s, t);
     drawFleets(s, t, a, s >= CLOSE * 0.6);
+    drawColonies(s, t);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);

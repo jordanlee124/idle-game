@@ -330,6 +330,7 @@ const Economy = (() => {
     fact('Savings', c.wealth.toLocaleString());
     if (c.land) fact('Land feeds', `about ${c.land.toLocaleString()} (${c.pop.toLocaleString()} live there)`);
     fact('Trade', c.barter ? (c.coin ? 'coin' : 'barter') : 'not yet (needs Barter)');
+    if (c.colonies && c.colonies.length) fact('Over the sea', c.colonies.map((k) => `${k.name} on ${k.land}, ${k.pop} people${k.free ? ' (free now)' : ''}`).join(' · '));
     if (c.coin) fact('Coin', `${c.coinFine}% good silver${c.coinFine < 85 ? ' · clipped and worn, prices up' : ''}${c.debased ? ` · debased ${c.debased === 1 ? 'once' : `${c.debased} times`}` : ''}${c.recoined ? ` · struck anew ${c.recoined === 1 ? 'once' : `${c.recoined} times`}` : ''}`);
     fact('A trader carries', c.barter ? `${c.cap} baskets' worth` : '·');
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
