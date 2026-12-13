@@ -4191,6 +4191,61 @@ function resolveRaid(s, r) {
   }
 }
 
+// ---- clipped and debased coin ----
+// A silver coin is only as good as the silver in it. In the markets people shave slivers off the edges
+// and pass the coin on at full value; worn and clipped coin grows lighter year by year, faster where no
+// law punishes the clippers. A ruler short of silver (a greedy one, or one with a war to pay for) can
+// do worse: call in the coin and strike it again with copper mixed in, and keep the difference. Either
+// way the coin buys less: prices rise, savings are worth less, merchants from abroad weigh every
+// coin or will not take it, and the towns grumble about bad money. In the end a wise or just ruler
+// calls in all the old coin and strikes good coin again, at a cost to the treasury, and hangs a few
+// clippers to make the point.
+const CLIP_YEAR = 0.006, CLIP_LAWLESS = 0.02; // the silver a year's clipping and wear takes, with and without laws against it
+const coinOf = (c) => (c && c.techs.coinage ? (c.coinFine == null ? 1 : c.coinFine) : 1);
+function coinYear(s) {
+  for (const c of livingClans(s)) {
+    if (!c.techs.coinage) continue;
+    const seat = seatOf(s, c);
+    if (!seat) continue;
+    const was = coinOf(c);
+    let f = was * (1 - (c.techs.law ? CLIP_YEAR : CLIP_LAWLESS) * (0.5 + hash(c.id, s.tick, 4401)));
+    // a ruler short of silver debases the coin
+    const ru = rulerOf(s, c), trait = c.rulerTrait, war = c.warAt > s.tick - YEAR * 2 || (s.raids || []).some((r) => r.army && !r.done && r.clan === c.id);
+    const poor = (seat.chest || 0) < 40;
+    const q = (trait === 'greedy' ? 0.08 : 0.015) * (war ? 3 : 1) * (poor ? 2 : 1) * (c.regent ? 1.5 : 1);
+    if (ru && f > 0.45 && !(c.debasedAt > s.tick - YEAR * 8) && hash(c.id, s.tick, 4411) < q) {
+      const cut = 0.15 + 0.15 * hash(c.id, s.tick, 4421);
+      f *= 1 - cut;
+      c.debasedAt = s.tick;
+      c.debased = (c.debased || 0) + 1;
+      // the treasury keeps the silver it did not put back: a share of what everyone holds
+      let take = 0;
+      for (const p of s.people) {
+        if (!(p.wealth > 0) || !inClan(s, c, p)) continue;
+        const t = p.wealth * cut * 0.5;
+        p.wealth -= t;
+        take += t;
+      }
+      seat.chest = (seat.chest || 0) + take * 0.6;
+      const who = c.regent ? `The regent ${(regentOf(s, c) || {}).name || ''} of the ${c.name}` : `${c.rulerTitle || 'Chief'} ${fullName(s, ru)} of the ${c.name}`;
+      log(s, `${who} had the mint melt down the coin and strike it again with copper in the silver${war ? ', to pay for the war' : ''}. The new coins look the same and are worth ${cut >= 0.24 ? 'a quarter' : 'a fifth'} less, and prices are rising in every market.`, 'trade');
+      histMark(s, 'unrest', `The ${c.name} debased their coin`);
+    }
+    if (was >= 0.85 && f < 0.85 && !(c.debasedAt === s.tick)) log(s, `The coins of the ${c.name} are so worn and clipped that the merchants of ${seat.name} weigh every one, and strangers will hardly take them.`, 'trade');
+    // a great recoinage: a wise or just ruler, or a long time of bad money and angry towns
+    if (f < 0.75 && ru && !c.regent && (trait === 'wise' || trait === 'just' || (c.techs.law && hash(c.id, s.tick, 4431) < 0.15)) && (seat.chest || 0) >= 60) {
+      const cost = Math.min(seat.chest * 0.4, 30 + 120 * (1 - f));
+      seat.chest -= cost;
+      f = 1;
+      c.recoined = (c.recoined || 0) + 1;
+      const hanged = c.techs.law ? 2 + Math.floor(hash(c.id, s.tick, 4441) * 4) : 0;
+      log(s, `${c.rulerTitle || 'Chief'} ${fullName(s, ru)} called in all the old coin of the ${c.name} and struck good silver coin again, at a cost of ${Math.round(cost)} from the treasury.${hanged ? ` ${hanged} clippers were hanged at ${seat.name} as a warning.` : ''} Prices are falling back.`, 'trade');
+      histMark(s, 'rule', `The ${c.name} struck good coin again`);
+    }
+    c.coinFine = +f.toFixed(3);
+  }
+}
+
 // ---- family names ----
 // At first a person has one name, and if two share it people say whose son or daughter they mean.
 // Once a people writes things down and taxes or judges its households, the scribes need a name that
@@ -5457,6 +5512,7 @@ function launchWar(s, c, from, to, rel) {
   const seat0 = seatOf(s, c), paid = !!(c.techs.coinage && seat0 && (seat0.chest || 0) > party.length * payOfSoldier(seat0) * 2);
   s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid });
   rel.truce = s.tick + DAY * 3;
+  c.warAt = s.tick;
   const r = c.regent ? regentOf(s, c) : rulerOf(s, c);
   log(s, `${r ? `${c.regent ? 'The regent' : c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
   histMark(s, 'war', `The ${c.name} marched on ${to.name}`);
@@ -5988,7 +6044,7 @@ const owedOf = (p) => (p.loans ? Object.values(p.loans).reduce((a, b) => a + b, 
 // ruler may ease the dues first. When the ruler's own seat boils over the ruler is overthrown: the
 // ruling house loses its land to the landless and its place to a leader of the common people. A far
 // place that is angry enough breaks away.
-const GRIEF = { hunger: 'empty stores', poverty: 'living on charity', debt: 'their debts', inequality: 'the wealth of the few', burden: 'the dues they pay', fear: 'raids, outlaws and sickness', misery: 'hard lives', foreign: 'rule by strangers', faith: 'quarrels over faith' };
+const GRIEF = { hunger: 'empty stores', poverty: 'living on charity', debt: 'their debts', inequality: 'the wealth of the few', burden: 'the dues they pay', fear: 'raids, outlaws and sickness', misery: 'hard lives', foreign: 'rule by strangers', faith: 'quarrels over faith', coin: 'bad money and rising prices' };
 // ---- peoples and their ways ----
 // Everyone belongs by birth to a people: its tongue, its gods, its customs. A place that is conquered
 // keeps its own ways and resents rule by strangers, and when it can it throws them off and is a people
@@ -6072,6 +6128,7 @@ function unrestDay(s) {
     if ((st.raided && s.tick - st.raided < DAY * 2) || st.outbreak) g.fear = (st.raided && s.tick - st.raided < DAY * 2 ? 10 : 0) + (st.outbreak ? 8 : 0);
     if ((s.bands || []).some((b) => b.lastRob > s.tick - DAY * 2 && Math.hypot(b.x - st.x, b.y - st.y) < 22)) g.fear = (g.fear || 0) + 4; // outlaws on the roads
     if (st.faithClash) g.faith = 8; // two faiths, each strong, in one town
+    if (coinOf(c) < 0.85 && st.pop >= 12 && marketOf(s, st)) g.coin = Math.min(20, (0.85 - coinOf(c)) * 60 + (c.debasedAt > s.tick - YEAR * 3 ? 6 : 0)); // bad money: prices rise, wages do not
     const poorer = ad.slice().sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(ad.length / 2));
     const mood = poorer.reduce((n, p) => n + (p.content ?? 50), 0) / poorer.length;
     if (mood < 55) g.misery = (55 - mood) * 0.8;
@@ -8007,7 +8064,7 @@ function countryDay(s) {
         ba = best(B, A, true);
       }
       if (!ab || !ba) continue;
-      const v = Math.min(ab.v, ba.v, tradeCap(a) * 3, tradeCap(b) * 3) * (econStage(a) === 3 && econStage(b) === 3 ? 1.5 : 1) * (a.techs.banking && b.techs.banking ? 1.2 : 1); // coins make trade easier, and bills of exchange easier still
+      const v = Math.min(ab.v, ba.v, tradeCap(a) * 3, tradeCap(b) * 3) * (econStage(a) === 3 && econStage(b) === 3 ? 1 + 0.5 * Math.pow(Math.min(coinOf(a), coinOf(b)), 3) : 1) * (a.techs.banking && b.techs.banking ? 1.2 : 1); // coins make trade easier, and bills of exchange easier still
       if (v < 2) continue;
       const takers = tollTakers(s, a, b, A, B);
       const move = (from, to, g, cf, ct) => {
@@ -10421,6 +10478,7 @@ function dailyEvents(s) {
   if (s.tick % YEAR < DAY) {
     legendsYear(s);
     bynamesYear(s);
+    coinYear(s);
   }
   kinDay(s);
   readDay(s);
@@ -11929,7 +11987,7 @@ function economyView(s, clanId) {
           const trade = c.econ.partners.includes(k.name);
           return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
         }),
-        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
+        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
     goods: GOODS,
   };
