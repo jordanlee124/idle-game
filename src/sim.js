@@ -884,9 +884,19 @@ function foundSettlement(s, x, y, clanId, parentId) {
 const stById = (s, id) => s.settlements[id - 1];
 const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 
+// Every person has the same fields in the same order (unset ones are undefined), so the engine can
+// read them fast: people whose fields were added in different orders made the per-person loop
+// several times slower in a big world.
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet'];
+function shaped(p) {
+  const o = {};
+  for (const k of PERSON_KEYS) o[k] = p[k];
+  for (const k in p) if (!(k in o)) o[k] = p[k];
+  return o;
+}
 function addPerson(s, sex, bornTick, mother, father, settle) {
   const st = stById(s, settle || (mother && mother.settle) || 1);
-  const p = {
+  const p = shaped({
     settle: st.id,
     id: s.nextId++,
     name: makeName(s, sex),
@@ -909,7 +919,7 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
     task: null,
     carry: null,
     cause: null,
-  };
+  });
   if (mother) {
     p.x = mother.x;
     p.y = mother.y;
@@ -921,7 +931,46 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
 }
 
 function log(s, text, kind = 'info') {
+  if (s.people.length >= BUSY_WORLD && foldLine(s, text, kind)) return;
   s.log.push({ tick: s.tick, text, kind });
+  if (s.log.length > MAX_LOG) s.log.splice(0, s.log.length - MAX_LOG);
+}
+// In a big world the everyday lines (births, weddings, new homes, deaths from sickness and age) would
+// bury everything else, so they are counted through the day and told in one line when it ends.
+const BUSY_WORLD = 150;
+const FOLD = [
+  ['born', 'birth', / was born to /],
+  ['wed', 'love', / became partners\.$| married .* went to live (in|among) /],
+  ['wed', 'join', /, to marry\.$/],
+  ['homes', 'build', /'s family moved into a new /],
+];
+function foldLine(s, text, kind) {
+  const t = (s.dayTally = s.dayTally || {});
+  if (kind === 'death') {
+    const m = / died of (.+) at \d+\.$/.exec(text);
+    if (!m || /raid|siege|battle|outlaw|quarrel/.test(m[1])) return false;
+    const why = /fever in infancy|childhood fever/.test(m[1]) ? 'childhood fevers' : m[1].replace(/^(a|an) /, '');
+    (t.why = t.why || {})[why] = (t.why[why] || 0) + 1;
+    t.died = (t.died || 0) + 1;
+    return true;
+  }
+  const f = FOLD.find(([, k, re]) => k === kind && re.test(text));
+  if (!f) return false;
+  t[f[0]] = (t[f[0]] || 0) + 1;
+  return true;
+}
+function tallyLine(s) {
+  const t = s.dayTally;
+  s.dayTally = null;
+  if (!t) return;
+  const n = (k, one, many) => (t[k] ? `${t[k]} ${t[k] === 1 ? one : many}` : '');
+  const why = Object.entries(t.why || {}).sort((a, b) => b[1] - a[1]);
+  const top = why.slice(0, 3).map(([w, k]) => `${k} of ${w}`), rest = why.slice(3).reduce((a, [, k]) => a + k, 0);
+  const died = t.died ? `${t.died} died (${top.concat(rest ? [`${rest} of other causes`] : []).join(', ')})` : '';
+  const parts = [n('born', 'born', 'born'), died, n('wed', 'wedding', 'weddings'), n('homes', 'family in a new home', 'families in new homes'), n('stones', 'people met at its great stones for midsummer', 'other peoples met at their great stones for midsummer')].filter(Boolean);
+  if (!parts.length) return;
+  const txt = parts.join(', ');
+  s.log.push({ tick: s.tick - 1, text: `The day across the land: ${txt}.`, kind: 'tally' });
   if (s.log.length > MAX_LOG) s.log.splice(0, s.log.length - MAX_LOG);
 }
 
@@ -2554,10 +2603,14 @@ function beliefDay(s) {
       feasts[c.id] = (feasts[c.id] || []).concat(st.name);
     }
   }
+  // the spirit's own people are told one by one; other peoples' festivals in one line
+  const others = [];
   for (const [id, places] of Object.entries(feasts)) {
     const c = s.clans[id - 1];
-    log(s, places.length === 1 ? `The people of ${places[0]} held a harvest festival for ${c.god}.` : `The ${c.name} held harvest festivals for ${c.god} in ${places.length} places.`, 'info');
+    if (s.peopled && !isMine(c) && Object.keys(feasts).length > 3) others.push(places.length);
+    else log(s, places.length === 1 ? `The people of ${places[0]} held a harvest festival for ${c.god}.` : `The ${c.name} held harvest festivals for ${c.god} in ${places.length} places.`, 'info');
   }
+  if (others.length) log(s, `${others.length} other ${others.length === 1 ? 'people' : 'peoples'} held harvest festivals in ${others.reduce((a, b) => a + b, 0)} places.`, 'info');
   for (const p of s.people) {
     const st = stOf(s, p);
     if (!st || !st.pop) continue;
@@ -3331,7 +3384,10 @@ function hengeDay(s) {
     if (c.gatherAt > s.tick) continue;
     c.gatherAt = s.tick + DAY;
     const n = s.settlements.filter((t) => t.pop && t.clan === c.id && !t.nomad && Math.hypot(t.x - b.x, t.y - b.y) < 50).length;
-    if (rnd(s) < 0.3) log(s, `At midsummer the ${c.name} gathered at the great stones near ${st.name}${n > 1 ? ` from ${n} places` : ''}. They watched the sun rise between the stones, feasted for days, and matches were made between the villages.`, 'love');
+    if (rnd(s) < 0.3) {
+      if (s.peopled && !isMine(c) && s.people.length >= BUSY_WORLD) s.dayTally = { ...s.dayTally, stones: ((s.dayTally || {}).stones || 0) + 1 };
+      else log(s, `At midsummer the ${c.name} gathered at the great stones near ${st.name}${n > 1 ? ` from ${n} places` : ''}. They watched the sun rise between the stones, feasted for days, and matches were made between the villages.`, 'love');
+    }
   }
 }
 function townFireDay(s) {
@@ -3378,7 +3434,7 @@ function fosterDay(s) {
     if (p.outlaw || ageYears(s, p) >= 14) continue;
     const m = live.get(p.mother), f = live.get(p.father);
     if ((m && m.settle === p.settle && !m.outlaw) || (f && f.settle === p.settle && !f.outlaw)) {
-      if (p.foster) delete p.foster; // a parent is home again
+      if (p.foster) p.foster = undefined; // a parent is home again
       continue;
     }
     const cur = p.foster && live.get(p.foster);
@@ -11015,6 +11071,7 @@ function step(s) {
   eraTick++;
   const tod = s.tick % DAY;
   if (tod === 0) {
+    tallyLine(s);
     dailyEvents(s);
     histDay(s);
   }
@@ -11098,13 +11155,13 @@ function step(s) {
   }
 
   // people
+  const winter = seasonOf(s) === 3, harsh = wx === 'harsh';
   for (const p of [...s.people]) {
     // catching up in long strides: each person is looked at every few ticks, covering that many ticks at once
     if (STRIDE > 1 && (p.id + s.tick) % STRIDE) continue;
     const K = STRIDE;
     const asleep = p.task && p.task.asleep;
     const kx = kp(s, p);
-    const winter = seasonOf(s) === 3, harsh = wx === 'harsh';
     const home = stOf(s, p);
     const lit = kx.techs.fire && home.wood >= 1; // no firewood, no fire
     // without enough clothes the warmth hide working and sewing give is lost
@@ -11542,7 +11599,7 @@ function snapshot(s) {
       return [x, y, b.ferry ? (b.boat ? 3 : 2) : b.stone ? 1 : 0, dry(1, 0) + dry(-1, 0) >= dry(0, 1) + dry(0, -1) ? 0 : 1];
     }) : [],
     buildings: s.buildings.map((b) => ({ holy: holyFameOf.get(b.id) || 0, yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
-    log: s.log.slice(-40),
+    log: s.log.slice(-60),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,
   };
@@ -11577,7 +11634,7 @@ function serialize(s) {
 function restore(raw, now = Date.now()) {
   if (!raw || raw.version !== 3 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
   const s = { ...raw, dirty: [] };
-  s.people = (raw.people || []).map((p) => ({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? p.task : null }));
+  s.people = (raw.people || []).map((p) => shaped({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? p.task : null }));
   for (const p of s.people) {
     // goods a trader was carrying go back to their home stores
     if (p.carry && p.carry.kind !== 'food' && p.carry.kind !== 'wood') {

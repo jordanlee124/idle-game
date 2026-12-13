@@ -7,7 +7,11 @@ const TribeMap = (() => {
   // Three zoom phases, by pixels per tile: people (close), settlements (middle), world (far)
   const CLOSE = 13;
   const MID = 4.6;
+  const LEGEND_MAX = 8; // peoples named in the world map's legend
   const ZOOM_TARGETS = { people: 30, settlements: 8 };
+  // where the world view ends: on a big window the whole map fits at a scale above MID, and the
+  // fitted map should still read as the world view (and light the World button)
+  const midAt = () => (world ? Math.max(MID, Math.min(7, Math.min(W / world.W, H / world.H) * 1.3)) : MID);
   const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
 
   let canvas, ctx, W = 0, H = 0, dpr = 1;
@@ -511,6 +515,7 @@ const TribeMap = (() => {
   }
 
   const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36', windmill: '#c8b48a', monastery: '#b8ae98', castle: '#8d8a82', guildhall: '#d8c8a0', university: '#a8956e', cathedral: '#c8c2b2' };
+  const PLACE_NAME = { well: 'Well', shrine: 'Shrine', granary: 'Granary', kiln: 'Kiln', forge: 'Forge', hall: 'Hall', temple: 'Temple', market: 'Market', mill: 'Watermill', school: 'School', windmill: 'Windmill', monastery: 'Monastery', castle: 'Castle', guildhall: 'Guildhall', university: 'University', cathedral: 'Cathedral', barrow: 'Long barrow, a grave for the dead', mound: "Round barrow, a chief's grave", henge: 'Great stones, where a people meets at midsummer', spring: 'Holy spring', tomb: "Prophet's tomb" };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
   function roofPitched(cx, cy, w, hh, c1, c2) {
@@ -2957,10 +2962,11 @@ const TribeMap = (() => {
       ctx.fillText(c.name.toUpperCase(), sx(x), sy(y) + 26);
     }
     // legend
-    const live = snap.clans.filter((c) => c.pop > 0);
+    const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
     ctx.globalAlpha = alpha * 0.92;
     ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 190, 10, 180, 26 + live.length * 18);
+    ctx.fillRect(W - 190, 10, 180, 26 + (live.length + (more.length ? 1 : 0)) * 18);
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
@@ -2972,6 +2978,10 @@ const TribeMap = (() => {
       ctx.font = '12px Segoe UI, sans-serif';
       ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 164, 46 + k * 18);
     });
+    if (more.length) {
+      ctx.fillStyle = '#9d9282';
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 164, 46 + live.length * 18);
+    }
     ctx.restore();
   }
 
@@ -3018,7 +3028,7 @@ const TribeMap = (() => {
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
-    const far = Math.min(1, Math.max(0, (MID * 1.3 - s) / (MID * 0.5))); // 1 when fully in world view
+    const M = midAt(), far = Math.min(1, Math.max(0, (M * 1.3 - s) / (M * 0.5))); // 1 when fully in world view
     const mid = 1 - close;
 
     if (mid > 0) drawTerritories(s, mid);
@@ -3184,10 +3194,10 @@ const TribeMap = (() => {
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     const txt = follow !== null ? 'Following · click empty ground to stop'
       : s >= CLOSE ? 'People · scroll to zoom out · drag to pan · click a person'
-      : s >= MID ? 'Settlements · scroll in to see people, out for the world'
+      : s >= midAt() ? 'Settlements · scroll in to see people, out for the world'
       : 'World · scroll in to see settlements';
     ctx.fillText(txt, 10, H - 10);
-    if (phaseCb) phaseCb(s >= CLOSE ? 'people' : s >= MID ? 'settlements' : 'world');
+    if (phaseCb) phaseCb(s >= CLOSE ? 'people' : s >= midAt() ? 'settlements' : 'world');
   }
   let phaseCb = null;
 
@@ -3244,8 +3254,20 @@ const TribeMap = (() => {
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!snap || drag) return;
-      canvas.style.cursor = cam.s >= CLOSE && personAt(toWorld(e)) !== null ? 'pointer' : 'default';
-      if (cam.s < CLOSE) {
+      const onPerson = cam.s >= CLOSE && personAt(toWorld(e)) !== null;
+      canvas.style.cursor = onPerson ? 'pointer' : 'default';
+      if (cam.s >= CLOSE && !onPerson) {
+        // close up: name the public building or monument under the pointer
+        const w = toWorld(e);
+        let b = null, bd = 0.9;
+        for (const q of snap.buildings) {
+          if (q.kind === 'hut' || !PLACE_NAME[q.kind]) continue;
+          const d = Math.hypot(q.x + 0.5 - w.x, q.y + 0.5 - w.y);
+          if (d < bd) [b, bd] = [q, d];
+        }
+        const st = b && snap.settlements.find((t) => t.id === b.settle);
+        canvas.title = b ? `${PLACE_NAME[b.kind]}${st ? ` of ${st.name}` : ''}${b.built ? '' : ' (being built)'}${b.holy ? ` · a place of pilgrimage, fame ${Math.round(b.holy)}` : ''}` : '';
+      } else if (cam.s < CLOSE) {
         const w = toWorld(e);
         const st = snap.settlements.find((t) => Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));
         canvas.title = st ? `${st.name}: ${st.pop ? `${st.tier} of ${st.pop}, ${st.food} food, ${(snap.clans[st.clan - 1] || {}).name}` : 'abandoned'}` : '';
