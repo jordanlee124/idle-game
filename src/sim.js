@@ -853,6 +853,10 @@ function newClan(s, parent) {
     name = (free.length ? pick(s, free) : pick(s, CLAN_A)) + (rnd(s) < 0.5 ? 'kin' : ' folk');
     if (!used.has(name)) break;
   }
+  // a name every people has already had may still be worn by a living one: take a free one instead,
+  // so two peoples on the map never share a name
+  const living = new Set(s.clans.filter((c) => s.settlements.some((t) => t.pop && t.clan === c.id)).map((c) => c.name));
+  if (living.has(name)) name = CLAN_A.flatMap((r) => [r + 'kin', r + ' folk']).find((n) => !living.has(n)) || name;
   const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
   const from = parent && s.clans[parent - 1];
   if (from && from.stranger) c.stranger = true;
