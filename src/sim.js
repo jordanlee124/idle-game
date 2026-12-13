@@ -4200,9 +4200,10 @@ function resolveRaid(s, r) {
 // coin or will not take it, and the towns grumble about bad money. In the end a wise or just ruler
 // calls in all the old coin and strikes good coin again, at a cost to the treasury, and hangs a few
 // clippers to make the point.
-const CLIP_YEAR = 0.006, CLIP_LAWLESS = 0.02; // the silver a year's clipping and wear takes, with and without laws against it
+const CLIP_YEAR = 0.003, CLIP_LAWLESS = 0.008; // the silver a year's clipping and wear takes, with and without laws against it
 const coinOf = (c) => (c && c.techs.coinage ? (c.coinFine == null ? 1 : c.coinFine) : 1);
 function coinYear(s) {
+  const worn = [];
   for (const c of livingClans(s)) {
     if (!c.techs.coinage) continue;
     const seat = seatOf(s, c);
@@ -4212,7 +4213,7 @@ function coinYear(s) {
     // a ruler short of silver debases the coin
     const ru = rulerOf(s, c), trait = c.rulerTrait, war = c.warAt > s.tick - YEAR * 2 || (s.raids || []).some((r) => r.army && !r.done && r.clan === c.id);
     const poor = (seat.chest || 0) < 40;
-    const q = (trait === 'greedy' ? 0.08 : 0.015) * (war ? 3 : 1) * (poor ? 2 : 1) * (c.regent ? 1.5 : 1);
+    const q = (trait === 'greedy' ? 0.04 : 0.008) * (war ? 3 : 1) * (poor ? 1.5 : 1) * (c.regent ? 1.5 : 1);
     if (ru && f > 0.45 && !(c.debasedAt > s.tick - YEAR * 8) && hash(c.id, s.tick, 4411) < q) {
       const cut = 0.15 + 0.15 * hash(c.id, s.tick, 4421);
       f *= 1 - cut;
@@ -4227,23 +4228,24 @@ function coinYear(s) {
         take += t;
       }
       seat.chest = (seat.chest || 0) + take * 0.6;
-      const who = c.regent ? `The regent ${(regentOf(s, c) || {}).name || ''} of the ${c.name}` : `${c.rulerTitle || 'Chief'} ${fullName(s, ru)} of the ${c.name}`;
+      const who = c.regent ? `The regent ${(regentOf(s, c) || {}).name || ''} of the ${c.name}` : `${c.rulerTitle || 'Chief'} ${ru.name} of the ${c.name}`;
       log(s, `${who} had the mint melt down the coin and strike it again with copper in the silver${war ? ', to pay for the war' : ''}. The new coins look the same and are worth ${cut >= 0.24 ? 'a quarter' : 'a fifth'} less, and prices are rising in every market.`, 'trade');
       histMark(s, 'unrest', `The ${c.name} debased their coin`);
     }
-    if (was >= 0.85 && f < 0.85 && !(c.debasedAt === s.tick)) log(s, `The coins of the ${c.name} are so worn and clipped that the merchants of ${seat.name} weigh every one, and strangers will hardly take them.`, 'trade');
+    if (was >= 0.85 && f < 0.85 && !(c.debasedAt === s.tick)) worn.push(c.name);
     // a great recoinage: a wise or just ruler, or a long time of bad money and angry towns
-    if (f < 0.75 && ru && !c.regent && (trait === 'wise' || trait === 'just' || (c.techs.law && hash(c.id, s.tick, 4431) < 0.15)) && (seat.chest || 0) >= 60) {
+    if (f < 0.75 && ru && !c.regent && trait !== 'greedy' && !(c.debasedAt > s.tick - YEAR * 10) && (trait === 'wise' || trait === 'just' || (c.techs.law && hash(c.id, s.tick, 4431) < 0.15) || (f < 0.6 && hash(c.id, s.tick, 4433) < 0.2)) && (seat.chest || 0) >= (f < 0.6 ? 40 : 60)) {
       const cost = Math.min(seat.chest * 0.4, 30 + 120 * (1 - f));
       seat.chest -= cost;
       f = 1;
       c.recoined = (c.recoined || 0) + 1;
       const hanged = c.techs.law ? 2 + Math.floor(hash(c.id, s.tick, 4441) * 4) : 0;
-      log(s, `${c.rulerTitle || 'Chief'} ${fullName(s, ru)} called in all the old coin of the ${c.name} and struck good silver coin again, at a cost of ${Math.round(cost)} from the treasury.${hanged ? ` ${hanged} clippers were hanged at ${seat.name} as a warning.` : ''} Prices are falling back.`, 'trade');
+      log(s, `${c.rulerTitle || 'Chief'} ${ru.name} called in all the old coin of the ${c.name} and struck good silver coin again, at a cost of ${Math.round(cost)} from the treasury.${hanged ? ` ${hanged} clippers were hanged at ${seat.name} as a warning.` : ''} Prices are falling back.`, 'trade');
       histMark(s, 'rule', `The ${c.name} struck good coin again`);
     }
     c.coinFine = +f.toFixed(3);
   }
+  if (worn.length) log(s, `The coins of the ${andList(worn)} are so worn and clipped that merchants weigh every one, and strangers will hardly take them.`, 'trade');
 }
 
 // ---- family names ----
