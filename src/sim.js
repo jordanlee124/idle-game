@@ -168,7 +168,7 @@ function genWorld(s) {
 // Along one side of the land the coast falls away to the open sea, and out in it lie a few islands,
 // too far to paddle to in a dugout. Nobody lives on them until a people learns to sail: then crowded
 // coastal towns send families across to found villages there (see isleYear).
-const ISLE_SEA = 40; // how far the open sea reaches in from that side
+const ISLE_SEA = 32; // how far the open sea reaches in from that side
 const ISLE_NAMES = ['Gull Isle', 'Sealholm', 'Thornay', 'Ravensey', 'Skerry Mor', 'Hollow Isle', 'Lambholm', 'Wrenay', 'Cold Isle', 'Brandsey'];
 function isleSpots(s) {
   const sd = s.seed, h = (a, b) => hash(a, b, sd + 4601);
@@ -176,8 +176,8 @@ function isleSpots(s) {
   const n = 2 + Math.floor(h(1, 2) * 3), out = [];
   const names = ISLE_NAMES.slice();
   for (let k = 0; k < n; k++) {
-    const r = 7 + Math.floor(h(k, 3) * 5);
-    const d = Math.max(r + 1, 9 + Math.floor(h(k, 4) * 6)), far = Math.min(d, 28 - r);
+    const r = 6 + Math.floor(h(k, 3) * 4);
+    const d = Math.max(r + 1, 8 + Math.floor(h(k, 4) * 5)), far = Math.min(d, 20 - r);
     const band = (H - 30) / n, y = Math.round(15 + band * k + band * (0.25 + 0.5 * h(k, 5)));
     const x = side ? W - 1 - far : far;
     const name = names.splice(Math.floor(h(k, 6) * names.length), 1)[0];
