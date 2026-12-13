@@ -4430,13 +4430,47 @@ function colonyYear(s) {
 // The islands off the coast: once a people can sail, a crowded port sends a few families over to found
 // a village on the nearest empty island. They go with seed corn and tools and paddle the last of the
 // way in; from then on the island town is a place like any other, of the people who sent it.
+// the way by sea from a port's landing to an island (a few points to draw it)
+function seaPath(s, st, I) {
+  const L = landingFor(s, st), sea = seaMask(s);
+  if (!L) return null;
+  const prev = new Int32Array(W * H).fill(-2), q = new Int32Array(W * H);
+  let head = 0, tail = 0, end = -1;
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const k = idx(L.x + a, L.y + b);
+    if (inMap(L.x + a, L.y + b) && sea[k] && prev[k] === -2) {
+      prev[k] = -1;
+      q[tail++] = k;
+    }
+  }
+  while (head < tail) {
+    const j = q[head++], x = j % W, y = (j / W) | 0;
+    if (Math.hypot(x - I.x, y - I.y) <= I.r + 2) {
+      end = j;
+      break;
+    }
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!inMap(x + a, y + b)) continue;
+      const k = idx(x + a, y + b);
+      if (prev[k] === -2 && sea[k]) {
+        prev[k] = j;
+        q[tail++] = k;
+      }
+    }
+  }
+  if (end < 0) return null;
+  const path = [];
+  for (let j = end; j >= 0; j = prev[j]) path.push(j);
+  path.reverse();
+  return path.filter((_, i) => i % 6 === 0 || i === path.length - 1).map((j) => [(j % W) + 0.5, ((j / W) | 0) + 0.5]);
+}
 const ISLE_P = 0.12; // a year, for each empty island with a sailing people's port in reach
-const ISLE_REACH = 120;
+const ISLE_NEAR = 120; // beyond this, a long voyage round the coast: less likely
 function isleYear(s) {
   if (!s.isles || !s.isles.length) return;
   for (const I of s.isles) {
     if (s.settlements.some((t) => t.pop && !t.nomad && isleAt(s, t.x, t.y) === I)) continue;
-    let port = null, pd = ISLE_REACH;
+    let port = null, pd = Infinity;
     for (const t of s.settlements) {
       if (t.pop < 25 || t.nomad || t.steppe || isleAt(s, t.x, t.y)) continue;
       const c = clanOfSt(s, t);
@@ -4447,8 +4481,8 @@ function isleYear(s) {
         pd = d;
       }
     }
-    if (!port) continue;
-    const c = clanOfSt(s, port), q = ISLE_P * (crowdOf(s, port) > 0.9 ? 2 : 1) * (pd < 60 ? 1.5 : 1);
+    if (!port || (I.noWay && I.noWay[port.id] > s.tick - YEAR * 20)) continue;
+    const c = clanOfSt(s, port), q = ISLE_P * (crowdOf(s, port) > 0.9 ? 2 : 1) * (pd < 60 ? 1.5 : pd < ISLE_NEAR ? 1 : 0.4);
     if (hash(I.id, s.tick, 4621) >= q) continue;
     // the best spot on the island to farm and fish from
     let best = null;
@@ -4470,6 +4504,11 @@ function isleYear(s) {
       for (const k of [w, m, ...s.people.filter((k) => k.mother === w.id && ageYears(s, k) < 14 && k.settle === port.id)]) group.add(k);
     }
     if (group.size < 6) continue;
+    const way = seaPath(s, port, I);
+    if (!way) {
+      (I.noWay = I.noWay || {})[port.id] = s.tick; // a port on a lake: no way out to the island
+      continue;
+    }
     if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
     const nu = foundSettlement(s, best.x, best.y, c.id, port.id);
     nu.isle = I.id;
@@ -4478,14 +4517,19 @@ function isleYear(s) {
     port.wood -= wood;
     nu.food = food;
     nu.wood = wood;
+    // the ship carries them round the coast and puts them ashore below the new village
     for (const p of group) {
       p.settle = nu.id;
       p.home = null;
       if (p.task && p.task.type === 'hunt' && p.task.deer) p.task.deer.hunted = false;
       p.task = null;
+      p.path = null;
+      p.carry = null;
+      p.x = nu.x + (hash(p.id, 1, 4627) - 0.5) * 3;
+      p.y = nu.y + (hash(p.id, 2, 4627) - 0.5) * 3;
     }
     countSettlements(s);
-    (s.voyages = s.voyages || []).push({ st: port.id, isle: I.id, to: nu.id, at: s.tick, out: true, n: group.size });
+    (s.voyages = s.voyages || []).push({ st: port.id, isle: I.id, to: nu.id, at: s.tick, out: true, n: group.size, way });
     const first = !I.by;
     I.by = I.by || c.id;
     log(s, `${group.size} people of the ${c.name} sailed from ${port.name} to ${I.name}${first ? ', where nobody had ever lived,' : ''} and founded ${nu.name} on the island.`, 'found');
@@ -9303,6 +9347,7 @@ function act(s, p, task) {
         return true;
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
+      if (!p.carry) return true; // a trader far from home and starving ate the food he carried
       const { kind, n } = p.carry;
       to[kind] = (to[kind] || 0) + n;
       tally(to, 'im', kind, n);
@@ -12439,7 +12484,7 @@ function snapshot(s) {
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
     isles: (s.isles || []).map((I) => ({ name: I.name, x: I.x, y: I.y, r: I.r })),
     colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, way: w } : null; }).filter(Boolean),
-    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && s.settlements[v.to - 1], L = to && t && t.landing, w = to ? (L && L.x >= 0 && s.tick - v.at < DAY ? [[L.x + 0.5, L.y + 0.5], [to.x, to.y]] : null) : t && t.seaWay && t.seaWay.pts; return w && to ? { way: w, p: +Math.min(1, (s.tick - v.at) / DAY).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
+    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && v.way, w = to ? v.way : t && t.seaWay && t.seaWay.pts; return to ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY / 2)).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
     heroStones: (s.legends || []).map((L) => [L.x, L.y, `${L.name} ${L.ep}`]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
     // bridges and ferries: x, y, kind (0 timber, 1 stone, 2 ferry rope, 3 ferry rope with the boat), which way it runs (0 east-west, 1 north-south)
