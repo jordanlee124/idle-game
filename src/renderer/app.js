@@ -177,7 +177,7 @@ async function refreshPerson() {
   const p = await window.tribe.person(selectedId);
   if (!p) return select(null);
   $('person').classList.remove('hidden');
-  $('pName').textContent = p.name;
+  $('pName').textContent = p.byname ? `${p.name}, ${p.byname}` : p.name;
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;

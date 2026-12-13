@@ -891,7 +891,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -927,6 +927,8 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
   if (mother) {
     p.x = mother.x;
     p.y = mother.y;
+    // the family name passes to the children (or a new one, from the father's name)
+    p.surname = (father && father.surname) || mother.surname || (father && clanOfSt(s, st).bynames === 'fixed' ? `${father.name}son` : null);
     // a child named after a hero of their people
     if (s.legends && s.legends.length && hash(p.id, 3, 4251) < 0.05) {
       const hs = s.legends.filter((L) => L.clan === st.clan && L.sex === sex);
@@ -2630,7 +2632,7 @@ function rulersDay(s) {
       c.rulerTrait = traitOf(s, heir);
       const title = titleOf(s, c, heir);
       c.rulerTitle = title;
-      if (how === 'inherit') log(s, `${heir.name} succeeded as ${title.toLowerCase()} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
+      if (how === 'inherit') log(s, `${fullName(s, heir)} succeeded as ${title.toLowerCase()} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
       else {
         c.house = c.techs.chiefdom ? heir.name : null;
         c.reign = 1;
@@ -3658,7 +3660,7 @@ function bloodPrice(s, killer, dead, c, st) {
       return;
     }
   }
-  const f = { a: lineOf(dead), b: lineOf(killer), at: st.id, n: 1, since: s.tick, last: s.tick, turn: 'a', aName: dead.name, bName: killer.name };
+  const f = { a: lineOf(dead), b: lineOf(killer), at: st.id, n: 1, since: s.tick, last: s.tick, turn: 'a', aName: fullName(s, dead), bName: fullName(s, killer) };
   feudsOf(s).push(f);
   log(s, `${dead.name}'s kin at ${st.name} have sworn to avenge him. A blood feud has begun between the families of ${dead.name} and ${killer.name}.`, 'war');
 }
@@ -4189,6 +4191,78 @@ function resolveRaid(s, r) {
   }
 }
 
+// ---- family names ----
+// At first a person has one name, and if two share it people say whose son or daughter they mean.
+// Once a people writes things down and taxes or judges its households, the scribes need a name that
+// stays put: each family line takes a byname and keeps it, even when the trade or the place it came
+// from is long forgotten. Most are named for a trade (Smith, Potter, Fisher), some for a forefather
+// (Arianson), some for the place they came from, some for a forefather's looks or ways (Red, Short).
+// The ruling house takes the name of its seat.
+const TRADE_BY = {
+  farmer: ['Field', 'Acre', 'Tiller', 'Furrow'], herder: ['Shepherd', 'Herd', 'Cowman'], fisher: ['Fisher', 'Netter'], hunter: ['Hunter', 'Bowman'],
+  forester: ['Wood', 'Forester', 'Hewer'], builder: ['Mason', 'Wright', 'Carpenter', 'Thatcher'], toolmaker: ['Smith', 'Hammer'], healer: ['Leech', 'Herb'],
+  tailor: ['Taylor', 'Weaver', 'Tanner', 'Webb'], potter: ['Potter', 'Crock'], miner: ['Miner', 'Collier'], trader: ['Chapman', 'Mercer', 'Monger'],
+  priest: ['Clerk', 'Priest', 'Bell'],
+};
+const NICK_BY = ['Short', 'Long', 'Red', 'Black', 'White', 'Young', 'Strong', 'Little', 'Fox', 'Crow', 'Swift', 'Grey'];
+const BYNAME_POP = 80;
+// a byname for someone who has none yet: the ruling house takes its seat's name, others a trade, a
+// father's name, a home or a nickname
+function nameNew(s, c, p) {
+  const st = stOf(s, p), h = hash(p.id, 11, 4301);
+  if ((c.nobles || []).includes(p.id) || c.ruler === p.id) {
+    const seat = seatOf(s, c) || st;
+    return `of ${seat.name}`;
+  }
+  if (h < 0.45 && p.job && TRADE_BY[p.job]) {
+    const l = TRADE_BY[p.job];
+    return p.job === 'toolmaker' && !(c.techs.copper || c.techs.bronze || c.techs.iron) ? 'Flint' : l[Math.floor(hash(p.id, 12, 4301) * l.length)];
+  }
+  const f = byId(s, p.father), nick = () => NICK_BY[Math.floor(hash(p.id, 13, 4301) * NICK_BY.length)];
+  if (h < 0.75) return f ? `${f.name}son` : p.job && TRADE_BY[p.job] ? TRADE_BY[p.job][Math.floor(hash(p.id, 12, 4301) * TRADE_BY[p.job].length)] : nick();
+  if (h < 0.85) return st.name;
+  return nick();
+}
+const surnameOf = (s, p) => p.surname || null;
+const fullName = (s, p) => {
+  const n = p && surnameOf(s, p);
+  return !p ? '' : n ? (n.startsWith('of ') ? `${p.name} ${n}` : `${p.name} ${n}`) : p.name;
+};
+// before fixed names: who someone's father (or mother) is
+function patronOf(s, p) {
+  const c = kp(s, p);
+  if (!c || c.bynames === 'fixed') return null;
+  const f = byId(s, p.father) || byId(s, p.mother);
+  const fname = f ? f.name : null;
+  return fname ? `${p.sex === 'f' ? 'daughter' : 'son'} of ${fname}` : null;
+}
+function bynamesYear(s) {
+  // newcomers to a people with family names are given one
+  for (const p of s.people) if (!p.surname && !p.unfree && ageYears(s, p) >= 16) {
+    const c = kp(s, p);
+    if (c && c.bynames === 'fixed') p.surname = nameNew(s, c, p);
+  }
+  for (const c of livingClans(s)) {
+    if (c.bynames === 'fixed' || !c.techs.writing || !(c.techs.law || c.techs.chiefdom)) continue;
+    const pop = s.settlements.reduce((n, t) => n + (t.clan === c.id ? t.pop : 0), 0);
+    if (pop < BYNAME_POP) continue;
+    c.bynames = 'fixed';
+    // the grown first, eldest first, each taking a name (or a living father's); then the children theirs
+    const folk = s.people.filter((p) => inClan(s, c, p)).sort((a, b) => a.born - b.born);
+    const seen = new Map();
+    for (const p of folk) {
+      if (p.surname) continue;
+      const f = byId(s, p.father), m = byId(s, p.mother);
+      p.surname = (f && f.surname) || (m && m.surname) || nameNew(s, c, p);
+      if (!p.surname.startsWith('of ') && ageYears(s, p) >= 16 && !(f && f.surname)) seen.set(p.surname, (seen.get(p.surname) || 0) + 1);
+    }
+    const top = [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([n]) => `the ${n.endsWith('s') ? n : `${n}s`}`);
+    const r = rulerOf(s, c), rn = r && surnameOf(s, r);
+    log(s, `The scribes of the ${c.name} now write every household down under a family name that will pass from father to child${top.length ? `: ${andList(top)} and many more` : ''}.${r && rn ? ` The ruling house calls itself ${rn.startsWith('of ') ? `the house ${rn}` : `the house of ${rn}`}.` : ''}`, 'rule');
+    histMark(s, 'rule', `The ${c.name} took family names`);
+  }
+}
+
 // ---- legends and heroes ----
 // Some of the dead are not forgotten. A warrior first into every fight, a defender who held the gate,
 // a chief who took town after town, a ruler who reigned for half a lifetime, someone who lived to see
@@ -4261,7 +4335,7 @@ function maybeLegend(s, p, c, a, home) {
     y = ty + 0.7;
     break;
   }
-  const rec = { id: p.id, name: p.name, ep, kind, sex: p.sex, clan: c.id, cname: c.name, at, home: st ? st.name : null, deeds: Math.round(fame), tick: s.tick, x: +x.toFixed(1), y: +y.toFixed(1), told: 0, him, his };
+  const rec = { id: p.id, name: p.name, full: fullName(s, p), ep, kind, sex: p.sex, clan: c.id, cname: c.name, at, home: st ? st.name : null, deeds: Math.round(fame), tick: s.tick, x: +x.toFixed(1), y: +y.toFixed(1), told: 0, him, his };
   L.push(rec);
   if (L.length > 60) L.splice(0, L.length - 60);
   const what = {
@@ -4271,7 +4345,7 @@ function maybeLegend(s, p, c, a, home) {
     ruler: `${he} ruled the ${c.name} for ${Math.round(reign)} years.`,
     old: `${he} lived to ${a}, older than anyone the ${c.name} had known, and remembered things nobody else alive had seen.`,
   }[kind];
-  log(s, `${p.name} ${ep} is dead. ${what} ${c.techs.writing ? `The scribes have written ${his} deeds down, and the ${c.name}` : `The ${c.name}`} will tell of ${him} for generations. A stone is raised over ${his} grave.`, 'legend');
+  log(s, `${fullName(s, p)}, called ${ep}, is dead. ${what} ${c.techs.writing ? `The scribes have written ${his} deeds down, and the ${c.name}` : `The ${c.name}`} will tell of ${him} for generations. A stone is raised over ${his} grave.`, 'legend');
   histMark(s, 'legend', `${p.name} ${ep} died, a hero of the ${c.name}`);
 }
 // each year: the old tales grow, and a great house finds a hero among its forefathers
@@ -10344,7 +10418,10 @@ function dailyEvents(s) {
   townFireDay(s);
   wolfDay(s);
   herdPlagueDay(s);
-  if (s.tick % YEAR < DAY) legendsYear(s);
+  if (s.tick % YEAR < DAY) {
+    legendsYear(s);
+    bynamesYear(s);
+  }
   kinDay(s);
   readDay(s);
   lodeDay(s);
@@ -11861,9 +11938,9 @@ function economyView(s, clanId) {
 function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
-    id: p.id, name: p.name, sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
+    id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
     task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
-    mother: m ? m.name : null, father: f ? f.name : null, partner: partner ? partner.name : null,
+    mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
     sick: p.sick ? DISEASES[p.sick.k].name : null,
