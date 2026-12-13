@@ -2457,12 +2457,124 @@ function driftDay(s) {
     histMark(s, 'rule', `The ${n.name} became a people of their own`);
   }
 }
+// A child heir: the child is crowned, and a regent rules until they come of age at 16 - the child's
+// mother if she lives, else an uncle, else the greatest man of the people. A minority is a weak time:
+// neighbours grow bold, subject peoples rise, far towns go their own way, and an uncle who rules
+// for a boy may come to want the crown for himself.
+const COME_OF_AGE = 16;
+const regentOf = (s, c) => (c.regent ? byId(s, c.regent) : null);
+const pronoun = (p) => (p.sex === 'f' ? 'she' : 'he');
+function pickRegent(s, c, child, prev) {
+  const grown = (p) => p && inClan(s, c, p) && !p.unfree && ageYears(s, p) >= 18 && p.id !== child.id;
+  const mother = child.mother !== prev ? byId(s, child.mother) : null, father = child.father !== prev ? byId(s, child.father) : null;
+  if (grown(mother)) return [mother, 'mother'];
+  if (grown(father)) return [father, 'father'];
+  const dead = byId(s, prev);
+  const uncles = s.people.filter((p) => grown(p) && p.id !== prev && dead && ((dead.mother && p.mother === dead.mother) || (dead.father && p.father === dead.father))).sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born);
+  if (uncles.length) return [uncles[0], uncles[0].sex === 'f' ? 'aunt' : 'uncle'];
+  const adults = s.people.filter(grown);
+  if (!adults.length) return [null, ''];
+  return [adults.reduce((a, b) => (respect(s, b) > respect(s, a) ? b : a)), 'lord'];
+}
+function regency(s, c, child, prev) {
+  const [reg, kin] = pickRegent(s, c, child, prev);
+  if (!reg) return false;
+  c.ruler = child.id;
+  c.rulerSince = s.tick;
+  c.rulerTrait = traitOf(s, reg); // the regent rules in fact
+  c.rulerTitle = titleOf(s, c, child);
+  c.regent = reg.id;
+  c.regentName = reg.name;
+  c.regentKin = kin;
+  c.minorSince = s.tick;
+  c.minors = (c.minors || 0) + 1;
+  const age = Math.floor(ageYears(s, child)), title = c.rulerTitle.toLowerCase();
+  log(s, `${child.name}, a child of ${age < 1 ? 'less than a year' : age}, succeeded as ${title} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. Until ${pronoun(child)} is grown, ${reg.name}${kin === 'lord' ? ', the greatest of the elders,' : `, ${pronoun(child) === 'she' ? 'her' : 'his'} ${kin},`} will rule as regent.`, 'rule');
+  if (c.techs.law || age < 6) histMark(s, 'rule', `${child.name} became ${title} of the ${c.name} as a child, with ${reg.name} as regent`);
+  return true;
+}
+// a day of a regency: the child grows (or dies), the regent rules (or reaches for the crown)
+function regencyDay(s, c) {
+  const child = rulerOf(s, c);
+  let reg = regentOf(s, c);
+  if (!child || !inClan(s, c, child)) {
+    // the child died before coming of age: a regent of the blood takes the crown
+    if (reg && inClan(s, c, reg) && (c.regentKin === 'uncle' || c.regentKin === 'aunt')) {
+      c.ruler = reg.id;
+      c.rulerSince = s.tick;
+      c.rulerTrait = traitOf(s, reg);
+      c.rulerTitle = titleOf(s, c, reg);
+      log(s, `The young ${c.rulerTitle.toLowerCase()} of the ${c.name} is dead, and ${reg.name}, who ruled for ${child ? (child.sex === 'f' ? 'her' : 'him') : 'the child'}, now wears the crown. Not everyone believes the death was natural.`, 'rule');
+      histMark(s, 'rule', `${reg.name} took the crown of the ${c.name} after the young heir died`);
+      c.ruler = reg.id;
+      c.reign++;
+    } else {
+      log(s, `The young ${(c.rulerTitle || 'chief').toLowerCase()} of the ${c.name} died before coming of age.`, 'rule');
+      c.ruler = c.lastRuler;
+    } // the crown goes back to the dead ruler's other children: the ordinary succession runs from here
+    c.regent = null;
+    c.minorSince = null;
+    return;
+  }
+  if (!reg || !inClan(s, c, reg)) {
+    const [n, kin] = pickRegent(s, c, child, c.lastRuler);
+    if (!n) return;
+    c.regent = n.id;
+    c.regentName = n.name;
+    c.regentKin = kin === 'mother' || kin === 'father' ? kin : 'lord';
+    c.rulerTrait = traitOf(s, n);
+    log(s, `${reg || c.regentName ? `${(reg || {}).name || c.regentName}, regent of the ${c.name}, is ${reg ? 'gone' : 'dead'}` : `The ${c.name} had no regent`}; ${n.name} will rule for the young ${c.rulerTitle.toLowerCase()} ${child.name} now.`, 'rule');
+    return;
+  }
+  if (ageYears(s, child) >= COME_OF_AGE) {
+    // coming of age: most regents hand over; a grasping uncle may not
+    if (c.regentKin === 'uncle' && (c.rulerTrait === 'greedy' || c.rulerTrait === 'bold') && rnd(s) < 0.4) {
+      const won = respect(s, reg) * (0.6 + rnd(s)) > respect(s, child) * (0.6 + rnd(s)) * 1.3;
+      if (won) {
+        log(s, `${child.name} came of age, but ${reg.name}, who had ruled for ${child.sex === 'f' ? 'her' : 'him'}, would not give up the crown. ${child.name} was shut away, and ${reg.name} rules the ${c.name} now.`, 'rule');
+        c.ruler = reg.id;
+        c.rulerTitle = titleOf(s, c, reg);
+        c.quarrelAt = s.tick;
+        breakAway(s, c, reg);
+        histMark(s, 'rule', `${reg.name} seized the crown of the ${c.name} from ${child.name}`);
+      } else {
+        log(s, `${child.name} came of age, and ${reg.name}, who had ruled for ${child.sex === 'f' ? 'her' : 'him'}, tried to keep the crown. The great men of the ${c.name} stood by ${child.name}, and ${reg.name} was driven out.`, 'rule');
+        c.rulerTrait = traitOf(s, child);
+        c.quarrelAt = s.tick;
+      }
+    } else {
+      c.rulerTrait = traitOf(s, child);
+      log(s, `${child.name} came of age and now rules the ${c.name} in ${pronoun(child) === 'she' ? 'her' : 'his'} own right. ${reg.name}, who ruled for ${pronoun(child) === 'she' ? 'her' : 'him'} for ${(() => { const y = Math.round((s.tick - (c.minorSince || s.tick)) / YEAR); return y <= 1 ? 'a year' : `${y} years`; })()}, stepped aside. ${cap1(pronoun(child))} is known as ${c.rulerTrait}.`, 'rule');
+    }
+    c.regent = null;
+    c.minorSince = null;
+    return;
+  }
+  // an uncle who rules for a boy may decide to rule for himself
+  if (c.regentKin === 'uncle' && rnd(s) < (c.rulerTrait === 'greedy' || c.rulerTrait === 'bold' ? 0.01 : 0.003)) {
+    log(s, `${reg.name}, regent of the ${c.name}, had ${child.name}, the young ${c.rulerTitle.toLowerCase()}, declared unfit to rule and took the crown. The child was not seen again.`, 'rule');
+    histMark(s, 'rule', `${reg.name} usurped the crown of the ${c.name}`);
+    die(s, child, 'was done away with, it was whispered, on the regent\'s orders', true);
+    c.ruler = reg.id;
+    c.rulerSince = s.tick;
+    c.rulerTitle = titleOf(s, c, reg);
+    c.reign++;
+    c.regent = null;
+    c.minorSince = null;
+    c.quarrelAt = s.tick;
+    return;
+  }
+  // a weak time: far places may go their own way under a child
+  if (rnd(s) < 0.01) breakAway(s, c, child);
+}
 function rulersDay(s) {
   for (const c of livingClans(s)) {
+    if (c.regent || (c.minorSince && c.ruler)) regencyDay(s, c);
     let r = rulerOf(s, c);
     if (r && !inClan(s, c, r)) r = null; // gone to another people
     if (!r) {
       const prev = c.ruler;
+      c.lastRuler = prev;
       const adults = s.people.filter((p) => inClan(s, c, p) && ageYears(s, p) >= (c.techs.chiefdom ? 16 : 35));
       if (!adults.length) continue;
       let heir = null, how = '';
@@ -2470,6 +2582,12 @@ function rulersDay(s) {
         const kids = adults.filter((p) => (p.father === prev || p.mother === prev)).sort((a, b) => a.born - b.born);
         heir = kids.find((p) => p.sex === 'm') || kids[0] || null;
         if (heir) how = 'inherit';
+        if (!heir) {
+          // only a child: the child is crowned, and someone rules for them until they are grown
+          const small = s.people.filter((p) => inClan(s, c, p) && !p.unfree && (p.father === prev || p.mother === prev) && ageYears(s, p) < 16).sort((a, b) => a.born - b.born);
+          const child = small.find((p) => p.sex === 'm') || small[0];
+          if (child && regency(s, c, child, prev)) continue;
+        }
       }
       if (!heir && c.techs.chiefdom && prev) {
         // no heir at home: a son or daughter married abroad, or their child, may inherit
@@ -3069,6 +3187,7 @@ function conflictDay(s) {
       const horde = (a.steppe && !b.steppe) || (b.steppe && !a.steppe) ? 0.04 + (s.climate && s.climate.kind !== 'wet' ? 0.04 : 0) : 0;
       let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
+      if ((a.regent || b.regent) && dt > 0) dt *= 1.3; // a child on the throne tempts the neighbours
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
       // a zealous young faith does not trust unbelievers; peoples of one faith trust each other more
       if (a.faith && b.faith) {
@@ -5151,8 +5270,8 @@ function launchWar(s, c, from, to, rel) {
   const seat0 = seatOf(s, c), paid = !!(c.techs.coinage && seat0 && (seat0.chest || 0) > party.length * payOfSoldier(seat0) * 2);
   s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid });
   rel.truce = s.tick + DAY * 3;
-  const r = rulerOf(s, c);
-  log(s, `${r ? `${c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
+  const r = c.regent ? regentOf(s, c) : rulerOf(s, c);
+  log(s, `${r ? `${c.regent ? 'The regent' : c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
   histMark(s, 'war', `The ${c.name} marched on ${to.name}`);
   histCount(s, 'raids');
 }
@@ -5339,6 +5458,7 @@ function tributeDay(s) {
     let q = 0.004;
     if (lord.rulerSince > s.tick - DAY) q *= 12;
     if (lord.beatenAt > s.tick - DAY * 2) q *= 10;
+    if (lord.regent) q *= 3; // a child on the overlord's throne
     if (c.rulerTrait === 'bold') q *= 2;
     if (mySeat && Math.hypot(mySeat.x - seat.x, mySeat.y - seat.y) > 60) q *= 1.5;
     if (s.tick - (c.lordSince || 0) > YEAR && rnd(s) < q) {
@@ -11646,7 +11766,8 @@ function personView(s, p) {
     job: p.outlaw ? 'Outlaw' : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? (ageYears(s, p) >= 13 && prenticeOf(s, p) ? `Apprentice ${jobName(prenticeOf(s, p), kp(s, p)).toLowerCase()}` : ageYears(s, p) >= 6 ? 'Helps the family' : 'Too young to work') : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
     rank: (() => {
       const c = kp(s, p);
-      if (c.ruler === p.id) return `${c.rulerTitle || 'Elder'} of the ${c.name} (${c.rulerTrait})`;
+      if (c.ruler === p.id) return c.regent ? `Young ${(c.rulerTitle || 'Chief').toLowerCase()} of the ${c.name}, ruled for by a regent` : `${c.rulerTitle || 'Elder'} of the ${c.name} (${c.rulerTrait})`;
+      if (c.regent === p.id) return `Regent of the ${c.name} (${c.rulerTrait})`;
       if (p.estate && s.settlements[p.estate - 1] && s.settlements[p.estate - 1].holder === p.id) return `Lord of ${s.settlements[p.estate - 1].name}`;
       if ((c.nobles || []).includes(p.id)) return `Of the house of ${c.house}`;
       return null;
@@ -11661,7 +11782,7 @@ function seatsOf(s) {
   for (const c of s.clans) {
     if (!c.ruler || !c.techs.chiefdom) continue;
     const r = byId(s, c.ruler);
-    if (r && r.settle) seats[r.settle] = c.rulerTitle || 'Chief';
+    if (r && r.settle) seats[r.settle] = c.regent ? `young ${c.rulerTitle || 'Chief'} · regent ${(regentOf(s, c) || {}).name || ''}` : c.rulerTitle || 'Chief';
   }
   return seats;
 }
