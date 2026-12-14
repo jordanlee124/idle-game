@@ -893,7 +893,7 @@ function nearGrain(s, c) {
   if (!s.grainLands) return true; // a world from before: grain everywhere, as it was
   return s.settlements.some((t) => t.clan === c.id && t.pop && s.grainLands.some((g) => Math.hypot(g.x - t.x, g.y - t.y) <= g.r + 14));
 }
-const costOf = (s, c, t) => t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1);
+const costOf = (s, c, t) => (t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1)) / wayFit(s, c, t);
 // the player's own people: everyone not of a stranger band (or a people sprung from one)
 const isMine = (c) => !!c && !c.stranger;
 const minePeople = (s) => s.people.filter((p) => isMine(s.clans[(s.settlements[p.settle - 1] || {}).clan - 1]));
@@ -11715,6 +11715,68 @@ function needs(s, c) {
   };
 }
 
+// ---- ways of life ----
+// What a people's own land is like, within a day's walk of its places: how good the soil of its open
+// ground is, and how much of it is forest, grassland and water. Worked out about once a year.
+const landCache = new WeakMap();
+function landOfClan(s, c) {
+  const got = landCache.get(c);
+  if (got && got.at > s.tick - YEAR) return got;
+  const soil = soilOf(s);
+  let open = 0, soilSum = 0, tree = 0, grass = 0, water = 0, n = 0;
+  const seen = new Set();
+  for (const st of s.settlements) {
+    if (st.clan !== c.id || !st.pop) continue;
+    for (let dy = -12; dy <= 12; dy += 2) for (let dx = -12; dx <= 12; dx += 2) {
+      const x = Math.floor(st.x) + dx, y = Math.floor(st.y) + dy;
+      if (!inMap(x, y) || dx * dx + dy * dy > 144) continue;
+      const i = idx(x, y);
+      if (seen.has(i)) continue;
+      seen.add(i);
+      n++;
+      const t = s.tiles[i];
+      if (t === T.WATER || t === T.FERRY || t === T.FORD || t === T.BRIDGE) water++;
+      else if (t === T.TREE) tree++;
+      else {
+        open++;
+        soilSum += soil[i];
+        if (t === T.GRASS) grass++;
+      }
+    }
+  }
+  const land = { at: s.tick, n, soil: open ? soilSum / open : 0, tree: n ? tree / n : 0, grass: n ? grass / n : 0, water: n ? water / n : 0 };
+  landCache.set(c, land);
+  return land;
+}
+// How well a way of life suits a people's land, 0.15 to 1. Where the soil is thin or the forest
+// thick, sowing grain is back-breaking work for a poor return, and hunters, fishers and gatherers
+// kept to their old ways for thousands of years beside farming neighbours. Herds need open grass;
+// boats need water. Everything else suits any land.
+const FIT_MIN = 0.15;
+function wayFit(s, c, t) {
+  if (!WAY_TECHS.has(t.id)) return 1;
+  const L = landOfClan(s, c);
+  if (!L.n) return 1;
+  let f = 1;
+  if (t.id === 'seeds' || t.id === 'farming') {
+    f = Math.min(1, Math.max(0, (L.soil - 0.25) / 0.3)) * (L.tree > 0.5 ? 1 - (L.tree - 0.5) * 1.4 : 1);
+    // nobody breaks their back in the fields while the woods and waters still feed everyone: people
+    // took to farming as their numbers pressed on the land (or where wild grain grew thick about them)
+    if (t.id === 'farming') f *= nearGrain(s, c) ? Math.max(0.75, pressOf(s, c)) : pressOf(s, c);
+  } else if (t.id === 'husbandry') f = Math.min(1, (L.grass + L.soil * 0.2) / 0.35);
+  else if (t.id === 'canoes' || t.id === 'sailing') f = Math.min(1, L.water / 0.06);
+  return Math.max(FIT_MIN, Math.min(1, f));
+}
+// how hard a people's numbers press on what its land gives: little need to change while there is plenty
+function pressOf(s, c) {
+  let k = 0;
+  for (const st of s.settlements) if (st.clan === c.id && st.pop && !st.nomad) k = Math.max(k, crowdOf(s, st));
+  return k < 0.4 ? 0.4 : k < 0.8 ? 0.4 + (k - 0.4) * 1.5 : 1;
+}
+// smiths kept the secrets of the furnace in their families; neighbours learned them from smiths who
+// came to live among them, or were taken captive, not from seeing the finished blades
+const CRAFT_SECRETS = new Set(['kiln', 'copper', 'bronze', 'bronzetools', 'iron', 'irontools']);
+const WAY_TECHS = new Set(['seeds', 'farming', 'husbandry', 'canoes', 'sailing']);
 function chooseResearch(s, c) {
   let open = available(c.techs);
   if (!open.length) return null;
@@ -11726,7 +11788,7 @@ function chooseResearch(s, c) {
   const others = livingClans(s).filter((o) => o !== c);
   const scored = open.map((t) => ({
     t,
-    w: Math.pow(w[t.need], 2) * Math.pow(min / costOf(s, c, t), 2) * (1 + (4 * (c.insight[t.id] || 0)) / costOf(s, c, t)) * (others.some((o) => o.techs[t.id]) ? 0.3 : 1),
+    w: Math.pow(w[t.need], 2) * Math.pow(min / costOf(s, c, t), 2) * Math.pow(wayFit(s, c, t), 2) * (1 + (4 * (c.insight[t.id] || 0)) / costOf(s, c, t)) * (others.some((o) => o.techs[t.id]) ? 0.3 : 1),
   }));
   const total = scored.reduce((n, o) => n + o.w, 0);
   let r = rnd(s) * total;
@@ -11792,6 +11854,7 @@ function checkTech(s) {
 // Tribe groups that live near each other, or trade, pick up each other's discoveries.
 // ways of living a neighbour can copy by watching (sown fields, tame herds), and how fast
 const SEEN_WAYS = ['seeds', 'farming', 'husbandry'], SEEN_RATE = 0.05;
+const HATE_T = 0.6, SECRET_SPREAD = 0.2;
 function t0(id) {
   return id === 'husbandry' ? 'tame herds' : id === 'farming' ? 'sown fields' : 'gathered seed';
 }
@@ -11931,14 +11994,29 @@ function spreadKnowledge(s) {
       // b can learn something a knows, if b already knows what it builds on
       const can = openOf(b).filter((t) => a.techs[t.id]);
       if (!can.length) continue;
-      // fields and flocks are there for any neighbour to see: within a few generations of meeting, they copy them
+      // nobody takes up the ways of a people they hate
+      const r = s.rel[relKey(a, b)];
+      if (r && r.t >= HATE_T) continue;
+      // fields and flocks are there for any neighbour to see: within a few generations of meeting, they
+      // copy them, if their own land suits them
       const seen = s.peopled && can.find((t) => SEEN_WAYS.includes(t.id));
-      if (seen && rnd(s) < SEEN_RATE * contact) {
-        learn(s, b, seen, `The ${b.name} saw the ${t0(seen.id)} of the ${a.name} and took up ${seen.name}.`);
-        continue;
+      if (seen) {
+        const fit = wayFit(s, b, seen);
+        if (rnd(s) < SEEN_RATE * contact * fit) {
+          learn(s, b, seen, `The ${b.name} saw the ${t0(seen.id)} of the ${a.name} and took up ${seen.name}.`);
+          continue;
+        }
+        if (fit < 0.5 && seen.id === 'farming' && !b.wayTold) {
+          b.wayTold = s.tick;
+          const L = landOfClan(s, b);
+          const why = L.soil < 0.4 ? 'the soil of their land is thin and stony' : L.tree > 0.5 ? 'their land is deep forest' : 'the woods and waters still feed them well';
+          log(s, `The ${b.name} have seen the sown fields of the ${a.name}, but ${why}. They keep to the hunt, the fish and the gathering, as their mothers and fathers did.`, 'tech');
+        }
       }
       if (rnd(s) > 0.004 * contact) continue;
       const t = pick(s, can);
+      if (CRAFT_SECRETS.has(t.id) && rnd(s) > SECRET_SPREAD) continue;
+      if (WAY_TECHS.has(t.id) && rnd(s) > wayFit(s, b, t)) continue;
       learn(s, b, t, `The ${b.name} learned ${t.name} from the ${a.name}.`);
     }
   }
@@ -12718,6 +12796,8 @@ const api = {
   _isleYear: (s) => isleYear(s),
   _isleAt: isleAt,
   _herdPlagueDay: (s) => herdPlagueDay(s),
+  _landOfClan: landOfClan,
+  _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
 };
 for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);
 // the size of the world last worked on
