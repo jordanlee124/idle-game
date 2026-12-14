@@ -3202,8 +3202,9 @@ const birthRisk = (c, here) => 0.01 * (c.techs.midwifery ? 0.6 : 1) * (c.techs.m
 // fewer children as the land fills up
 const crowdBirth = (k) => (k <= 0.7 ? 1 : Math.max(0.05, 1 - (k - 0.7) * 2.4));
 // a ceiling far above where the land stops most worlds, so the simulation stays quick on any PC
+// (1,200 people on an old-sized world; a bigger world holds as many more as it has more land)
 const SAFE_POP = +(process.env.MAX_POP || 1200);
-const roomLeft = (pop) => Math.max(0, Math.min(1, (SAFE_POP - pop) / 100));
+const roomLeft = (pop) => Math.max(0, Math.min(1, (Math.round((SAFE_POP * AREA) / 100) * 100 - pop) / 100));
 
 // ---------- conflict ----------
 // Tribe groups whose lands touch grow wary of each other, faster when they are hungry or crowded or one
