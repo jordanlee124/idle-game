@@ -13,8 +13,24 @@ const GROW = [1.35, 1.2, 0.75, 0]; // how fast plants and crops grow in each sea
 const seasonOf = (s) => Math.floor((s.tick % YEAR) / DAY);
 const weatherNow = (s) => (s.weather && s.weather.until > s.tick ? s.weather.kind : '');
 const NIGHT_START = 0.76; // fraction of the day when people go to sleep
-const W = 260;
-const H = 180;
+// The world's size in tiles. Worlds from before v0.92 are 260 x 180; new ones are bigger (about twice
+// the land). One world is worked on at a time: useWorld sets these from it before anything runs.
+const OLD_W = 260, OLD_H = 180, NEW_W = 368, NEW_H = 255;
+let W = OLD_W;
+let H = OLD_H;
+let AREA = 1; // the world's area against an old world's: things counted per world (lodes, bands) scale with it
+function useWorld(s) {
+  const w = (s && s.W) || OLD_W, h = (s && s.H) || OLD_H;
+  if (w === W && h === H) return;
+  W = w;
+  H = h;
+  AREA = (W * H) / (OLD_W * OLD_H);
+  CW = Math.ceil(W / CHB);
+  CH = Math.ceil(H / CHB);
+  SEEN_W = Math.ceil(W / SEEN_BS);
+  SEEN_H = Math.ceil(H / SEEN_BS);
+  pfG = pfFrom = pfStamp = null; // the path finder's scratch arrays are sized to the world
+}
 const MAX_LOG = 200;
 
 const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5, BRIDGE: 6, FORD: 7, FERRY: 8 }; // a bridge is water with a way over it; a ford, shallows one can wade; a ferry, a crossing where a boat takes people over
@@ -212,7 +228,7 @@ function carveRivers(s, tiles, res, low) {
   // the lie of the land: low where the lakes are, rising from the coast toward the middle, a little rough
   const elev = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) elev[idx(x, y)] = 1 - low[idx(x, y)] + 0.5 * Math.min(x, y, W - 1 - x, H - 1 - y) / 90 + 0.12 * fbm(x * 0.18, y * 0.18, sd + 97);
+    for (let x = 0; x < W; x++) elev[idx(x, y)] = 1 - low[idx(x, y)] + 0.5 * Math.min(x, y, W - 1 - x, H - 1 - y) / (90 * H / OLD_H) + 0.12 * fbm(x * 0.18, y * 0.18, sd + 97);
   // the sea: water joined to the edge of the map
   const sea = new Uint8Array(W * H), q = [];
   for (let i = 0; i < W * H; i++) {
@@ -452,7 +468,8 @@ function lodesOf(s) {
   const grid = new Uint8Array(W * H), list = [];
   for (const [kind, d] of Object.entries(LODES)) {
     const mine = [];
-    for (let k = 0; k < (d.shore ? 4000 : 600) && mine.length < d.n; k++) {
+    const n = Math.round(d.n * AREA);
+    for (let k = 0; k < Math.round((d.shore ? 4000 : 600) * AREA) && mine.length < n; k++) {
       const x = 4 + Math.floor(hash(k, d.code * 31, s.seed + 313) * (W - 8)), y = 4 + Math.floor(hash(k, d.code * 37, s.seed + 317) * (H - 8));
       const t = s.tiles[idx(x, y)];
       if (t === T.WATER || (t === T.SAND && !d.shore)) continue;
@@ -726,6 +743,9 @@ function newTribe(now = Date.now(), seed) {
     isles: [], // open sea along one side, with islands out in it (worlds from before have none)
   };
   s.rng = s.seed | 0;
+  s.W = NEW_W;
+  s.H = NEW_H;
+  useWorld(s);
   genWorld(s);
   const clan = newClan(s);
   const home = foundSettlement(s, s.start.x, s.start.y, clan.id, null);
@@ -767,14 +787,14 @@ const BANDS = 4;
 const BAND_KNOWS = ['fire', 'plantlore', 'knapping', 'cordage', 'digging', 'cooking', 'spears', 'snares'];
 function peopleTheLand(s) {
   const placed = [s.start], cand = [];
-  for (let k = 0; k < 600; k++) {
+  for (let k = 0; k < Math.round(600 * AREA); k++) {
     const x = 12 + Math.floor(hash(k, 17, s.seed + 63) * (W - 24)), y = 12 + Math.floor(hash(k, 18, s.seed + 63) * (H - 24));
     const v = isleAt(s, x, y) ? 0 : landValue(s, x, y);
     if (v > 0) cand.push({ x, y, v });
   }
   cand.sort((p, q) => q.v - p.v);
   for (const q of cand) {
-    if (placed.length > BANDS) break;
+    if (placed.length > Math.round(BANDS * AREA)) break;
     if (Math.hypot(q.x - s.start.x, q.y - s.start.y) < 50 || placed.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 45)) continue;
     placed.push(q);
     const c = newClan(s);
@@ -1071,7 +1091,8 @@ function spawnDeer(s, st) {
 // ---------- searching ----------
 // Where food can be had, by 8x8 block, so a search skips empty ground without looking at every tile.
 // Rebuilt every 10 ticks; a search still checks each tile, so a stale block only costs time.
-const CHB = 8, CW = Math.ceil(W / CHB);
+const CHB = 8;
+let CW = Math.ceil(W / CHB);
 const foodCache = new WeakMap();
 function foodBlocks(s) {
   const tb = Math.floor(s.tick / 10);
@@ -2033,7 +2054,7 @@ function goodsOf(s, c) {
 // number of animals that its woods and meadows can carry; people nearby frighten them off, and
 // every kill takes one away. Hunted-out land is empty until animals wander back from wilder
 // country around it.
-const CH = Math.ceil(H / CHB);
+let CH = Math.ceil(H / CHB);
 function habitatOf(s, b) {
   const bx = (b % CW) * CHB, by = Math.floor(b / CW) * CHB;
   let k = 0, n = 0;
@@ -2348,7 +2369,8 @@ function erodeView(s) {
 // ---------- the known world ----------
 // Land any people has seen stays known: around every place (further as it grows and as its people
 // learn roads, carts, sails and the stars), and wherever anyone has walked or rowed.
-const SEEN_BS = 4, SEEN_W = Math.ceil(W / SEEN_BS), SEEN_H = Math.ceil(H / SEEN_BS);
+const SEEN_BS = 4;
+let SEEN_W = Math.ceil(W / SEEN_BS), SEEN_H = Math.ceil(H / SEEN_BS);
 function seenOf(s) {
   if (!s.seen || s.seen.length !== SEEN_W * SEEN_H) {
     s.seen = new Array(SEEN_W * SEEN_H).fill(0);
@@ -12526,6 +12548,7 @@ function serialize(s) {
 }
 
 function restore(raw, now = Date.now()) {
+  useWorld(raw);
   if (!raw || raw.version !== 3 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
   const s = { ...raw, dirty: [] };
   s.people = (raw.people || []).map((p) => shaped({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? p.task : null }));
@@ -12566,8 +12589,13 @@ function restore(raw, now = Date.now()) {
   return s;
 }
 
-module.exports = {
-  TICK_MS, DAY, YEAR, W, H, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
+// every call works on the world it is given: set the world's size first
+const withWorld = (f) => function (s, ...rest) {
+  if (s && typeof s === 'object' && Array.isArray(s.tiles)) useWorld(s);
+  return f.call(this, s, ...rest);
+};
+const api = {
+  TICK_MS, DAY, YEAR, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
   newTribe, step, advance, setStride, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
@@ -12603,3 +12631,8 @@ module.exports = {
   _isleAt: isleAt,
   _herdPlagueDay: (s) => herdPlagueDay(s),
 };
+for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);
+// the size of the world last worked on
+Object.defineProperty(api, 'W', { get: () => W, enumerable: true });
+Object.defineProperty(api, 'H', { get: () => H, enumerable: true });
+module.exports = api;
