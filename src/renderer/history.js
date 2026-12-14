@@ -9,8 +9,8 @@ const History = (() => {
     ['hunger', 'Hunger and cold', '#00a888', 9],
     ['other', 'Age and other', '#5c5448', -1],
   ];
-  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆' };
-  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works', legend: 'Heroes and legends' };
+  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆', mile: '★' };
+  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works', legend: 'Heroes and legends', mile: 'Milestone' };
   let data = null, range = 0, timer = null, hoverX = null;
 
   const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
@@ -273,6 +273,26 @@ const History = (() => {
       box.appendChild(r);
     }
   }
+  // goals reached (dated where they were reached in play) and the next one in each line
+  function miles() {
+    const box = $('hMiles'), M = data.miles;
+    box.innerHTML = '';
+    if (!M) return;
+    $('hMileCount').textContent = `· ${M.done.length} of ${M.total} reached`;
+    if (M.done.length) {
+      const d = document.createElement('div');
+      d.className = 'done';
+      for (const m of M.done) {
+        const c = document.createElement('span');
+        c.textContent = `★ ${m.name}`;
+        if (m.day) c.title = `Day ${m.day.toLocaleString()}`;
+        else c.className = 'old';
+        d.appendChild(c);
+      }
+      box.appendChild(d);
+    }
+    for (const g of M.next) box.appendChild(goalRow(g));
+  }
   function draw() {
     if (!data || $('hist').classList.contains('hidden')) return;
     const days = view();
@@ -287,6 +307,7 @@ const History = (() => {
     data = await window.tribe.history();
     draw();
     events();
+    miles();
     legends();
   }
   function open() {

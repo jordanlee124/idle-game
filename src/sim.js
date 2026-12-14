@@ -12140,7 +12140,126 @@ function histDay(s) {
 }
 function historyView(s) {
   const h = histOf(s);
-  return { days: h.days, marks: h.marks, since: h.since, eras: ERAS, today: dayOf(s), legends: (s.legends || []).slice().reverse().map((L) => ({ name: `${L.name} ${L.ep}`, people: L.cname, kind: L.kind, at: L.at, day: Math.floor(L.tick / DAY) + 1, told: L.told })) };
+  return { days: h.days, marks: h.marks, since: h.since, eras: ERAS, today: dayOf(s), miles: milesView(s), legends: (s.legends || []).slice().reverse().map((L) => ({ name: `${L.name} ${L.ep}`, people: L.cname, kind: L.kind, at: L.at, day: Math.floor(L.tick / DAY) + 1, told: L.told })) };
+}
+
+// ---------- milestones and the summary of a time away ----------
+// Goals the spirit's own people reach on their own: more people, more places, towns and cities,
+// each new age, rulers, great works, a legend, long years. Each chain shows its next goal with how
+// close it is, so there is always something on the way.
+function mineNow(s) {
+  const own = livingClans(s).filter(isMine);
+  const ids = new Set(own.map((c) => c.id));
+  const places = s.settlements.filter((t) => t.pop && ids.has(t.clan));
+  const tiers = places.map((t) => tierOf(s, t));
+  return {
+    pop: (s.peopled ? minePeople(s) : s.people).length,
+    places: places.filter((t) => !t.nomad).length,
+    settled: places.some((t) => !t.nomad) ? 1 : 0,
+    towns: tiers.filter((t) => t === 'town' || t === 'city').length,
+    cities: tiers.filter((t) => t === 'city').length,
+    era: own.reduce((n, c) => Math.max(n, clanEra(c)), 0),
+    chief: own.some((c) => c.techs.chiefdom && c.ruler) ? 1 : 0,
+    king: own.some((c) => c.techs.chiefdom && c.ruler && /King|Queen/.test(c.rulerTitle || '')) ? 1 : 0,
+    temple: places.some((t) => hasCivic(s, t, 'temple')) ? 1 : 0,
+    cathedral: places.some((t) => t.cathedral) ? 1 : 0,
+    legend: (s.legends || []).some((L) => ids.has(L.clan) || isMine(s.clans[L.clan - 1])) ? 1 : 0,
+    overSea: (s.colonies || []).some((k) => isMine(s.clans[k.clan - 1]) && k.state !== 'lost') ? 1 : 0,
+    years: Math.floor(s.tick / YEAR),
+    own,
+  };
+}
+const MILES = [
+  ['pop', 'pop', 25, 'A band of twenty-five'], ['pop', 'pop', 50, 'Fifty souls'], ['pop', 'pop', 100, 'A hundred people'],
+  ['pop', 'pop', 250, 'Two hundred and fifty'], ['pop', 'pop', 500, 'Five hundred people'], ['pop', 'pop', 1000, 'A thousand people'], ['pop', 'pop', 2000, 'Two thousand people'],
+  ['home', 'settled', 1, 'Settled for good'], ['home', 'places', 3, 'Three villages'], ['home', 'places', 8, 'Eight places'], ['home', 'places', 15, 'Fifteen places'], ['home', 'places', 30, 'Thirty places'],
+  ['town', 'towns', 1, 'The first town'], ['town', 'cities', 1, 'The first city'], ['town', 'towns', 5, 'Five towns'], ['town', 'cities', 3, 'Three cities'],
+  ['age', 'era', 1, 'The age of Hunters'], ['age', 'era', 2, 'The First farmers'], ['age', 'era', 3, 'The Bronze age'], ['age', 'era', 4, 'Iron and letters'], ['age', 'era', 5, 'Castles and guilds'],
+  ['rule', 'chief', 1, 'The first chief'], ['rule', 'king', 1, 'A crown'],
+  ['work', 'temple', 1, 'A temple raised'], ['work', 'cathedral', 1, 'A cathedral finished'],
+  ['legend', 'legend', 1, 'A legend of their own'], ['sea', 'overSea', 1, 'A home over the sea'],
+  ['years', 'years', 25, 'Twenty-five years'], ['years', 'years', 100, 'A hundred years'], ['years', 'years', 250, 'Two hundred and fifty years'], ['years', 'years', 500, 'Five hundred years'],
+].map(([chain, k, goal, name], i) => ({ id: `${k}${goal}`, chain, k, goal, name, i }));
+const MILE_SAY = { pop: (g) => `${g} of your people alive at once`, places: (g) => `${g} places of your people`, settled: () => 'your band settles for good', towns: (g) => (g > 1 ? `${g} towns or cities` : 'a village grows into a town'), cities: (g) => (g > 1 ? `${g} cities` : 'a town grows into a city'), era: (g) => `your people reach the ${ERAS[g]} age`, chief: () => 'your people raise a chief', king: () => 'a chief of a great people is crowned', temple: () => 'one of your places builds a temple', cathedral: () => 'a cathedral is finished', legend: () => 'one of your people is remembered in song', overSea: () => 'your people settle over the sea', years: (g) => `${g} years since the first fire` };
+function milesDay(s) {
+  const now = mineNow(s);
+  const fresh = !s.miles; // a world from before milestones counts what it already has, quietly
+  const got = (s.miles = s.miles || {});
+  for (const m of MILES) {
+    if (got[m.id] || now[m.k] < m.goal) continue;
+    got[m.id] = fresh ? -1 : s.tick; // -1: reached before milestones were kept
+    if (fresh) continue;
+    histMark(s, 'mile', m.name);
+    log(s, `Milestone reached: ${m.name} (${MILE_SAY[m.k](m.goal)}).`, 'mile');
+  }
+}
+function milesView(s, now = mineNow(s)) {
+  const got = s.miles || {};
+  const done = MILES.filter((m) => got[m.id]).map((m) => ({ id: m.id, name: m.name, day: got[m.id] > 0 ? Math.floor(got[m.id] / DAY) + 1 : null, tick: got[m.id] }));
+  // the next goal in each chain, nearest first
+  const next = [];
+  for (const chain of new Set(MILES.map((m) => m.chain))) {
+    const m = MILES.find((q) => q.chain === chain && !got[q.id]);
+    if (!m) continue;
+    const have = Math.min(now[m.k], m.goal);
+    next.push({ id: m.id, name: m.name, say: MILE_SAY[m.k](m.goal), have, goal: m.goal, f: m.goal > 1 && m.k !== 'era' ? have / m.goal : 0, i: m.i }); // an age has no count to fill
+  }
+  next.sort((a, b) => b.f - a.f || a.i - b.i);
+  return { done, next, total: MILES.length };
+}
+// What the summary of a time away compares against: taken just before catching up.
+function awayStart(s) {
+  const now = mineNow(s);
+  return { tick: s.tick, day: dayOf(s), pop: now.pop, places: now.places, towns: now.towns, cities: now.cities, era: now.era, peoples: livingClans(s).length, marks: s.hist ? s.hist.marks.length : 0, techs: Object.fromEntries(now.own.map((c) => [c.id, Object.keys(c.techs)])), clans: now.own.map((c) => c.name) };
+}
+// How much a turning point matters, by kind; what touches the spirit's own people counts for more.
+const MARK_WEIGHT = { age: 100, mile: 95, plague: 80, famine: 80, war: 70, legend: 65, rule: 60, found: 55, build: 50, unrest: 45, land: 40, move: 30 };
+function awaySummary(s, b) {
+  const now = mineNow(s);
+  const h = histOf(s);
+  const days = h.days.filter((d) => d[0] >= b.day);
+  const sum = (k) => days.reduce((n, d) => n + (d[k] || 0), 0);
+  // names that mark a turning point as the spirit's own: its peoples, then and now, and their places
+  const ownNames = [...new Set(b.clans.concat(now.own.map((c) => c.name)))];
+  const ownPlaces = s.settlements.filter((t) => t.clan && isMine(s.clans[t.clan - 1])).map((t) => t.name);
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const ownRe = ownNames.length || ownPlaces.length ? new RegExp(`\\b(${ownNames.concat(ownPlaces).map(esc).join('|')})\\b`) : null;
+  const marks = h.marks.filter((m) => (m[3] || 0) > b.tick).map((m, n) => ({ day: m[0], kind: m[1], text: m[2], own: m[1] === 'age' || m[1] === 'mile' ? false : !!(ownRe && ownRe.test(m[2])), n }));
+  // new ages are world ages; the spirit's own reaching one is a milestone
+  const score = (m) => (MARK_WEIGHT[m.kind] || 20) + (m.own ? 60 : 0);
+  // much of the same kind (a dozen chiefs crowned far away) is told once with a count
+  const pick = (list, n) => {
+    const top = list.slice().sort((x, y) => score(y) - score(x) || y.n - x.n);
+    const out = [], perKind = {};
+    for (const m of top) {
+      perKind[m.kind] = (perKind[m.kind] || 0) + 1;
+      if (perKind[m.kind] > (m.own ? 4 : 2) || out.length >= n) continue;
+      out.push(m);
+    }
+    return out.sort((x, y) => x.n - y.n);
+  };
+  const mine = marks.filter((m) => m.own || m.kind === 'mile');
+  const world = marks.filter((m) => !m.own && m.kind !== 'mile');
+  const mineTop = pick(mine.filter((m) => m.kind !== 'mile'), 8), worldTop = pick(world, 6);
+  const count = (list) => list.reduce((o, m) => ((o[m.kind] = (o[m.kind] || 0) + 1), o), {});
+  // what the spirit's own people learned
+  // (a people that split off while away brings nothing new: what any of them knew before counts)
+  const had = new Set(Object.values(b.techs).flat()), learned = [];
+  for (const c of now.own) for (const id of Object.keys(c.techs)) if (!had.has(id) && BY_ID[id] && !learned.includes(BY_ID[id].name)) learned.push(BY_ID[id].name);
+  const big = s.settlements.filter((t) => t.pop && t.clan && isMine(s.clans[t.clan - 1])).sort((x, y) => y.pop - x.pop)[0];
+  const mv = milesView(s, now);
+  return {
+    days: dayOf(s) - b.day, years: Math.round(((s.tick - b.tick) / YEAR) * 10) / 10,
+    before: { pop: b.pop, places: b.places, towns: b.towns, cities: b.cities, age: ERAS[b.era], peoples: b.peoples },
+    after: { pop: now.pop, places: now.places, towns: now.towns, cities: now.cities, age: ERAS[now.era], peoples: livingClans(s).length, biggest: big ? { name: big.name, pop: big.pop, tier: tierOf(s, big) } : null },
+    deaths: { born: sum(5), died: sum(6), war: sum(7), sick: sum(8), hunger: sum(9), raids: sum(10) },
+    mine: mineTop.map((m) => ({ day: m.day, kind: m.kind, text: m.text })), mineMore: Math.max(0, mine.filter((m) => m.kind !== 'mile').length - mineTop.length), mineKinds: count(mine),
+    world: worldTop.map((m) => ({ day: m.day, kind: m.kind, text: m.text })), worldMore: Math.max(0, world.length - worldTop.length), worldKinds: count(world),
+    learned,
+    reached: mv.done.filter((m) => m.tick > b.tick).map((m) => m.name),
+    next: mv.next.slice(0, 3),
+    miles: { done: mv.done.length, total: mv.total },
+  };
 }
 
 // ---------- tick ----------
@@ -12173,6 +12292,7 @@ function step(s) {
     tallyLine(s);
     dailyEvents(s);
     histDay(s);
+    milesDay(s);
   }
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
@@ -12813,7 +12933,7 @@ const withWorld = (f) => function (s, ...rest) {
 const api = {
   TICK_MS, DAY, YEAR, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
-  newTribe, step, advance, setStride, economyView, historyView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),

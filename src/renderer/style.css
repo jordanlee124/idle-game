@@ -143,7 +143,30 @@ section { min-height: 0; display: flex; flex-direction: column; }
 }
 .card.wide { width: 560px; max-height: 80vh; display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .card p { margin: 6px 0; }
-.away-events { overflow-y: auto; font-size: 12px; display: flex; flex-direction: column; gap: 3px; max-height: 45vh; color: var(--muted); }
+.away-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.away-stats > div { background: var(--panel2); border-radius: 8px; padding: 7px 10px; }
+.away-stats small { display: block; color: var(--muted); font-size: 11px; }
+.away-stats b { font-size: 18px; font-weight: 600; }
+.away-stats em { font-style: normal; font-size: 12px; margin-left: 4px; color: var(--muted); }
+.away-stats em.up { color: var(--good); }
+.away-stats em.down { color: var(--bad); }
+.away-deaths { font-size: 12px; color: var(--muted); }
+.away-body { overflow-y: auto; max-height: 56vh; display: flex; flex-direction: column; gap: 4px; padding-right: 4px; }
+.away-body h3 { margin: 8px 0 2px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); }
+.away-body .ev { display: grid; grid-template-columns: 62px 18px 1fr; gap: 4px; font-size: 12.5px; }
+.away-body .ev span { color: var(--muted); font-size: 11px; padding-top: 1px; }
+.away-body .ev i { font-style: normal; text-align: center; }
+.away-body .more { font-size: 11px; color: var(--muted); }
+.away-body .learned { font-size: 12.5px; }
+.away-miles { display: flex; flex-wrap: wrap; gap: 6px; }
+.away-miles span { background: var(--accent-dim); color: var(--text); border-radius: 10px; padding: 2px 10px; font-size: 12px; }
+.goal { display: grid; grid-template-columns: 1fr 70px; gap: 2px 10px; align-items: center; font-size: 12.5px; }
+.goal small { grid-column: 1; color: var(--muted); font-size: 11px; }
+.goal .progress { grid-row: 1 / span 2; grid-column: 2; }
+.goal .n { grid-column: 2; grid-row: 1; text-align: right; font-size: 11px; color: var(--muted); }
+#away .card.wide { max-height: 92vh; width: 600px; }
+.away-btns { display: flex; justify-content: center; gap: 10px; }
+.card .away-btns button { align-self: auto; }
 .card button { align-self: center; }
 
 /* ---------- corner widget ---------- */
@@ -167,7 +190,7 @@ body.widget {
 .w-event.w-alert { color: var(--text); font-weight: 600; }
 .w-event.w-war, .w-event.w-famine, .w-event.w-unrest { color: #f0a08a; }
 .w-event.w-plague, .w-event.w-land { color: #9cc7f2; }
-.w-event.w-age, .w-event.w-rule { color: #f2d38a; }
+.w-event.w-age, .w-event.w-rule, .w-event.w-mile { color: #f2d38a; }
 body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 @keyframes wflash { 0%, 100% { border-color: var(--accent-dim); box-shadow: none; } 50% { border-color: #f2d38a; box-shadow: inset 0 0 18px rgba(242, 211, 138, 0.35); } }
 .w-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; align-self: center; }
@@ -407,4 +430,8 @@ body.loading .season-badge, body.loading .person { visibility: hidden; }
 .h-events span { color: var(--muted); }
 .h-events i { font-style: normal; text-align: center; }
 .h-events b { font-weight: 400; }
+.h-miles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; font-size: 12px; }
+.h-miles .done { display: flex; flex-wrap: wrap; gap: 5px; grid-column: 1 / -1; }
+.h-miles .done span { background: var(--accent-dim); border-radius: 10px; padding: 1px 9px; }
+.h-miles .done span.old { background: var(--panel2); color: var(--muted); }
 #othersRow { grid-column: span 2; }

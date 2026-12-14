@@ -70,6 +70,7 @@ function catchUp(now) {
   const total = Math.floor((now - state.lastUpdate) / sim.TICK_MS);
   if (total < 40) return;
   const before = { born: state.born, died: state.died, joined: state.joined || 0, logLen: state.log.length, tick: state.tick, pop: sim.ownPop(state) };
+  const start = sim.awayStart(state); // what the summary of the time away compares against
   catchup = { done: 0, total, awayMs: missed, pop: sim.ownPop(state), born: 0, died: 0 };
   const target = now;
   // the missed time plays out as a time-lapse on the map: a slice of ticks, then a picture
@@ -98,16 +99,11 @@ function catchUp(now) {
       }
       return setTimeout(slice, 15);
     }
-    const events = state.log.filter((e) => e.tick > before.tick);
     if (missed >= 120000) awaySummary = {
       ms: missed,
       skippedMs: skipped,
-      born: state.born - before.born,
-      died: state.died - before.died,
       joined: (state.joined || 0) - before.joined,
-      popBefore: before.pop,
-      popAfter: sim.ownPop(state),
-      events: events.filter((e) => e.kind !== 'birth' || events.length < 25).slice(-25),
+      ...sim.awaySummary(state, start),
     };
     catchup = null;
     if (mainWin) mainWin.webContents.send('catchup', null);
