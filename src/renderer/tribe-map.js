@@ -4367,6 +4367,11 @@ const TribeMap = (() => {
     buildFog();
     if (follow !== null && curPos.has(follow)) {
       const p = personPos(follow, a);
+      if (zoomAnim) {
+        // flying in to someone: aim at where they are now, not where they were
+        zoomAnim.x = p.x;
+        zoomAnim.y = p.y;
+      }
       cam.x += (p.x - cam.x) * 0.15;
       cam.y += (p.y - cam.y) * 0.15;
     } else if (follow !== null) follow = null;
@@ -4774,14 +4779,18 @@ const TribeMap = (() => {
       snapAt = performance.now();
       snap = s;
       if (selected !== null && !curPos.has(selected)) {
+        // died, or went over the sea: the card stays open to tell how it ended
         selected = null;
         follow = null;
-        onSelect && onSelect(null);
+        onSelect && onSelect(null, 'gone');
       }
     },
-    follow(id) {
+    follow(id, fly) {
       follow = id;
       selected = id;
+      // from far out, fly in close to them
+      const p = curPos.get(id);
+      if (fly && p && cam) zoomAnim = { x: p.x, y: p.y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
     },
     centre() {
       if (snap && cam) {
