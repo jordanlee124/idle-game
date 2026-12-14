@@ -2000,6 +2000,9 @@ const TribeMap = (() => {
       for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.1 : 1.0]);
     });
     const P = CROFT_PX;
+    // first decide each free tile's use (one use for a whole small block, so neighbours share it), then draw,
+    // so a garden's rows and a paddock's fence run across the block instead of boxing in every tile
+    const use = new Int8Array(n * n).fill(-1);
     for (let ty = 0; ty < n; ty++)
       for (let tx = 0; tx < n; tx++) {
         const x = x0 + tx, y = y0 + ty;
@@ -2009,30 +2012,54 @@ const TribeMap = (() => {
         const cx = x + 0.5, cy = y + 0.5, d = Math.hypot(cx - st.x, cy - st.y);
         if (d > pl.R + 0.3 || d < pl.sq + 1.2 || taken.has(i)) continue;
         if (segs.some(([ax, ay, bx, by, w]) => segDistXY(cx, cy, ax, ay, bx, by) < w)) continue;
-        // one use for a whole small block, so neighbours share it
         const kind = h(Math.floor(x / 3) * 31 + Math.floor(y / 3), st.id * 7 + 5);
-        const px = tx * P, py = ty * P;
-        if (kind < 0.45) {
-          g.fillStyle = 'rgba(104,82,50,0.55)'; // a kitchen garden in rows
-          g.fillRect(px + 1, py + 1, P - 2, P - 2);
+        use[ty * n + tx] = kind < 0.45 ? 0 : kind < 0.75 ? 1 : 2;
+      }
+    const blk = (tx, ty) => Math.floor((x0 + tx) / 3) * 100003 + Math.floor((y0 + ty) / 3);
+    const same = (tx, ty, ax, ay) => {
+      const bx = tx + ax, by = ty + ay;
+      return bx >= 0 && by >= 0 && bx < n && by < n && use[by * n + bx] === use[ty * n + tx] && blk(bx, by) === blk(tx, ty);
+    };
+    for (let ty = 0; ty < n; ty++)
+      for (let tx = 0; tx < n; tx++) {
+        const u = use[ty * n + tx];
+        if (u < 0) continue;
+        const x = x0 + tx, y = y0 + ty, px = tx * P, py = ty * P;
+        const L = same(tx, ty, -1, 0) ? 0 : 1, R2 = same(tx, ty, 1, 0) ? 0 : 1, U = same(tx, ty, 0, -1) ? 0 : 1, D = same(tx, ty, 0, 1) ? 0 : 1;
+        if (u === 0) {
+          // a kitchen garden: dug earth in rows that carry on into the next tile of the plot
+          g.fillStyle = 'rgba(104,82,50,0.55)';
+          g.fillRect(px + L, py + U, P - L - R2, P - U - D);
           for (let r = 0; r < 3; r++) {
-            g.fillStyle = r % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
-            g.fillRect(px + 2, py + 2 + r * 3.5, P - 4, 2);
+            g.fillStyle = (r + x) % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
+            g.fillRect(px + L + 1, py + 2 + r * 3.5, P - L - R2 - 2 + (R2 ? 0 : 2) + (L ? 0 : 1), 2);
           }
-        } else if (kind < 0.75) {
-          g.fillStyle = 'rgba(92,120,60,0.45)'; // an orchard: trees in a row
+        } else if (u === 1) {
+          // an orchard: trees in rows, a little off true
+          g.fillStyle = 'rgba(92,120,60,0.4)';
           g.fillRect(px, py, P, P);
-          g.fillStyle = 'rgba(52,92,44,0.95)';
+          g.fillStyle = 'rgba(30,50,25,0.3)';
           g.beginPath();
-          g.arc(px + P * 0.3, py + P * 0.35, P * 0.22, 0, Math.PI * 2);
-          g.arc(px + P * 0.72, py + P * 0.68, P * 0.22, 0, Math.PI * 2);
+          g.arc(px + P * 0.5 + 1.5, py + P * 0.5 + 2, P * 0.3, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = (x + y) % 3 ? 'rgba(58,98,46,0.95)' : 'rgba(74,112,52,0.95)';
+          g.beginPath();
+          g.arc(px + P * (0.45 + (h(x * 7 + y, 9) - 0.5) * 0.2), py + P * (0.45 + (h(x + y * 5, 9) - 0.5) * 0.2), P * 0.3, 0, Math.PI * 2);
           g.fill();
         } else {
-          g.fillStyle = 'rgba(128,146,84,0.4)'; // a paddock behind a fence
+          // a paddock: grazed grass with a fence round the whole plot, posts at the corners and along it
+          g.fillStyle = 'rgba(128,146,84,0.35)';
           g.fillRect(px, py, P, P);
-          g.strokeStyle = 'rgba(96,72,44,0.7)';
+          g.strokeStyle = 'rgba(96,72,44,0.75)';
           g.lineWidth = 1;
-          g.strokeRect(px + 0.5, py + 0.5, P - 1, P - 1);
+          g.beginPath();
+          if (U) { g.moveTo(px, py + 0.5); g.lineTo(px + P, py + 0.5); }
+          if (D) { g.moveTo(px, py + P - 0.5); g.lineTo(px + P, py + P - 0.5); }
+          if (L) { g.moveTo(px + 0.5, py); g.lineTo(px + 0.5, py + P); }
+          if (R2) { g.moveTo(px + P - 0.5, py); g.lineTo(px + P - 0.5, py + P); }
+          g.stroke();
+          g.fillStyle = 'rgba(80,58,36,0.9)';
+          for (const [on, ax, ay] of [[U && L, 0, 0], [U, P / 2, 0], [D, P / 2, P - 2], [L, 0, P / 2], [R2, P - 2, P / 2], [D && R2, P - 2, P - 2]]) if (on) g.fillRect(px + ax, py + ay, 2, 2);
         }
       }
     const out = { key, c, x0, y0, n };
@@ -3634,7 +3661,7 @@ const TribeMap = (() => {
     }
     const g = terr.getContext('2d');
     const img = g.createImageData(w, hh), d = img.data;
-    const own = new Int16Array(w * hh).fill(-1);
+    const own = new Int16Array(w * hh).fill(-1), deep = new Float32Array(w * hh);
     for (let k = 0; k < live.length; k++) {
       const { st, r } = live[k];
       const x0 = Math.max(0, Math.floor((st.x - r) * TERR_PX)), x1 = Math.min(w - 1, Math.ceil((st.x + r) * TERR_PX));
@@ -3642,14 +3669,17 @@ const TribeMap = (() => {
       for (let py = y0; py <= y1; py++)
         for (let px = x0; px <= x1; px++) {
           const fx = (px + 0.5) / TERR_PX, fy = (py + 0.5) / TERR_PX;
-          const depth = r - Math.hypot(fx - st.x, fy - st.y);
+          // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
+          const wob = 1 + (vnoise(fx * 0.14, fy * 0.14, 301) - 0.5) * 0.35;
+          const depth = r * wob - Math.hypot(fx - st.x, fy - st.y);
           if (depth <= 0) continue;
           const i = py * w + px, cur = own[i];
           if (cur >= 0) {
             const o = live[cur];
-            if (o.r - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
+            if (o.r * wob - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
           }
           own[i] = k;
+          deep[i] = depth;
         }
     }
     for (let py = 0; py < hh; py++)
@@ -3662,13 +3692,16 @@ const TribeMap = (() => {
           const nx = px + a, ny = py + b;
           const n = nx < 0 || ny < 0 || nx >= w || ny >= hh ? -1 : own[ny * w + nx];
           if (n === k) continue;
-          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.45 : 0.9);
+          // between two places of one people only a faint seam; a hard line only against another people or the wild
+          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.12 : n >= 0 ? 0.85 : 0.6);
         }
         d[i * 4] = c[0];
         d[i * 4 + 1] = c[1];
         d[i * 4 + 2] = c[2];
         const wet = world.tiles[Math.floor(py / TERR_PX) * world.W + Math.floor(px / TERR_PX)] === T.WATER;
-        d[i * 4 + 3] = Math.round(255 * (edge ? edge * (wet ? 0.5 : 1) : wet ? 0.03 : 0.13));
+        // a band of colour inside the border, fading towards the middle, rather than a flat disc
+        const band = 0.04 + 0.14 * Math.max(0, 1 - deep[i] / 2.5);
+        d[i * 4 + 3] = Math.round(255 * Math.max(edge * (wet ? 0.5 : 1), wet ? 0.03 : band));
       }
     g.putImageData(img, 0, 0);
   }
