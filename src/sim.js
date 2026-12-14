@@ -6283,6 +6283,49 @@ function tributeDay(s) {
 // nobody left to nurse them. Traders and travellers from the cities carry these sicknesses out to the
 // villages and to other peoples. The black swelling comes with rats in the grain on ships and caravans
 // to big trading cities, and kills like nothing else.
+// ---- shutting the gates ----
+// A town that has buried many in a plague does not wait for the next one: when a deadly sickness is
+// loose in the places round about, it shuts its gates, turns the carts and the traders away and
+// lets nobody in without a reason, and food grows dear inside. Gates leak, but they slow it.
+// When a deadly sickness breaks out in a town, those who can afford it flee to the country, and
+// some carry it with them.
+const GATES_DEAR = 1.6, GATES_LEAK = 0.35, GATES_NEAR = 45, DREAD_YEARS = 60;
+const gatesShut = (s, st) => !!st && st.gatesUntil > s.tick;
+function gatesDay(s) {
+  const loose = s.settlements.filter((t) => t.pop && t.outbreak && DISEASES[t.outbreak.k].lethal >= 0.05);
+  for (const st of s.settlements) {
+    if (!st.pop || st.nomad || st.pop < 25 || st.outbreak) continue;
+    const c = clanOfSt(s, st);
+    // they shut the gates if they remember a deadly plague, or once laws and physicians teach them to
+    const wise = (st.dreadAt && s.tick - st.dreadAt < YEAR * DREAD_YEARS) || (c.techs.law && c.techs.physicians);
+    if (!wise || !(walled(st) || st.pop >= 40)) continue;
+    const near = loose.find((t) => t !== st && Math.hypot(t.x - st.x, t.y - st.y) < GATES_NEAR);
+    if (!near) continue;
+    const was = gatesShut(s, st);
+    st.gatesUntil = s.tick + DAY + 2; // still shut at the next daily check, so one line per closing
+    if (!was) log(s, `${st.name} shut its gates against ${DISEASES[near.outbreak.k].name} in ${near.name}. Carts and traders are turned away, nobody comes in without a reason, and bread is dear inside the walls.`, 'hurt');
+  }
+}
+// the rich of a stricken town flee to the country, and some of them carry the sickness
+function richFlee(s, o, k) {
+  const c = clanOfSt(s, o);
+  const rich = s.people.filter((p) => p.settle === o.id && !p.unfree && !p.outlaw && ageYears(s, p) >= 16 && (p.wealth || 0) > 0).sort((a, b) => (b.wealth || 0) - (a.wealth || 0));
+  const flee = rich.slice(0, Math.max(1, Math.round(rich.length * 0.08))).filter((p) => (p.wealth || 0) >= 5);
+  if (!flee.length) return;
+  const to = s.settlements.filter((t) => t !== o && t.pop && !t.nomad && t.clan === o.clan && t.pop < o.pop && Math.hypot(t.x - o.x, t.y - o.y) < 40 && !t.outbreak).sort((a, b) => Math.hypot(a.x - o.x, a.y - o.y) - Math.hypot(b.x - o.x, b.y - o.y))[0];
+  if (!to) return;
+  let n = 0;
+  for (const p of flee) for (const q of familyOf(s, p)) if (q.settle === o.id) {
+    q.settle = to.id;
+    q.home = null;
+    q.task = null;
+    q.path = null;
+    n++;
+  }
+  const carried = rnd(s) < 0.35 && !(to.immuneTo && to.immuneTo[k] > s.tick) && !(to.endemic && to.endemic[k]);
+  log(s, `As ${DISEASES[k].name} broke out in ${o.name}, ${flee[0].name} and the other rich households, ${n} people, fled to ${to.name} in the country${carried ? ', and brought the sickness with them' : ''}.`, 'hurt');
+  if (carried && !to.outbreak) startOutbreak(s, to, k, o);
+}
 const DISEASES = {
   // lethal: the share of grown, well-fed adults it kills without help (the very young and old fare worse)
   flux: { name: 'the bloody flux', spread: 0.06, lethal: 0.08, days: 0.6, water: true, season: 1 },
@@ -6310,6 +6353,7 @@ const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}
 const looseAnywhere = (s, k) => s.settlements.some((t) => t.pop && ((t.outbreak && t.outbreak.k === k) || (t.endemic && t.endemic[k])));
 function startOutbreak(s, o, k, from) {
   const c = clanOfSt(s, o), d = DISEASES[k];
+  if (d.lethal >= 0.05 && o.pop >= 30 && !o.nomad) richFlee(s, o, k);
   const fresh = d.crowd && !metOf(s, c)[k]; // (nobody anywhere is spared the black swelling)
   o.outbreak = { k, cases: 0, dead: 0, from: from ? from.name : null, day: dayOf(s), fresh };
   if (!fresh) metOf(s, c)[k] = s.tick;
@@ -6408,12 +6452,13 @@ function sicknessDay(s) {
       if (ill > 2) {
         for (const o of s.settlements) {
           if (o === st || !canCatch(o, ob.k) || !linkedTo(st, o, c)) continue;
-          if (rnd(s) < 0.12 * Math.min(1, ill / 10)) startOutbreak(s, o, ob.k, st);
+          if (rnd(s) < 0.12 * Math.min(1, ill / 10) * (gatesShut(s, o) || gatesShut(s, st) ? GATES_LEAK : 1)) startOutbreak(s, o, ob.k, st);
         }
       }
       if (!ill && !newly) {
         const end = `${cap1(d.name)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}.` : 'Nobody died of it.'}`;
         metOf(s, c)[ob.k] = s.tick;
+        if (ob.dead >= Math.max(3, (st.popYear || st.pop) * 0.06)) st.dreadAt = s.tick; // they will not forget it
         st.outbreak = null;
         if (d.crowd && st.pop >= ENDEMIC_POP && tierOf(s, st) === 'city') {
           // a city always has someone new to catch it: it stays, a sickness of childhood
@@ -7607,7 +7652,7 @@ function economyDay(s) {
     st.price = st.price || {};
     for (const g of GOODS) {
       const aim = Math.max(stockAim(st, g), (st.use[g] || 0) * 4, 1);
-      const want = BASE_PRICE[g] * (st.pp || 1) * Math.max(0.4, Math.min(3, Math.pow((aim + 1) / ((st[g] || 0) + 1), 0.8)));
+      const want = BASE_PRICE[g] * (st.pp || 1) * Math.max(0.4, Math.min(3, Math.pow((aim + 1) / ((st[g] || 0) + 1), 0.8))) * (g === 'food' && gatesShut(s, st) ? GATES_DEAR : 1); // nothing comes in, and everyone hoards
       st.price[g] = +((st.price[g] || want) * 0.7 + want * 0.3).toFixed(2);
     }
     const res = people.get(st.id) || [];
@@ -8603,6 +8648,7 @@ function countryDay(s) {
       const far = pair.d > reach;
       // each sells what it has most to spare of, for what it lacks most, at fair value
       const [A, B] = pair.st;
+      if (gatesShut(s, A) || gatesShut(s, B)) continue; // the gates are shut against the sickness
       const best = (from, to, only) => {
         let g = null, v = 0, score = 1.25;
         for (const k of GOODS) {
@@ -11089,6 +11135,7 @@ function dailyEvents(s) {
   soilDay(s);
   capacityDay(s);
   demoDay(s);
+  gatesDay(s);
   sicknessDay(s);
   townFireDay(s);
   wolfDay(s);
