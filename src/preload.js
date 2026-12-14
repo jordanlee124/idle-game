@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('tribe', {
   upgrade: (id) => ipcRenderer.invoke('game:upgrade', id),
   newPair: () => ipcRenderer.invoke('game:newPair'),
   person: (id) => ipcRenderer.invoke('game:person', id),
+  pickLife: (after) => ipcRenderer.invoke('game:pickLife', after),
   economy: (clan) => ipcRenderer.invoke('game:economy', clan),
   history: () => ipcRenderer.invoke('game:history'),
   landMap: (clan) => ipcRenderer.invoke('game:landMap', clan),
