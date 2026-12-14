@@ -15,16 +15,18 @@ const weatherNow = (s) => (s.weather && s.weather.until > s.tick ? s.weather.kin
 const NIGHT_START = 0.76; // fraction of the day when people go to sleep
 // The world's size in tiles, kept in each save. New worlds are 260 x 180; worlds started with v0.92 to
 // v0.97 are 368 x 255 and keep that size. One world is worked on at a time: useWorld sets these from it.
-const OLD_W = 260, OLD_H = 180, NEW_W = 260, NEW_H = 180;
+const OLD_W = 260, OLD_H = 180, NEW_W = 350, NEW_H = 245;
+const CONT_LAND = 0.55; // a continents world has about 39% land against an old world's 71%
 let W = OLD_W;
 let H = OLD_H;
 let AREA = 1; // the world's area against an old world's: ore lodes, counted per world, scale with it
 function useWorld(s) {
   const w = (s && s.W) || OLD_W, h = (s && s.H) || OLD_H;
+  // a world of continents is mostly sea: what scales with the world (ore lodes, the safety cap on people) goes by its land
+  AREA = ((w * h) / (OLD_W * OLD_H)) * (s && s.continents ? CONT_LAND : 1);
   if (w === W && h === H) return;
   W = w;
   H = h;
-  AREA = (W * H) / (OLD_W * OLD_H);
   CW = Math.ceil(W / CHB);
   CH = Math.ceil(H / CHB);
   SEEN_W = Math.ceil(W / SEEN_BS);
@@ -246,7 +248,7 @@ function landmasses(s) {
 }
 function landWet(s, L, x, y, wet) {
   // the coast wanders: big bays and headlands, and a ragged edge on them
-  const wob = 26 * (fbm(x * 0.03, y * 0.03, s.seed + 4711) - 0.5) + 8 * (fbm(x * 0.1, y * 0.1, s.seed + 4712) - 0.5);
+  const k = W / OLD_W, wob = 26 * k * (fbm((x * 0.03) / k, (y * 0.03) / k, s.seed + 4711) - 0.5) + 8 * (fbm(x * 0.1, y * 0.1, s.seed + 4712) - 0.5);
   let land = -1e9;
   for (const e of L.main) land = Math.max(land, L.inside(e, x, y));
   for (const e of L.small) land = Math.max(land, L.inside(e, x, y));
