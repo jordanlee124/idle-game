@@ -18,7 +18,7 @@ const NIGHT_START = 0.76; // fraction of the day when people go to sleep
 const OLD_W = 260, OLD_H = 180, NEW_W = 368, NEW_H = 255;
 let W = OLD_W;
 let H = OLD_H;
-let AREA = 1; // the world's area against an old world's: things counted per world (lodes, bands) scale with it
+let AREA = 1; // the world's area against an old world's: ore lodes, counted per world, scale with it
 function useWorld(s) {
   const w = (s && s.W) || OLD_W, h = (s && s.H) || OLD_H;
   if (w === W && h === H) return;
@@ -794,7 +794,7 @@ function peopleTheLand(s) {
   }
   cand.sort((p, q) => q.v - p.v);
   for (const q of cand) {
-    if (placed.length > Math.round(BANDS * AREA)) break;
+    if (placed.length > BANDS) break; // the same few bands however big the land: a bigger world is more room, not more neighbours
     if (Math.hypot(q.x - s.start.x, q.y - s.start.y) < 50 || placed.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 45)) continue;
     placed.push(q);
     const c = newClan(s);
