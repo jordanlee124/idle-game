@@ -10597,9 +10597,11 @@ function moveBands(s) {
 
 // Husbands were often much older than their wives (a man married once he had land or a trade, and
 // a widower took a young wife), but seldom much younger.
+// In a small band there was little choice, and an older wife was no bar.
 function ageFits(s, a, b) {
   const gap = a.sex === 'm' ? ageYears(s, a) - ageYears(s, b) : ageYears(s, b) - ageYears(s, a);
-  return gap > -6 && gap < 18;
+  const st = a.settle && s.settlements[a.settle - 1];
+  return gap < 18 && gap > (st && (st.nomad || st.pop < 30) ? -12 : -6);
 }
 // Where war and the woods have taken many men and unwed women far outnumber unwed men, a man of
 // means may take a second wife, as in most of the old world. A prophet's faith forbids it.
