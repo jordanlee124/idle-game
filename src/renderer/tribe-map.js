@@ -814,18 +814,52 @@ const TribeMap = (() => {
   function drawHome(style, cx, cy, s, id) {
     const r = s * 0.85;
     if (style === 'mud') {
-      const w = r * 1.7;
-      rect(cx - w / 2 + s * 0.2, cy - w / 2 + s * 0.25, w, w + s * 0.2, 'rgba(0,0,0,0.3)');
-      const v = Math.round((h(id, 43) - 0.5) * 24);
+      // a flat-roofed house of mud brick, no two alike: longer or squarer, some with a lean-to at the side,
+      // reed matting on the roof, beam ends through the walls, and a woodpile or pots by the door
+      const v = Math.round((h(id, 43) - 0.5) * 24), w = r * (1.5 + h(id, 47) * 0.35), hh = w * (0.72 + h(id, 48) * 0.28);
+      const wall = `rgb(${150 + v},${112 + v},${72 + v})`, roof = `rgb(${196 + v},${154 + v},${102 + v})`, roof2 = `rgb(${180 + v},${134 + v},${84 + v})`;
+      const side = h(id, 49), lean = side < 0.45 ? (side < 0.22 ? -1 : 1) : 0, lw = w * 0.42, lh = hh * 0.62;
+      const lx = cx + lean * (w / 2 + lw / 2 - s * 0.04), ly = cy + hh / 2 - lh / 2;
+      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.2, 'rgba(0,0,0,0.3)');
+      if (lean) rect(lx - lw / 2 + s * 0.15, ly - lh / 2 + s * 0.2, lw, lh + s * 0.12, 'rgba(0,0,0,0.25)');
       // the sunlit front wall below the roof edge, with a dark doorway
-      rect(cx - w / 2, cy + w / 2 - s * 0.05, w, s * 0.28, `rgb(${150 + v},${112 + v},${72 + v})`);
-      rect(cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4, cy + w / 2, w * 0.2, s * 0.23, '#3a2818');
-      rect(cx - w / 2, cy - w / 2, w, w, `rgb(${196 + v},${154 + v},${102 + v})`);
-      rect(cx - w / 2 + w * 0.1, cy - w / 2 + w * 0.1, w * 0.8, w * 0.8, `rgb(${180 + v},${134 + v},${84 + v})`); // flat roof
+      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.28, wall);
+      const door = cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4;
+      rect(door, cy + hh / 2, w * 0.2, s * 0.23, '#3a2818');
+      rect(cx - w / 2, cy - hh / 2, w, hh, roof);
+      rect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08, w * 0.84, hh - w * 0.16, roof2); // flat roof inside its parapet
+      // reed matting laid across the roof
+      ctx.fillStyle = `rgba(120,86,48,0.22)`;
+      const mats = 3 + ((h(id, 50) * 3) | 0);
+      for (let k = 1; k <= mats; k++) ctx.fillRect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08 + ((hh - w * 0.16) * k) / (mats + 1), w * 0.84, Math.max(1, s * 0.035));
       ctx.strokeStyle = '#8f6a40';
       ctx.lineWidth = Math.max(1, s * 0.05);
-      ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -w * 0.25 : w * 0.08), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
+      ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
+      // beam ends poking out of the front and back walls
+      ctx.fillStyle = '#5e4128';
+      const beams = 3 + ((h(id, 51) * 2) | 0), bz = Math.max(1, s * 0.07);
+      for (let k = 0; k < beams; k++) {
+        const bx = cx - w / 2 + (w * (k + 0.5)) / beams - bz / 2;
+        ctx.fillRect(bx, cy - hh / 2 - bz * 0.8, bz, bz);
+        ctx.fillRect(bx, cy + hh / 2 - bz * 0.2, bz, bz * 0.8);
+      }
+      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -hh * 0.25 : hh * 0.06), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
+      if (lean) {
+        // a lower lean-to for the goats or the stores, roofed with thatch
+        rect(lx - lw / 2, ly + lh / 2 - s * 0.04, lw, s * 0.2, wall);
+        rect(lx - lw / 2, ly - lh / 2, lw, lh, h(id, 52) < 0.5 ? '#a48a52' : '#9a7c48');
+        ctx.fillStyle = 'rgba(80,60,30,0.3)';
+        for (let k = 1; k < 4; k++) ctx.fillRect(lx - lw / 2 + (lw * k) / 4, ly - lh / 2, Math.max(1, s * 0.03), lh);
+      }
+      // by the door: a stack of firewood, or water jars
+      const by = h(id, 53), dx = door + (by < 0.5 ? w * 0.3 : -w * 0.16), dy = cy + hh / 2 + s * 0.3;
+      if (by < 0.35) {
+        ctx.fillStyle = '#6b4a2c';
+        for (let k = 0; k < 3; k++) ctx.fillRect(dx, dy - k * s * 0.07, s * 0.28, Math.max(1, s * 0.06));
+      } else if (by < 0.7) {
+        circle(dx + s * 0.05, dy, Math.max(0.8, s * 0.08), '#b0643a');
+        circle(dx + s * 0.22, dy + s * 0.02, Math.max(0.8, s * 0.07), '#9a5432');
+      }
       return;
     }
     if (style === 'stone') {
@@ -839,22 +873,35 @@ const TribeMap = (() => {
       rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
       return;
     }
-    circle(cx + s * 0.12, cy + s * 0.15, r, 'rgba(0,0,0,0.3)');
-    circle(cx, cy, r, '#8b6a3e');
+    // a hide tent: each one sewn from different skins, some patched, the poles not quite evenly spaced
+    const tone = Math.round((h(id, 54) - 0.5) * 30), hr = r * (0.9 + h(id, 55) * 0.18);
+    circle(cx + s * 0.12, cy + s * 0.15, hr, 'rgba(0,0,0,0.3)');
+    circle(cx, cy, hr, `rgb(${139 + tone},${106 + tone},${62 + tone * 0.6})`);
+    if (h(id, 56) < 0.6) {
+      // a patch of a paler or darker hide
+      const pa = h(id, 57) * Math.PI * 2;
+      ctx.fillStyle = h(id, 58) < 0.5 ? 'rgba(200,170,120,0.45)' : 'rgba(70,50,30,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, hr, pa, pa + 0.9);
+      ctx.fill();
+    }
     ctx.strokeStyle = '#6e5230';
     ctx.lineWidth = Math.max(1, s * 0.05);
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2;
+    const poles = 7 + ((h(id, 59) * 3) | 0), turn = h(id, 60) * 3;
+    for (let k = 0; k < poles; k++) {
+      const a = (k / poles) * Math.PI * 2 + turn + (h(id, 70 + k) - 0.5) * 0.25;
+      const r = hr;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
       ctx.stroke();
     }
-    circle(cx, cy, r * 0.22, '#5a4228');
+    circle(cx, cy, hr * 0.22, '#5a4228');
     ctx.strokeStyle = '#a3814e';
     ctx.lineWidth = Math.max(1, s * 0.04);
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, hr * 0.6, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -2128,6 +2175,7 @@ const TribeMap = (() => {
       g.imageSmoothingEnabled = true;
       g.filter = 'blur(3px)';
       g.drawImage(low, 0, 0, gw * bs, gh * bs);
+      fog = cloudify(fog);
       return;
     }
     const key = snap.settlements.length + ':' + world.W + ':' + snap.settlements.map((t) => `${t.x},${t.y}`).join(';');
@@ -2152,6 +2200,36 @@ const TribeMap = (() => {
       f.fillStyle = g;
       f.fillRect(st.x - 34, st.y - 34, 68, 68);
     }
+    fog = cloudify(fog);
+  }
+  // Unknown land under cloud: the soft mask of what is known, given a billowing edge and a cloud texture
+  // (pale tops, grey-blue hollows), two pixels a tile, so it reads as mist over the map and not as a stain.
+  function cloudify(mask) {
+    const mw = mask.width, mh = mask.height, a = mask.getContext('2d').getImageData(0, 0, mw, mh).data;
+    const K = 2, cw = mw * K, chh = mh * K;
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = chh;
+    const g = c.getContext('2d'), img = g.createImageData(cw, chh), d = img.data;
+    for (let y = 0; y < chh; y++)
+      for (let x = 0; x < cw; x++) {
+        const fx = (x + 0.5) / K, fy = (y + 0.5) / K;
+        // the known-world mask, read smoothly between its pixels
+        const gx = Math.max(0, Math.min(mw - 1.001, fx - 0.5)), gy = Math.max(0, Math.min(mh - 1.001, fy - 0.5)), x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0;
+        const at = (xx, yy) => a[(yy * mw + xx) * 4 + 3] / 255;
+        const m = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+        if (m < 0.02) continue;
+        const n = vnoise(fx * 0.08, fy * 0.08, 131) * 0.55 + vnoise(fx * 0.19, fy * 0.19, 132) * 0.3 + vnoise(fx * 0.41, fy * 0.41, 133) * 0.15;
+        const al = Math.max(0, Math.min(1, (m - 0.25 + (n - 0.5) * 0.7) / 0.4));
+        if (al <= 0) continue;
+        const lit = Math.max(0, Math.min(1, (n - 0.35) / 0.4)), k = (y * cw + x) * 4;
+        d[k] = 92 + lit * 118;
+        d[k + 1] = 100 + lit * 114;
+        d[k + 2] = 116 + lit * 108;
+        d[k + 3] = al * 255;
+      }
+    g.putImageData(img, 0, 0);
+    return c;
   }
 
   const clanColor = (id) => (snap.clans[id - 1] || {}).color || '#f0a63a';
@@ -3349,13 +3427,20 @@ const TribeMap = (() => {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center';
-    for (const st of snap.settlements) {
+    labelBoxes = world ? [legendBox()] : [];
+    // the biggest places are named first; a smaller place whose name would sit on top of one already
+    // written keeps its mark but loses its name (zoom in to read it)
+    const order = snap.settlements.slice().sort((a, b) => (TIER_ICON[b.tier] || 0) - (TIER_ICON[a.tier] || 0) || b.pop - a.pop);
+    for (const st of order) {
       if (world && st.tier === 'camp' && !st.nomad) continue;
       const x = sx(st.x), y = sy(st.y);
       if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
       const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
       drawSettlementIcon(st, x, y, size, clanColor(st.clan));
       ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
+      const tw = ctx.measureText(st.name).width, box = [x - tw / 2 - 2, y - size - 16, x + tw / 2 + 2, y + size];
+      if (labelHit(box)) continue;
+      labelBoxes.push(box);
       ctx.fillStyle = 'rgba(0,0,0,0.6)';
       ctx.fillText(st.name, x + 1, y - size - 3);
       ctx.fillStyle = st.pop ? '#fff' : '#a09888';
@@ -3380,23 +3465,51 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  let labelBoxes = [];
+  // where the world map's legend sits (see drawClanNames), so no name is written under it
+  function legendBox() {
+    const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
+    return [W - 196, 4, W - 4, 36 + rows * 18];
+  }
+  const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  // each people's name in spaced capitals over its lands, moved off the place names, and left out
+  // (the legend still has it) where there is no room
   function drawClanNames(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center';
-    for (const c of snap.clans) {
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 13px Segoe UI, sans-serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
+    ctx.lineJoin = 'round';
+    const list = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    for (const c of list) {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
       if (!sts.length) continue;
-      const x = sts.reduce((n, t) => n + t.x, 0) / sts.length, y = sts.reduce((n, t) => n + t.y, 0) / sts.length;
-      ctx.font = '700 16px Segoe UI, sans-serif';
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillText(c.name.toUpperCase(), sx(x) + 1, sy(y) + 27);
+      const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
+      const name = c.name.toUpperCase(), tw = ctx.measureText(name).width + 4;
+      let spot = null;
+      for (const [dx, dy] of [[0, 26], [0, -34], [0, 44], [0, -50], [tw * 0.6, 8], [-tw * 0.6, 8], [0, 62], [0, -66]]) {
+        const b = [x + dx - tw / 2, y + dy - 9, x + dx + tw / 2, y + dy + 9];
+        if (b[0] > 4 && b[2] < W - 4 && b[1] > 4 && b[3] < H - 4 && !labelHit(b)) {
+          spot = [x + dx, y + dy, b];
+          break;
+        }
+      }
+      if (!spot) continue;
+      labelBoxes.push(spot[2]);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(12,12,10,0.7)';
+      ctx.strokeText(name, spot[0], spot[1]);
       ctx.fillStyle = c.color;
-      ctx.fillText(c.name.toUpperCase(), sx(x), sy(y) + 26);
+      ctx.fillText(name, spot[0], spot[1]);
     }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.textBaseline = 'alphabetic';
     // legend
     const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
     const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
+    ctx.textAlign = 'left';
     ctx.globalAlpha = alpha * 0.92;
     ctx.fillStyle = 'rgba(21,19,15,0.85)';
     ctx.fillRect(W - 190, 10, 180, 26 + (live.length + (more.length ? 1 : 0)) * 18);
