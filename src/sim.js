@@ -5789,9 +5789,55 @@ const houseOf = (s, c) => {
   for (const p of s.people) if (p.father === r.id || p.mother === r.id || (r.mother && p.mother === r.mother && p !== r)) near.add(p.id);
   return s.people.filter((p) => near.has(p.id) || near.has(p.mother) || near.has(p.father));
 };
+// ---- who hears what ----
+// A people knows of another only through real ties: lands within a few days' walk, trade, a marriage
+// or an alliance, a quarrel, a common faith or tongue, an overlord. Traders and allies pass on what
+// they know of peoples further off. Unheard of for HEARD_YEARS, a people is forgotten. Pacts, leagues,
+// royal matches and shut gates only reckon with peoples they have heard of.
+const HEARD_YEARS = 12, HEARD_WALK = 60, HEARD_HOP = 4;
+const heard = (s, a, b) => a === b || (!!a.heard && a.heard[b.id] > s.tick - YEAR * HEARD_YEARS);
+function heardDay(s, live) {
+  const near = (a, b, d) => {
+    const pair = closestPair(s, a, b);
+    return pair && pair.d < d;
+  };
+  const talk = new Map(live.map((c) => [c.id, []])); // who passes news to whom
+  for (let i = 0; i < live.length; i++)
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j], rel = s.rel[relKey(a, b)] || {};
+      const trade = (a.partnersToday || []).includes(b.name) || (a.econ && a.econ.partners.includes(b.name)) || (b.econ && b.econ.partners.includes(a.name));
+      const tie = trade || rel.ally || rel.wed || rel.t >= 0.3 || a.lord === b.id || b.lord === a.id || (a.folk && a.folk === b.folk) || (a.faith && a.faith === b.faith && near(a, b, HEARD_WALK * 2)) || near(a, b, HEARD_WALK);
+      if (!tie) continue;
+      a.heard = a.heard || {};
+      b.heard = b.heard || {};
+      a.heard[b.id] = b.heard[a.id] = s.tick;
+      if (trade || rel.ally || a.lord === b.id || b.lord === a.id) {
+        talk.get(a.id).push(b);
+        talk.get(b.id).push(a);
+      }
+    }
+  // news of far peoples comes with the traders and the envoys (one telling a day)
+  let told = 0;
+  for (const c of live)
+    for (const o of talk.get(c.id))
+      for (const id in o.heard || {}) {
+        const far = s.clans[id - 1];
+        const news = o.heard[id] - YEAR * HEARD_HOP; // word grows stale with each telling, and dies out after a few
+        if (!far || far === c || !live.includes(far) || !(news > s.tick - YEAR * HEARD_YEARS) || (c.heard[id] || 0) >= news) continue;
+        const fresh = !heard(s, c, far);
+        c.heard[id] = news;
+        if (fresh && !told && c.techs.chiefdom && far.techs.chiefdom && !(c.heardOnce = c.heardOnce || {})[id]) {
+          c.heardOnce[id] = 1;
+          told++;
+          log(s, `${trade2(o)} the ${o.name} told the ${c.name} of the ${far.name}, a people far off whom they had never heard of.`, 'rule');
+        }
+      }
+}
+const trade2 = (o) => (o.techs.writing ? 'Envoys and letters from' : 'Traders from');
 function diplomacyDay(s) {
   s.rel = s.rel || {};
   const live = livingClans(s);
+  heardDay(s, live);
   // a people long parted from its kin grows its own tongue and ways
   for (const c of live) {
     if (!c.folk || c.folk === c.id || s.tick - (c.founded || 0) < YEAR * 40) continue;
@@ -5837,7 +5883,7 @@ function diplomacyDay(s) {
       if (rel.wed || rel.t >= 0.5 || s.tick < (rel.wedAt || 0) + YEAR * 3 || a.lord === b.id || b.lord === a.id) continue;
       // a common enemy makes a match more likely
       const foe = live.some((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
-      if (rnd(s) > (foe ? 0.01 : 0.004) || !near(a, b, 120)) continue;
+      if (rnd(s) > (foe ? 0.01 : 0.004) || !near(a, b, 120) || !heard(s, a, b)) continue;
       // a son or daughter (or brother or sister) of each ruler, of an age to marry
       const can = (p) => !p.partner && !(p.mourning > s.tick) && ageYears(s, p) >= 16 && ageYears(s, p) < 40 && !p.unfree;
       const ha = houseOf(s, a).filter(can), hb = houseOf(s, b).filter(can);
@@ -5872,7 +5918,7 @@ function diplomacyDay(s) {
       const a = states[i], b = states[j], rel = s.rel[relKey(a, b)];
       if (!rel || rel.ally || rel.t >= 0.35 || a.lord === b.id || b.lord === a.id) continue;
       const foe = live.find((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
-      if (!foe || rnd(s) > 0.03 || !near(a, b, 100)) continue;
+      if (!foe || rnd(s) > 0.03 || !near(a, b, 100) || !heard(s, a, b) || !heard(s, a, foe) || !heard(s, b, foe)) continue;
       const lg = s.league && s.league.members;
       if (lg && ((a.id === s.league.against && lg.includes(b.id)) || (b.id === s.league.against && lg.includes(a.id)))) continue;
       if (makeAlly(s, a, b, 'pact')) log(s, `The ${a.name} and the ${b.name}, both at odds with the ${foe.name}, swore to stand together.`, 'rule');
@@ -5889,7 +5935,8 @@ function diplomacyDay(s) {
     s.league = null;
   }
   if (!big) return;
-  const rest = states.filter((c) => c !== big && c.lord !== big.id && near(c, big, 90));
+  // those who have heard of it fear it, the more so as word of it spreads along the trade roads
+  const rest = states.filter((c) => c !== big && c.lord !== big.id && heard(s, c, big) && near(c, big, 130));
   for (const c of rest) {
     const rel = (s.rel[relKey(c, big)] = s.rel[relKey(c, big)] || { t: 0, truce: 0, raids: 0, taken: 0 });
     if (!rel.ally) rel.t = Math.min(1, rel.t + 0.01); // fear of the great power
@@ -6348,7 +6395,7 @@ function gatesDay(s) {
     // they shut the gates if they remember a deadly plague, or once laws and physicians teach them to
     const wise = (st.dreadAt && s.tick - st.dreadAt < YEAR * DREAD_YEARS) || (c.techs.law && c.techs.physicians);
     if (!wise || !(walled(st) || st.pop >= 40)) continue;
-    const near = loose.find((t) => t !== st && Math.hypot(t.x - st.x, t.y - st.y) < GATES_NEAR);
+    const near = loose.find((t) => t !== st && Math.hypot(t.x - st.x, t.y - st.y) < GATES_NEAR && (t.clan === st.clan || heard(s, c, clanOfSt(s, t)))); // word of it has reached them
     if (!near) continue;
     const was = gatesShut(s, st);
     st.gatesUntil = s.tick + DAY + 2; // still shut at the next daily check, so one line per closing
