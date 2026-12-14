@@ -952,7 +952,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -2699,6 +2699,7 @@ function rulersDay(s) {
       c.rulerTrait = traitOf(s, heir);
       const title = titleOf(s, c, heir);
       c.rulerTitle = title;
+      if (c.techs.chiefdom) pardonOutlaws(s, c, heir);
       if (how === 'inherit') log(s, `${fullName(s, heir)} succeeded as ${title.toLowerCase()} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
       else {
         c.house = c.techs.chiefdom ? heir.name : null;
@@ -4169,6 +4170,9 @@ function fireDay(s) {
     fireOver(s, st, bz);
   }
 }
+// the share of each side killed: [attackers when they win, attackers when they lose,
+// defenders when they hold, defenders when they lose]
+const RAID_DEAD = { raid: [0.04, 0.12, 0.04, 0.1], army: [0.07, 0.22, 0.07, 0.2] };
 function resolveRaid(s, r) {
   r.done = true;
   const from = s.settlements[r.from - 1], to = s.settlements[r.to - 1];
@@ -4190,8 +4194,11 @@ function resolveRaid(s, r) {
     for (const p of dead) die(s, p, cause);
     return dead.length;
   };
-  const lostA = kill(atk, won ? 0.08 : 0.3, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`, ca, won ? null : to);
-  const lostD = kill(def, won ? 0.25 : 0.08, `defending ${to.name}`, cb, won ? from : null);
+  // A raid was mostly a rush, a scuffle and flight: few died in one, and the side that broke ran
+  // rather than fought to the last. A pitched battle between armies cost far more.
+  const [aW, aL, dW, dL] = r.army ? RAID_DEAD.army : RAID_DEAD.raid;
+  const lostA = kill(atk, won ? aW : aL, r.army ? `wounds from the battle at ${to.name}` : `wounds from the raid on ${to.name}`, ca, won ? null : to);
+  const lostD = kill(def, won ? dL : dW, `defending ${to.name}`, cb, won ? from : null);
   if (won) creditFight(s, atk, r.army ? 2 : 1, 'warrior', to.name);
   else creditFight(s, def, 2, 'defender', to.name);
   rel.raids++;
@@ -4322,10 +4329,7 @@ function emigrate(s, p) {
     b.owner = heir ? heir.id : null;
   }
   inheritLand(s, p);
-  if (p.partner) {
-    const q = byId(s, p.partner);
-    if (q) q.partner = null;
-  }
+  unwed(s, p, false);
   s.emigrated = (s.emigrated || 0) + 1;
 }
 function sendSettlers(s, c, st, col, want) {
@@ -4961,10 +4965,10 @@ function seaResolve(s, f, to) {
   const sd = Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * 1.2 * (1 + wallNowOf(to) * 0.9) * holdOf(s, to, cb);
   const won = rnd(s) < sa / (sa + sd);
   f.won = won;
-  const dead = def.filter(() => rnd(s) < (won ? 0.25 : 0.08));
+  const dead = def.filter(() => rnd(s) < (won ? 0.15 : 0.05));
   armsLost(s, dead, cb, null);
   for (const p of dead) die(s, p, `defending ${to.name} from the raiders from the sea`);
-  const lostA = Math.round(f.men * (won ? 0.06 : 0.25) * (0.5 + rnd(s)));
+  const lostA = Math.round(f.men * (won ? 0.04 : 0.15) * (0.5 + rnd(s)));
   f.men = Math.max(1, f.men - lostA);
   to.raided = s.tick;
   to.seaAt = s.tick;
@@ -6720,11 +6724,8 @@ function takeCaptives(s, to, home, ca, n) {
   const F = s.fieldOwner || {};
   let k = 0;
   for (const p of pool.sort(() => rnd(s) - 0.5).slice(0, n)) {
-    if (p.partner) {
-      const q = byId(s, p.partner);
-      if (q) q.partner = null;
-      p.partner = null;
-    }
+    unwed(s, p, false);
+    p.partner = null;
     for (const key in F) if (F[key] === p.id) F[key] = 0;
     delete p.loans;
     delete p.bond;
@@ -8029,7 +8030,9 @@ const bandsOf = (s) => s.bands || (s.bands = []);
 const bandOf = (s, p) => p.outlaw && bandsOf(s).find((b) => b.id === p.outlaw);
 // who might take to the woods: young men with nothing
 function desperate(s, st, rulers) {
-  return s.people.filter((p) => p.settle === st.id && !p.outlaw && !p.unfree && p.sex === 'm' && !rulers.has(p.id) && ageYears(s, p) >= 16 && ageYears(s, p) <= 40 && (p.wealth || 0) < 4 && (p.alms > s.tick - DAY * 2 || p.bond || (!p.partner && (p.income || 0) < 2) || (st.unrest || 0) >= 40));
+  // a poor man with no wife is only hopeless where there is no woman left for him to marry
+  const brides = s.people.some((q) => q.settle === st.id && q.sex === 'f' && !q.partner && !q.outlaw && ageYears(s, q) >= 16 && ageYears(s, q) <= 35);
+  return s.people.filter((p) => p.settle === st.id && !p.outlaw && !p.unfree && p.sex === 'm' && !rulers.has(p.id) && ageYears(s, p) >= 16 && ageYears(s, p) <= 40 && (p.wealth || 0) < 4 && (p.alms > s.tick - DAY * 2 || p.bond || (!p.partner && !brides && (p.income || 0) < 2) || (st.unrest || 0) >= 40));
 }
 function goOutlaw(s, p, b) {
   p.outlaw = b.id;
@@ -8106,11 +8109,32 @@ function banditDay(s) {
       const d = st && desperate(s, st, rulers);
       if (d && d.length) goOutlaw(s, pick(s, d), b);
     }
-    // some give it up and go home
-    for (const p of men.get(b.id) || []) if (p.outlaw && rnd(s) < (c && c.techs.law ? 0.012 : 0.006)) leaveBand(s, p);
+    // some give it up and go home, and many more once times are better at home
+    const better = home && home.pop && (home.unrest || 0) < 30 && home.food / Math.max(1, home.pop) > 8;
+    let back = 0;
+    for (const p of men.get(b.id) || []) if (p.outlaw && rnd(s) < (better ? 0.03 : 0.008) * (c && c.techs.law ? 1.5 : 1)) {
+      leaveBand(s, p);
+      back++;
+    }
+    if (back && better && rnd(s) < 0.3) log(s, `With bread enough again in ${home.name}, ${back === 1 ? 'one of the outlaws' : `${back} of the outlaws`} came in from the woods and went back to work in the fields.`, 'war');
     // the ruler sends men to clear the woods
     if (c && c.ruler && home.pop) lawHunt(s, b, home, c, men.get(b.id) || []);
   }
+}
+const OUTLAW_FIGHT_DEAD = 0.12, OUTLAW_POSSE_DEAD = 0.05;
+// A new ruler often began with a pardon: the outlaws of the woods could come home and start again.
+function pardonOutlaws(s, c, ru) {
+  if (!s.bands || !s.bands.length) return;
+  const mine = s.bands.filter((b) => { const t = s.settlements[b.home - 1]; return t && t.clan === c.id; });
+  if (!mine.length) return;
+  const t = c.rulerTrait;
+  if (rnd(s) > (t === 'just' || t === 'pious' ? 0.85 : t === 'greedy' || t === 'bold' ? 0.3 : 0.6)) return;
+  let n = 0;
+  for (const p of s.people) if (p.outlaw && mine.some((b) => b.id === p.outlaw) && !(mine.find((b) => b.id === p.outlaw).chief === p.id && rnd(s) < 0.5)) {
+    leaveBand(s, p);
+    n++;
+  }
+  if (n) log(s, `${ru.name}, new to the rule of the ${c.name}, pardoned the outlaws of the woods. ${n === 1 ? 'One man came' : `${n} men came`} home to their families.`, 'rule');
 }
 function lawHunt(s, b, home, c, men) {
   if (b.huntAt > s.tick - DAY * 2 || s.tick - b.since < DAY) return;
@@ -8124,27 +8148,35 @@ function lawHunt(s, b, home, c, men) {
   const sa = posse.length * arms(c) * (c.techs.crossbows ? 1.2 : 1), sb = out.length * 1.6; // the outlaws know the woods
   const ru = rulerOf(s, c);
   if (rnd(s) < sa / (sa + sb)) {
-    let dead = 0, hanged = 0, pardoned = 0;
+    // Most outlaws were taken alive or gave themselves up. Before there were laws their kin paid the
+    // price of what they took and they were sent home in shame; under the law the judges hanged a
+    // few, the leaders and those with blood on their hands, and fined, flogged or pardoned the rest.
+    let dead = 0, hanged = 0, home2 = 0;
     for (const p of out) {
-      if (rnd(s) < 0.4) {
+      const chief = p.id === b.chief;
+      if (rnd(s) < OUTLAW_FIGHT_DEAD) {
         die(s, p, 'was killed when the soldiers came for the outlaws');
         dead++;
-      } else if (c.techs.law && rnd(s) < 0.45) {
-        leaveBand(s, p);
-        p.content = Math.max(0, (p.content || 50) - 10);
-        pardoned++;
-      } else {
-        die(s, p, 'was hanged as an outlaw');
+      } else if (rnd(s) < (b.killed ? (chief ? 0.8 : 0.25) : chief ? 0.35 : 0.05) * (c.techs.law ? 1 : 0.6)) {
+        die(s, p, c.techs.law ? 'was hanged as an outlaw' : 'was put to death for the blood the outlaws shed');
         hanged++;
+      } else {
+        leaveBand(s, p);
+        p.wealth = 0; // fined, or their kin paid for what they took
+        p.content = Math.max(0, (p.content || 50) - 10);
+        home2++;
       }
     }
     b.gone = true;
     s.bands = s.bands.filter((q) => q !== b);
-    const tried = c.techs.law ? ` Those taken alive were tried before the judges: ${hanged} ${hanged === 1 ? 'was' : 'were'} hanged and ${pardoned} pardoned.` : hanged ? ` ${hanged} taken alive ${hanged === 1 ? 'was' : 'were'} hanged.` : '';
+    const nn = (n) => (n === 1 ? 'was' : 'were');
+    const tried = c.techs.law
+      ? ` Those taken alive were tried before the judges: ${hanged ? `${hanged} ${nn(hanged)} hanged, ` : ''}${home2 ? `${home2} ${nn(home2)} fined or flogged and sent home` : 'none was spared'}.`
+      : `${hanged ? ` ${hanged} ${nn(hanged)} put to death for the blood they had shed.` : ''}${home2 ? ` ${home2} ${nn(home2)} sent home in shame, and their kin paid for what they had taken.` : ''}`;
     log(s, `${ru ? `${titleOf(s, c, ru)} ${ru.name}` : `The ${c.name}`} sent ${posse.length} men into the woods near ${home.name} after the outlaws.${dead ? ` ${dead} died fighting.` : ''}${tried} The road is safe again.`, 'war');
   } else {
     let lost = 0;
-    for (const p of posse) if (rnd(s) < 0.15) {
+    for (const p of posse) if (rnd(s) < OUTLAW_POSSE_DEAD) {
       die(s, p, 'was killed by outlaws in the woods');
       lost++;
     }
@@ -10563,6 +10595,37 @@ function moveBands(s) {
   }
 }
 
+// Husbands were often much older than their wives (a man married once he had land or a trade, and
+// a widower took a young wife), but seldom much younger.
+function ageFits(s, a, b) {
+  const gap = a.sex === 'm' ? ageYears(s, a) - ageYears(s, b) : ageYears(s, b) - ageYears(s, a);
+  return gap > -6 && gap < 18;
+}
+// Where war and the woods have taken many men and unwed women far outnumber unwed men, a man of
+// means may take a second wife, as in most of the old world. A prophet's faith forbids it.
+function secondWives(s) {
+  for (const st of s.settlements) {
+    if (!st.pop || st.pop < 15 || st.nomad) continue;
+    const here = s.people.filter((p) => p.settle === st.id && !p.outlaw);
+    const women = here.filter((p) => p.sex === 'f' && !p.partner && !(p.mourning > s.tick) && ageYears(s, p) >= 18 && ageYears(s, p) <= 35);
+    const men = here.filter((p) => p.sex === 'm' && !p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 45).length;
+    if (women.length < 3 || women.length < men * 1.5 + 2 || rnd(s) > 0.06) continue;
+    const c = clanOfSt(s, st);
+    if (faithOfClan(s, c).prophet) continue;
+    const great = new Set([c.ruler, ...(c.nobles || [])]);
+    const rich = here.filter((p) => p.sex === 'm' && p.partner && !p.cowife && !p.unfree && ageYears(s, p) >= 25 && ageYears(s, p) <= 55 && (great.has(p.id) || (p.wealth || 0) >= Math.max(4, (st.midWealth || 0) * 1.5)));
+    const man = rich.sort((a, b) => (great.has(b.id) ? 1e6 : 0) + (b.wealth || 0) - (great.has(a.id) ? 1e6 : 0) - (a.wealth || 0))[0];
+    const w = man && women.find((q) => !kin(s, man, q) && ageFits(s, man, q));
+    if (!w) continue;
+    w.partner = man.id;
+    man.cowife = w.id;
+    w.home = man.home;
+    if (!c.cowivesTold) {
+      c.cowivesTold = s.tick;
+      log(s, `So many men of the ${c.name} have fallen that the unwed women of ${st.name} far outnumber the men. ${w.name} became the second wife of ${man.name}, and other men of means have begun to do the same.`, 'love');
+    } else if (rnd(s) < 0.1) log(s, `${w.name} became the second wife of ${man.name} in ${st.name}.`, 'love');
+  }
+}
 function dailyEvents(s) {
   const pop = s.people.length;
   if (s.peopled) {
@@ -10579,8 +10642,9 @@ function dailyEvents(s) {
   hengeDay(s);
   const fertile = s.fertilityUntil > s.tick ? 3 : 1;
   // pairing
-  // women marry from 16, men a little later once they can keep a family; widows and widowers marry again
-  const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= (p.sex === 'f' ? 16 : 18) && ageYears(s, p) < 50 && !(p.mourning > s.tick));
+  // women marry from 16, men a little later once they can keep a family; widows and widowers marry
+  // again, and a widower may marry again late in life
+  const single = s.people.filter((p) => !p.partner && ageYears(s, p) >= (p.sex === 'f' ? 16 : 18) && ageYears(s, p) < (p.sex === 'f' ? 50 : 60) && !(p.mourning > s.tick));
   // the sons and daughters of a ruling house wait a few years for a match with another house
   const royal = new Set();
   for (const c of livingClans(s)) if (c.techs.chiefdom && c.ruler) for (const p of houseOf(s, c)) if (p.id !== c.ruler) royal.add(p.id);
@@ -10588,7 +10652,7 @@ function dailyEvents(s) {
     const gather = kp(s, p).gatherAt > s.tick; // midsummer at the stones
     if (p.partner || rnd(s) > 0.08 * (reboundAt(s, p) ? 1.8 : 1) * marryOdds(s, p) * (gather ? 1.6 : 1)) continue;
     if (royal.has(p.id) && ageYears(s, p) < 24 && rnd(s) < 0.85) continue;
-    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && Math.abs(ageYears(s, q) - ageYears(s, p)) < 12 && !(s.feuds && s.feuds.length && feudBetween(s, lineOf(p), lineOf(q)));
+    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && ageFits(s, p, q) && !(s.feuds && s.feuds.length && feudBetween(s, lineOf(p), lineOf(q)));
     // farming folk mostly married out of their own village: a match is sought in the places nearby
     // first (among a neighbouring people too, if they are at peace), and the bride goes to her
     // husband's village. Kin ties grow between the places, and between the peoples
@@ -10642,6 +10706,7 @@ function dailyEvents(s) {
       log(s, `${p.name} and ${match.name} became partners.`, 'love');
     }
   }
+  secondWives(s);
   for (const t of s.settlements) if (t.ties) {
     for (const k in t.ties) if ((t.ties[k] *= 0.99) < 0.3 || !s.settlements[k - 1] || !s.settlements[k - 1].pop) delete t.ties[k];
   }
@@ -11461,6 +11526,28 @@ function lossYear(s) {
     t.popYear = t.pop;
   }
 }
+// Someone leaves a marriage for good (death, leaving the land, slavery). Their spouse is free to
+// marry again; a man's second wife is free too, and if his first wife is the one gone, the second
+// becomes his only wife.
+function unwed(s, p, mourn) {
+  if (p.cowife) {
+    const w = byId(s, p.cowife);
+    p.cowife = null;
+    if (w && w.partner === p.id) {
+      w.partner = null;
+      if (mourn) w.mourning = s.tick + YEAR;
+    }
+  }
+  const q = p.partner && byId(s, p.partner);
+  if (!q) return;
+  if (q.partner === p.id) {
+    q.partner = null;
+    const w = q.cowife && byId(s, q.cowife);
+    q.cowife = null;
+    if (w && w.partner === q.id) q.partner = w.id;
+    else if (mourn) q.mourning = s.tick + YEAR;
+  } else if (q.cowife === p.id) q.cowife = null;
+}
 function die(s, p, cause, quiet) {
   const a = Math.floor(ageYears(s, p));
   const home = p.settle && s.settlements[p.settle - 1];
@@ -11521,13 +11608,7 @@ function die(s, p, cause, quiet) {
     const home = s.settlements[p.settle - 1];
     if (!heirs.length && home) home.chest = (home.chest || 0) + p.wealth; // no heirs: it goes to the town chest
   }
-  if (p.partner) {
-    const q = byId(s, p.partner);
-    if (q) {
-      q.partner = null;
-      q.mourning = s.tick + YEAR; // a year before they marry again
-    }
-  }
+  unwed(s, p, true); // a year of mourning before the widow or widower marries again
   if (!quiet) log(s, /^was /.test(cause) ? `${p.name} ${cause}, aged ${a}.` : `${p.name} ${/^drowned/.test(cause) ? cause : /^(storming|defending|fighting)/.test(cause) ? `died ${cause}` : `died of ${cause}`} at ${a}.`, 'death');
   if (!s.people.length) log(s, 'The tribe is gone. The land is quiet again.', 'death');
   else {
