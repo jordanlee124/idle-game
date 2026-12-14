@@ -247,8 +247,9 @@ const TribeMap = (() => {
   }
 
   function drawTree(c, x, y, i, r, P = TPX) {
-    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * P, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * P;
-    const rad = P * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.12); // a young or cut-back tree is smaller
+    // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
+    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.5) * P, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.5) * P;
+    const rad = P * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16); // a young or cut-back tree is smaller
     const conifer = h(i, 64) < 0.3;
     if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
     c.fillStyle = 'rgba(10,25,10,0.32)';
@@ -289,8 +290,8 @@ const TribeMap = (() => {
       return;
     }
     // a broadleaf crown: a few overlapping clumps, lit from the top left
-    let base = h(i, 65) < 0.5 ? ['#2a5a2a', '#3a7434', '#5a9442'] : ['#2f6030', '#447a38', '#6a9c48'];
-    if (gs && gs.autumn > 0) base = autumnCrown(base, x, y, i, gs.autumn);
+    let base = crownPalette(x, y, i);
+    if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
     for (let layer = 0; layer < 3; layer++) {
       c.fillStyle = base[layer];
       const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
@@ -303,6 +304,26 @@ const TribeMap = (() => {
       }
     }
   }
+  const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+  // summer crowns: stands of one kind of tree (slow noise) in a few greens, each tree a touch its own, and the
+  // inside of a wood darker than its sunlit edge, so a forest reads as a canopy rather than a field of balls
+  const CROWNS = [
+    ['#2a5a2a', '#3a7434', '#5a9442'], // oak green
+    ['#2f6030', '#447a38', '#6a9c48'], // lighter
+    ['#2c5226', '#456c2e', '#6e8c3e'], // olive (birch, hazel)
+    ['#24503a', '#33694a', '#4e8a5c'], // blue-green (lime, alder)
+  ];
+  const CROWN_SHADE = [1, 0.86, 0.74].map((f) => CROWNS.map((pal) => pal.map((c) => {
+    const [r, g, b] = hex(c);
+    return `rgb(${Math.round(r * f)},${Math.round(g * f)},${Math.round(b * f)})`;
+  })));
+  function crownPalette(x, y, i) {
+    const u = vnoise(x * 0.3, y * 0.3, 72) * 0.75 + h(i, 65) * 0.25;
+    let n = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && tileAt(x + dx, y + dy) === T.TREE) n++;
+    const deep = n >= 8 ? 2 : n >= 6 ? 1 : 0;
+    return CROWN_SHADE[deep][u < 0.32 ? 0 : u < 0.55 ? 1 : u < 0.75 ? 2 : 3];
+  }
   // autumn colours for one broadleaf crown: whole stands turn together (slow noise), each tree a little its own way,
   // mostly yellows, ochres and browns with some still green and a few russet reds
   const AUTUMN = [
@@ -312,7 +333,6 @@ const TribeMap = (() => {
     ['#6a4024', '#8e5a30', '#b07a44'], // brown
     ['#6e2c1a', '#964226', '#bc6236'], // russet
   ];
-  const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
   function autumnCrown(base, x, y, i, amt) {
     const u = vnoise(x * 0.35, y * 0.35, 70) * 0.7 + h(i, 67) * 0.3;
     const pal = AUTUMN[u < 0.3 ? 0 : u < 0.5 ? 1 : u < 0.64 ? 2 : u < 0.8 ? 3 : 4];
@@ -724,6 +744,25 @@ const TribeMap = (() => {
       ctx.globalAlpha = Math.min(1, a[k]);
       ctx.globalCompositeOperation = k === 'autumn' || k === 'bare' ? 'color' : 'source-over';
       ctx.drawImage(over[k].c, sx(0), sy(0), world.W * s, world.H * s);
+    }
+    ctx.restore();
+  }
+  // the edge of the world: the land fades out into open sea over a few tiles, so no straight line shows
+  function drawWorldEdge(s) {
+    const L = sx(0), T0 = sy(0), R = sx(world.W), B = sy(world.H), d = Math.min(14 * s, 160);
+    if (L < -d && T0 < -d && R > W + d && B > H + d) return;
+    ctx.save();
+    const sea = 'rgba(28,74,112,1)', clear = 'rgba(28,74,112,0)';
+    for (const [x0, y0, x1, y1, rx, ry, rw, rh] of [
+      [L, 0, L + d, 0, L, T0, d, B - T0], [R, 0, R - d, 0, R - d, T0, d, B - T0],
+      [0, T0, 0, T0 + d, L, T0, R - L, d], [0, B, 0, B - d, L, B - d, R - L, d],
+    ]) {
+      if (rx > W || ry > H || rx + rw < 0 || ry + rh < 0) continue;
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, sea);
+      g.addColorStop(1, clear);
+      ctx.fillStyle = g;
+      ctx.fillRect(rx, ry, rw, rh);
     }
     ctx.restore();
   }
@@ -3288,7 +3327,7 @@ const TribeMap = (() => {
   }
   // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
   // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
-  const ERODE_A = [0, 0.45, 0.6, 0.75, 0.45, 0.62, 0.8];
+  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.45, 0.62, 0.8];
   function drawErosion(s) {
     if (!erodeCanvas) return;
     const near = Math.max(0, Math.min(1, (s - 9) / 4));
@@ -3345,9 +3384,9 @@ const TribeMap = (() => {
           ctx.fill(patch[l]);
         }
         ctx.globalAlpha = near * under;
-        ctx.lineWidth = Math.max(1, s * 0.05);
+        ctx.lineWidth = Math.max(0.8, s * 0.03);
         ctx.lineCap = 'round';
-        ctx.strokeStyle = 'rgba(96,62,40,0.7)';
+        ctx.strokeStyle = 'rgba(112,78,52,0.4)';
         ctx.stroke(marks);
         ctx.lineWidth = Math.max(0.8, s * 0.03);
         ctx.strokeStyle = 'rgba(150,144,128,0.8)';
@@ -4283,7 +4322,7 @@ const TribeMap = (() => {
     const s = cam.s;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#1f4c6b';
+    ctx.fillStyle = '#1c4a70';
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingEnabled = true;
     seasonForDetail();
@@ -4306,6 +4345,7 @@ const TribeMap = (() => {
     const mid = 1 - close;
 
     if (mid > 0) drawTerritories(s, mid);
+    drawWorldEdge(s);
     if (s >= CLOSE * 0.6) ensureFit();
     drawRoads(s, 1);
     drawBridges(s);
@@ -4401,7 +4441,7 @@ const TribeMap = (() => {
       ctx.quadraticCurveTo(x - w * 0.6, y - hgt * 0.9, x, y - hgt * 0.95);
       ctx.quadraticCurveTo(x + w * 0.6, y - hgt * 0.9, x + w * 0.5, y - hgt * 0.15);
       ctx.stroke();
-      if (s >= CLOSE * 0.6) {
+      if (s >= 22) {
         ctx.font = '600 10px Segoe UI, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
