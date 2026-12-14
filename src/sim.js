@@ -12505,7 +12505,23 @@ function woeView(s, t) {
   const dear = (s.dearths || []).some((d) => d.until > s.tick && Math.hypot(d.x - t.x, d.y - t.y) < d.r);
   const took = t.refugeesAt > s.tick - DAY * 2 && t.refugees ? [t.refugees, t.refugeesFrom || ''] : null;
   const w = { hungry: !!t.hungry, dear, unrest: Math.round(t.unrest || 0), riot: !!(t.riotAt && s.tick - t.riotAt < DAY), took, fled: !!(t.fledAt && s.tick - t.fledAt < DAY * 2), homeless: t.homeless || 0 };
-  return w.hungry || dear || w.unrest >= 20 || w.riot || took || w.fled || w.homeless ? w : null;
+  const fest = !!(t.feastUntil > s.tick), locust = !!(t.locusts && s.tick - t.locusts < DAY * 3);
+  const head = t.pop ? (t.wealth || 0) / t.pop : 0, rich = t.pop >= 5 && !t.nomad ? (head >= 12 ? 2 : head < 3.5 ? -1 : 0) : 0;
+  if (fest) w.fest = true;
+  if (locust) w.locust = true;
+  if (rich) w.rich = rich;
+  return w.hungry || dear || w.unrest >= 20 || w.riot || took || w.fled || w.homeless || fest || locust || rich ? w : null;
+}
+// how a people is ruled, for the map (read only): the ruler's title, a child on the seat with a regent,
+// the faith of the realm, and the state of its coin
+function ruleView(s, c) {
+  const ru = byId(s, c.ruler), f = c.faith && faithById(s, c.faith);
+  return {
+    title: c.rulerTitle || 'Chief',
+    child: !!(ru && ageYears(s, ru) < 16) || !!c.regent,
+    faith: f ? [f.id, f.god, f.name, f.old ? 1 : 0] : null,
+    coin: c.techs.coinage ? (c.debasedAt > s.tick - YEAR * 2 ? 'clipped' : (c.coinFine ?? 1) < 0.85 ? 'worn' : 'good') : null,
+  };
 }
 
 function snapshot(s) {
@@ -12576,7 +12592,7 @@ function snapshot(s) {
       return { x: f.x, y: f.y, ships: f.ships, men: f.men, stage: f.stage === 'landed' ? 0 : f.stage === 'fight' ? 1 : 2, p: +Math.max(0, Math.min(1, 1 - (f.t - s.tick) / dur)).toFixed(3), dur, b, paid: !!f.paid, won: !!f.won };
     }),
     trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
-    clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length })),
+    clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length, rule: c.ruler ? ruleView(s, c) : null })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
     research: mv.research, known: mv.known, insight: mv.insight, era: mv.era, mainClan: main.id, mainName: main.name, techCount: TECHS.length,

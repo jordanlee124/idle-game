@@ -3450,6 +3450,18 @@ const TribeMap = (() => {
       const x = sx(st.x), y = sy(st.y);
       if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
       const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
+      const rich = st.woe && st.woe.rich;
+      if (rich) {
+        // a rich place wears a gold ring; a poor one a broken grey one
+        ctx.save();
+        ctx.strokeStyle = rich > 0 ? '#e8c45a' : 'rgba(150,140,125,0.9)';
+        ctx.lineWidth = rich > 0 ? 2.5 : 1.5;
+        if (rich < 0) ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(x, y, size * 0.7 + 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       drawSettlementIcon(st, x, y, size, clanColor(st.clan));
       ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
       const tw = ctx.measureText(st.name).width, box = [x - tw / 2 - 2, y - size - 16, x + tw / 2 + 2, y + size];
@@ -3487,7 +3499,7 @@ const TribeMap = (() => {
   // where the world map's legend sits (see drawClanNames), so no name is written under it
   function legendBox() {
     const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
-    return [W - 196, 4, W - 4, 36 + rows * 18];
+    return [W - 246, 4, W - 4, 36 + rows * 18];
   }
   const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
   // each people's name in spaced capitals over its lands, moved off the place names, and left out
@@ -3505,7 +3517,8 @@ const TribeMap = (() => {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
       if (!sts.length) continue;
       const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
-      const name = c.name.toUpperCase(), tw = ctx.measureText(name).width + 4;
+      const name = c.name.toUpperCase(), signs = c.rule ? (c.rule.faith ? 1 : 0) + (c.rule.child ? 1 : 0) + (c.rule.coin && c.rule.coin !== 'good' ? 1 : 0) : 0;
+      const tw = ctx.measureText(name).width + 4 + signs * 15;
       let spot = null;
       for (const [dx, dy] of [[0, 26], [0, -34], [0, 44], [0, -50], [tw * 0.6, 8], [-tw * 0.6, 8], [0, 62], [0, -66]]) {
         const b = [x + dx - tw / 2, y + dy - 9, x + dx + tw / 2, y + dy + 9];
@@ -3516,11 +3529,18 @@ const TribeMap = (() => {
       }
       if (!spot) continue;
       labelBoxes.push(spot[2]);
+      const nx = spot[0] - (signs * 15) / 2;
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(12,12,10,0.7)';
-      ctx.strokeText(name, spot[0], spot[1]);
+      ctx.strokeText(name, nx, spot[1]);
       ctx.fillStyle = c.color;
-      ctx.fillText(name, spot[0], spot[1]);
+      ctx.fillText(name, nx, spot[1]);
+      // after the name: its faith, a child on the seat, bad coin
+      if (signs) {
+        ctx.save();
+        drawRuleSigns(c.rule, nx + (tw - signs * 15) / 2 + 1, spot[1], 6);
+        ctx.restore();
+      }
     }
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
     ctx.textBaseline = 'alphabetic';
@@ -3530,21 +3550,26 @@ const TribeMap = (() => {
     ctx.textAlign = 'left';
     ctx.globalAlpha = alpha * 0.92;
     ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 190, 10, 180, 26 + (live.length + (more.length ? 1 : 0)) * 18);
+    ctx.fillRect(W - 240, 10, 230, 26 + (live.length + (more.length ? 1 : 0)) * 18);
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
-    ctx.fillText('TRIBE GROUPS', W - 180, 27);
+    ctx.fillText('TRIBE GROUPS', W - 230, 27);
     live.forEach((c, k) => {
       ctx.fillStyle = c.color;
-      ctx.fillRect(W - 180, 37 + k * 18, 10, 10);
+      ctx.fillRect(W - 230, 37 + k * 18, 10, 10);
       ctx.fillStyle = '#ece4d6';
       ctx.font = '12px Segoe UI, sans-serif';
-      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 164, 46 + k * 18);
+      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 214, 46 + k * 18);
+      if (c.rule) {
+        ctx.save();
+        drawRuleSigns(c.rule, W - 58, 42 + k * 18, 5.5);
+        ctx.restore();
+      }
     });
     if (more.length) {
       ctx.fillStyle = '#9d9282';
-      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 164, 46 + live.length * 18);
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 214, 46 + live.length * 18);
     }
     ctx.restore();
   }
@@ -3559,9 +3584,11 @@ const TribeMap = (() => {
     if (w && (w.riot || w.unrest >= 45)) out.push(w.riot ? 'riot' : 'unrest');
     if (st.sick) out.push('sick');
     if (w && w.took) out.push('refuge');
+    if (w && w.locust) out.push('locust');
+    if (w && w.fest) out.push('feast');
     return out;
   }
-  const WOE_COL = { hunger: '#b8742a', dearth: '#a08a4a', unrest: '#b8402e', riot: '#e0502a', sick: '#7f9a3a', refuge: '#4a86b8' };
+  const WOE_COL = { hunger: '#b8742a', dearth: '#a08a4a', unrest: '#b8402e', riot: '#e0502a', sick: '#7f9a3a', refuge: '#4a86b8', locust: '#5e5a2a', feast: '#c89a2a' };
   function drawWoeMark(kind, x, y, r, t) {
     ctx.save();
     if (kind === 'riot') r *= 1 + 0.12 * Math.sin(t * 6);
@@ -3602,6 +3629,23 @@ const TribeMap = (() => {
         ctx.arc(x + dx * r, y + dy * r, k * r, 0, Math.PI * 2);
         ctx.fill();
       }
+    } else if (kind === 'locust') {
+      // a body and two long legs
+      ctx.ellipse(x, y, r * 0.5, r * 0.2, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x - r * 0.05, y + r * 0.05);
+      ctx.lineTo(x - r * 0.2, y + r * 0.5);
+      ctx.moveTo(x + r * 0.15, y - r * 0.05);
+      ctx.lineTo(x + r * 0.35, y + r * 0.45);
+      ctx.stroke();
+    } else if (kind === 'feast') {
+      // a drinking horn raised
+      ctx.moveTo(x - r * 0.45, y - r * 0.45);
+      ctx.quadraticCurveTo(x - r * 0.2, y + r * 0.5, x + r * 0.45, y + r * 0.3);
+      ctx.lineTo(x + r * 0.15, y - r * 0.05);
+      ctx.closePath();
+      ctx.fill();
     } else if (kind === 'refuge') {
       // an arrow coming in to a roof
       ctx.moveTo(x - r * 0.55, y + r * 0.05);
@@ -3765,6 +3809,182 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // ---------- how each people is ruled, and good times and bad (v0.96) ----------
+  // A people's faith as a small badge, the same for every people that keeps it: the old gods each have
+  // their sign (sun, moon, river, horns...), the new faiths of the prophets a star. Its colour is the faith's own.
+  const GOD_SIGN = { 'the Sun Father': 'sun', 'the Sky Mother': 'sky', 'the Old Bear': 'paw', 'the River Woman': 'wave', 'the Horned One': 'horns', 'the Grey Wolf': 'fang', 'the Moon Sisters': 'moon', 'the Thunderer': 'bolt', 'the Green Man': 'leaf', 'the Deep Mother': 'wave', 'the Raven': 'wing', 'the Hearth Keeper': 'flame' };
+  const faithColor = (id) => `hsl(${(id * 137.5) % 360}, 45%, 46%)`;
+  function drawFaith(faith, x, y, r) {
+    const [id, god, , old] = faith, sign = old ? GOD_SIGN[god] || 'star' : 'star';
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.12, y + r * 0.15, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = faithColor(id);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle = '#fff5e1';
+    ctx.lineWidth = Math.max(1, r * 0.17);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (sign === 'sun') {
+      ctx.arc(x, y, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        ctx.moveTo(x + Math.cos(a) * r * 0.45, y + Math.sin(a) * r * 0.45);
+        ctx.lineTo(x + Math.cos(a) * r * 0.68, y + Math.sin(a) * r * 0.68);
+      }
+      ctx.stroke();
+    } else if (sign === 'moon') {
+      ctx.arc(x, y, r * 0.55, Math.PI * 0.3, Math.PI * 1.7);
+      ctx.arc(x + r * 0.25, y, r * 0.42, Math.PI * 1.55, Math.PI * 0.45, true);
+      ctx.fill();
+    } else if (sign === 'wave') {
+      for (const dy of [-0.2, 0.22]) {
+        ctx.moveTo(x - r * 0.6, y + dy * r);
+        ctx.quadraticCurveTo(x - r * 0.3, y + (dy - 0.3) * r, x, y + dy * r);
+        ctx.quadraticCurveTo(x + r * 0.3, y + (dy + 0.3) * r, x + r * 0.6, y + dy * r);
+      }
+      ctx.stroke();
+    } else if (sign === 'horns') {
+      ctx.moveTo(x - r * 0.15, y + r * 0.4);
+      ctx.quadraticCurveTo(x - r * 0.7, y + r * 0.1, x - r * 0.45, y - r * 0.55);
+      ctx.moveTo(x + r * 0.15, y + r * 0.4);
+      ctx.quadraticCurveTo(x + r * 0.7, y + r * 0.1, x + r * 0.45, y - r * 0.55);
+      ctx.stroke();
+    } else if (sign === 'flame' || sign === 'leaf') {
+      ctx.moveTo(x, y - r * 0.6);
+      ctx.quadraticCurveTo(x + r * 0.55, y, x, y + r * 0.55);
+      ctx.quadraticCurveTo(x - r * 0.55, y, x, y - r * 0.6);
+      ctx.fill();
+    } else if (sign === 'bolt') {
+      ctx.moveTo(x + r * 0.15, y - r * 0.6);
+      ctx.lineTo(x - r * 0.25, y + r * 0.05);
+      ctx.lineTo(x + r * 0.15, y + r * 0.05);
+      ctx.lineTo(x - r * 0.15, y + r * 0.6);
+      ctx.stroke();
+    } else {
+      // a star (and the signs without one of their own: sky, paw, fang, wing)
+      const n = sign === 'star' ? 5 : sign === 'sky' ? 8 : sign === 'paw' ? 4 : 6;
+      for (let k = 0; k < n * 2; k++) {
+        const a = (k / (n * 2)) * Math.PI * 2 - Math.PI / 2, rr = k % 2 ? r * 0.25 : r * 0.62;
+        ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // a coin: bright and round when good, dull and nicked when clipped or worn
+  function drawCoin(state, x, y, r) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.12, y + r * 0.15, r, 0, Math.PI * 2);
+    ctx.fill();
+    const good = state === 'good';
+    ctx.fillStyle = good ? '#e2c25a' : '#9c9078';
+    ctx.beginPath();
+    if (good) ctx.arc(x, y, r, 0, Math.PI * 2);
+    else {
+      // clipped round the edge
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 10) * Math.PI * 2, rr = r * (k % 3 === 0 ? 0.72 : 0.95);
+        ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.strokeStyle = good ? '#a8862e' : '#6e6450';
+    ctx.lineWidth = Math.max(1, r * 0.15);
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+    if (state === 'clipped') {
+      ctx.strokeStyle = '#c0442e';
+      ctx.lineWidth = Math.max(1, r * 0.2);
+      ctx.beginPath();
+      ctx.moveTo(x - r * 0.6, y + r * 0.6);
+      ctx.lineTo(x + r * 0.6, y - r * 0.6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // a child on the seat: a small crown with a smaller figure under it, the regent's mark
+  function drawChildRuler(x, y, r) {
+    drawCrown(x, y - r * 0.35, r * 0.75);
+    ctx.fillStyle = '#f2e6c8';
+    ctx.beginPath();
+    ctx.arc(x, y + r * 0.35, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // the signs of how a people is ruled, in a row starting at x; returns how wide it was
+  function drawRuleSigns(rule, x, y, r) {
+    if (!rule) return 0;
+    let at = x + r;
+    if (rule.faith) {
+      drawFaith(rule.faith, at, y, r);
+      at += r * 2.3;
+    }
+    if (rule.child) {
+      drawChildRuler(at, y, r);
+      at += r * 2.3;
+    }
+    if (rule.coin && rule.coin !== 'good') {
+      drawCoin(rule.coin, at, y, r);
+      at += r * 2.3;
+    }
+    return at - x - r * 0.3;
+  }
+  // a feast: strings of coloured pennants round the square, and lanterns at dusk
+  const PENNANT = ['#d8443a', '#e8b838', '#4a8ad0', '#f2efe4', '#5aa04a'];
+  function drawFeast(st, s, t) {
+    const fx = sx(st.x), fy = sy(st.y), R = s * 2.2, n = 18;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(70,52,30,0.8)';
+    ctx.lineWidth = Math.max(1, s * 0.03);
+    ctx.beginPath();
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2, sag = k % 3 ? s * 0.12 : 0;
+      ctx.lineTo(fx + Math.cos(a) * R, fy + Math.sin(a) * R + sag);
+    }
+    ctx.stroke();
+    for (let k = 0; k < n * 2; k++) {
+      const a = ((k + 0.5) / (n * 2)) * Math.PI * 2, px = fx + Math.cos(a) * R, py = fy + Math.sin(a) * R + s * 0.08, sw = Math.sin(t * 3 + k) * s * 0.03;
+      ctx.fillStyle = PENNANT[k % PENNANT.length];
+      ctx.beginPath();
+      ctx.moveTo(px - s * 0.08, py);
+      ctx.lineTo(px + s * 0.08, py);
+      ctx.lineTo(px + sw, py + s * 0.22);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // locusts: a drifting cloud of dark specks over the fields
+  function drawLocusts(st, s, t, far) {
+    const fx = sx(st.x), fy = sy(st.y), R = s * 6, n = far ? 90 : 220;
+    ctx.save();
+    // the shadow of the swarm on the land, then the swarm
+    const g = ctx.createRadialGradient(fx, fy, R * 0.2, fx, fy, R);
+    g.addColorStop(0, 'rgba(40,36,16,0.28)');
+    g.addColorStop(1, 'rgba(40,36,16,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, R, R * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(48,42,20,0.8)';
+    const z = Math.max(1.2, s * (far ? 0.14 : 0.08));
+    for (let k = 0; k < n; k++) {
+      const a = h(st.id * 97 + k, 160) * Math.PI * 2 + t * (0.3 + h(k, 161) * 0.5), d = R * Math.sqrt(h(st.id * 97 + k, 162));
+      const x = fx + Math.cos(a) * d + Math.sin(t * 2.3 + k) * s * 0.4, y = fy + Math.sin(a) * d * 0.7 + Math.cos(t * 1.9 + k) * s * 0.3;
+      ctx.fillRect(x, y, z * 1.6, z);
+    }
+    ctx.restore();
+  }
+
   // ---------- frame ----------
   function frame(now) {
     requestAnimationFrame(frame);
@@ -3861,6 +4081,7 @@ const TribeMap = (() => {
         ctx.restore();
         drawTrade(s, t, 1);
         drawFlights(s, 1);
+        for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, true);
         drawLabels(s, 1, far > 0.5);
         drawWar(s, t, false);
         if (far > 0) drawClanNames(s, far);
@@ -3946,7 +4167,10 @@ const TribeMap = (() => {
       }
     }
 
-    for (const st of snap.settlements) if (st.woe) drawWoeGround(st, s, t);
+    for (const st of snap.settlements) if (st.woe) {
+      drawWoeGround(st, s, t);
+      if (st.woe.fest) drawFeast(st, s, t);
+    }
     drawSickDoors(s, t);
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
@@ -3962,6 +4186,7 @@ const TribeMap = (() => {
     sparks = sparks.filter((sp) => sp.life < 1);
     for (const b of snap.buildings) if (b.fire) drawBlaze(b, s, t); // flames and smoke rise over everyone
     for (const st of snap.settlements) if (st.woe && st.woe.riot) drawRiot(st, s, t);
+    for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, false);
 
     drawLight(snap.tod);
     drawNight(snap.tod, s);
