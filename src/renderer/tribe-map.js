@@ -392,30 +392,51 @@ const TribeMap = (() => {
     e.dirty = false;
     return e;
   }
-  function drawDetail(s) {
+  // the sharpness the squares are drawn at for this zoom (0: not needed)
+  function detailWant(s) {
     const want = s * dpr;
-    if (want < 17) return; // further out the baked map is sharp enough
+    if (want < 17) return 0; // further out the baked map is sharp enough
     // keep the current sharpness while it still suits, so a small zoom doesn't redraw everything
-    const P = detailP && detailP >= want * 0.85 && detailP <= want * 1.6 ? detailP : DETAIL_P.find((p) => p >= want * 0.85) || DETAIL_P[DETAIL_P.length - 1];
+    return detailP && detailP >= want * 0.85 && detailP <= want * 1.6 ? detailP : DETAIL_P.find((p) => p >= want * 0.85) || DETAIL_P[DETAIL_P.length - 1];
+  }
+  function detailRange(s) {
+    return [
+      Math.max(0, Math.floor((cam.x - W / 2 / s) / CH)), Math.min(Math.ceil(world.W / CH) - 1, Math.floor((cam.x + W / 2 / s) / CH)),
+      Math.max(0, Math.floor((cam.y - H / 2 / s) / CH)), Math.min(Math.ceil(world.H / CH) - 1, Math.floor((cam.y + H / 2 / s) / CH)),
+    ];
+  }
+  // whether sharp squares already cover the whole view (then the big baked map need not be drawn under them)
+  function detailCovers(s) {
+    const P = detailWant(s);
+    if (!P || P !== detailP) return false;
+    const [cx0, cx1, cy0, cy1] = detailRange(s);
+    if (sx(cx0 * CH) > 0 || sy(cy0 * CH) > 0 || sx((cx1 + 1) * CH) < W || sy((cy1 + 1) * CH) < H) return false; // the world's edge shows
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) if (!detail.has(cy * 4096 + cx)) return false;
+    return true;
+  }
+  function drawDetail(s) {
+    const P = detailWant(s);
+    if (!P) return;
     if (P !== detailP) {
       detail.clear();
       detailP = P;
     }
     detailFrame++;
-    const cx0 = Math.max(0, Math.floor((cam.x - W / 2 / s) / CH)), cx1 = Math.min(Math.ceil(world.W / CH) - 1, Math.floor((cam.x + W / 2 / s) / CH));
-    const cy0 = Math.max(0, Math.floor((cam.y - H / 2 / s) / CH)), cy1 = Math.min(Math.ceil(world.H / CH) - 1, Math.floor((cam.y + H / 2 / s) / CH));
+    const [cx0, cx1, cy0, cy1] = detailRange(s);
     // squares nearest the middle of the view first; at most ~8 ms of painting a frame
     const todo = [];
     for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) todo.push([cx, cy, Math.hypot((cx + 0.5) * CH - cam.x, (cy + 0.5) * CH - cam.y)]);
     todo.sort((a, b) => a[2] - b[2]);
-    const t0 = performance.now();
+    let spent = 0; // only the painting counts: the canvas may also be busy with earlier draws
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     for (const [cx, cy] of todo) {
       const k = cy * 4096 + cx;
       let e = detail.get(k);
-      if ((!e || e.dirty) && performance.now() - t0 < 8) {
+      if ((!e || e.dirty) && spent < 8) {
+        const a = performance.now();
         e = paintDetail(cx, cy, P, e);
+        spent += performance.now() - a;
         detail.set(k, e);
       }
       if (!e) continue;
@@ -3429,7 +3450,7 @@ const TribeMap = (() => {
     ctx.fillStyle = '#1f4c6b';
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
+    if (!detailCovers(s)) ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
     drawDetail(s);
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
@@ -3819,6 +3840,10 @@ const TribeMap = (() => {
         follow = null;
         zoomAnim = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
       }
+    },
+    // for checks: the sharp close-up squares held, and how sharp they are
+    _detail() {
+      return { n: detail.size, P: detailP, dpr, s: cam && cam.s };
     },
     // for checks: how many buildings could not be fitted, and how many yards found room
     _fit() {
