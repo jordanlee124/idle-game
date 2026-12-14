@@ -63,13 +63,118 @@ const TribeMap = (() => {
   const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(10, resAt(x, y)) / 10 : 1);
   const mix = (a, b, t) => a + (b - a) * t;
 
+  // ---------- shores ----------
+  // How far each point is from the shore, in tiles: positive out on the water, negative on land. It is
+  // measured between tile centres and smoothed with a Catmull-Rom curve, then wobbled with slow noise, so
+  // coasts and rivers bend instead of stepping along the tile grid, and water deepens away from the shore.
+  // Tile centres always stay on their own side, so nothing standing on land is drawn in the water.
+  const SU = 4; // shore samples per tile
+  let shoreRaw = null, shoreUp = null;
+  function chamfer(d, w, hh) {
+    const D = Math.SQRT2;
+    for (let y = 0; y < hh; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let v = d[i];
+        if (x > 0) v = Math.min(v, d[i - 1] + 1);
+        if (y > 0) {
+          v = Math.min(v, d[i - w] + 1);
+          if (x > 0) v = Math.min(v, d[i - w - 1] + D);
+          if (x < w - 1) v = Math.min(v, d[i - w + 1] + D);
+        }
+        d[i] = v;
+      }
+    for (let y = hh - 1; y >= 0; y--)
+      for (let x = w - 1; x >= 0; x--) {
+        const i = y * w + x;
+        let v = d[i];
+        if (x < w - 1) v = Math.min(v, d[i + 1] + 1);
+        if (y < hh - 1) {
+          v = Math.min(v, d[i + w] + 1);
+          if (x < w - 1) v = Math.min(v, d[i + w + 1] + D);
+          if (x > 0) v = Math.min(v, d[i + w - 1] + D);
+        }
+        d[i] = v;
+      }
+  }
+  function buildShoreRaw() {
+    const { W: w, H: hh, tiles } = world, n = w * hh;
+    const dW = new Float32Array(n), dL = new Float32Array(n); // to the nearest water centre, and land centre
+    for (let i = 0; i < n; i++) {
+      const wet = tiles[i] === T.WATER;
+      dW[i] = wet ? 0 : 99;
+      dL[i] = wet ? 99 : 0;
+    }
+    chamfer(dW, w, hh);
+    chamfer(dL, w, hh);
+    const raw = new Float32Array(n);
+    for (let i = 0; i < n; i++) raw[i] = tiles[i] === T.WATER ? Math.min(8, dL[i]) - 0.5 : 0.5 - Math.min(8, dW[i]);
+    // soften it (a 3x3 blur rounds the corners of bays and headlands), but keep every tile centre at least a
+    // quarter tile on its own side, so a stream one tile wide still runs unbroken
+    shoreRaw = new Float32Array(n);
+    for (let y = 0; y < hh; y++)
+      for (let x = 0; x < w; x++) {
+        let sum = 0, wt = 0;
+        for (let j = -1; j <= 1; j++)
+          for (let k = -1; k <= 1; k++) {
+            const xx = x + k, yy = y + j;
+            if (xx < 0 || yy < 0 || xx >= w || yy >= hh) continue;
+            const c = (j ? 1 : 2) * (k ? 1 : 2);
+            sum += raw[yy * w + xx] * c;
+            wt += c;
+          }
+        const i = y * w + x, v = sum / wt;
+        shoreRaw[i] = tiles[i] === T.WATER ? Math.max(v, 0.25) : Math.min(v, -0.25);
+      }
+  }
+  // Catmull-Rom weights for a point t (0..1) between the second and third of four samples
+  function crw(t, out) {
+    const t2 = t * t, t3 = t2 * t;
+    out[0] = (-t3 + 2 * t2 - t) / 2;
+    out[1] = (3 * t3 - 5 * t2 + 2) / 2;
+    out[2] = (-3 * t3 + 4 * t2 + t) / 2;
+    out[3] = (t3 - t2) / 2;
+  }
+  // the smooth shore field for tiles x0..x1, y0..y1, SU samples a tile
+  function buildShoreUp(x0, y0, x1, y1) {
+    const w = world.W, hh = world.H, uw = w * SU;
+    if (!shoreUp) shoreUp = new Float32Array(uw * hh * SU);
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(w - 1, x1); y1 = Math.min(hh - 1, y1);
+    const wx = [0, 0, 0, 0], wy = [0, 0, 0, 0];
+    const at = (x, y) => shoreRaw[Math.max(0, Math.min(hh - 1, y)) * w + Math.max(0, Math.min(w - 1, x))];
+    for (let v = y0 * SU; v < (y1 + 1) * SU; v++) {
+      const fy = (v + 0.5) / SU - 0.5, ty = Math.floor(fy);
+      crw(fy - ty, wy);
+      for (let u = x0 * SU; u < (x1 + 1) * SU; u++) {
+        const fx = (u + 0.5) / SU - 0.5, tx = Math.floor(fx);
+        crw(fx - tx, wx);
+        let sum = 0;
+        for (let j = 0; j < 4; j++) {
+          const yy = ty - 1 + j;
+          sum += wy[j] * (wx[0] * at(tx - 1, yy) + wx[1] * at(tx, yy) + wx[2] * at(tx + 1, yy) + wx[3] * at(tx + 2, yy));
+        }
+        shoreUp[v * uw + u] = sum;
+      }
+    }
+  }
+  // distance from the shore at a point in tile units (positive on the water), with the wobble
+  function shoreAt(fx, fy, n2) {
+    const uw = world.W * SU, uh = world.H * SU;
+    let gx = fx * SU - 0.5, gy = fy * SU - 0.5;
+    gx = Math.max(0, Math.min(uw - 1.001, gx));
+    gy = Math.max(0, Math.min(uh - 1.001, gy));
+    const x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0, i = y0 * uw + x0;
+    const v = (shoreUp[i] * (1 - tx) + shoreUp[i + 1] * tx) * (1 - ty) + (shoreUp[i + uw] * (1 - tx) + shoreUp[i + uw + 1] * tx) * ty;
+    return v + (vnoise(fx * 0.45, fy * 0.45, 56) - 0.5) * 0.34 + (n2 - 0.5) * 0.08;
+  }
+
   function groundPixel(fx, fy, out, o) {
     const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
-    const w = field(fx, fy, isWater) + (n2 - 0.5) * 0.22;
+    const sd = shoreAt(fx, fy, n2);
     let r, g, b;
-    if (w > 0.5) {
+    if (sd > 0) {
       // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
-      const depth = Math.min(1, (w - 0.5) / 0.5);
+      const d = Math.min(1, 0.12 + sd / 2.6), depth = d * (2 - d);
       const fish = field(fx, fy, fishAt);
       r = mix(78, 28, depth);
       g = mix(150, 74, depth);
@@ -78,12 +183,12 @@ const TribeMap = (() => {
       r = mix(r, avg, grey);
       g = mix(g, avg, grey);
       b = mix(b, avg + 6, grey);
-      if (w < 0.56) {
+      if (sd < 0.09) {
         // a thin line of foam where water meets land
-        const f = 1 - (w - 0.5) / 0.06;
-        r = mix(r, 196, f * 0.5);
-        g = mix(g, 222, f * 0.5);
-        b = mix(b, 218, f * 0.5);
+        const f = 1 - sd / 0.09;
+        r = mix(r, 196, f * 0.35);
+        g = mix(g, 222, f * 0.35);
+        b = mix(b, 218, f * 0.35);
       }
       const ripple = Math.sin(fx * 5 + n1 * 9) * Math.sin(fy * 3.3 - n2 * 7);
       r += ripple * 3;
@@ -98,7 +203,7 @@ const TribeMap = (() => {
       b = mix(72, 50, soil) + p * 14;
       // beaches: sand tiles, and a soft rim along every shore
       const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
-      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (w - 0.34) / 0.16)));
+      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (sd + 0.3) / 0.22)));
       if (sand > 0) {
         r = mix(r, 204, sand);
         g = mix(g, 186, sand);
@@ -111,9 +216,9 @@ const TribeMap = (() => {
     out[o + 3] = 255;
   }
 
-  function drawTree(c, x, y, i, r) {
-    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * TPX, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * TPX;
-    const rad = TPX * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.12); // a young or cut-back tree is smaller
+  function drawTree(c, x, y, i, r, P = TPX) {
+    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * P, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * P;
+    const rad = P * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.12); // a young or cut-back tree is smaller
     const conifer = h(i, 64) < 0.3;
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
@@ -151,11 +256,11 @@ const TribeMap = (() => {
       }
     }
   }
-  function drawBush(c, x, y, i, r) {
-    const cx = (x + 0.5) * TPX, cy = (y + 0.5) * TPX, rad = TPX * 0.3;
+  function drawBush(c, x, y, i, r, P = TPX) {
+    const cx = (x + 0.5) * P, cy = (y + 0.5) * P, rad = P * 0.3;
     c.fillStyle = 'rgba(10,25,10,0.3)';
     c.beginPath();
-    c.ellipse(cx + 1.5, cy + 2, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
+    c.ellipse(cx + P * 0.125, cy + P * 0.17, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
     c.fill();
     for (const [dx, dy, col] of [[-0.35, 0.1, '#355f2c'], [0.35, 0.05, '#355f2c'], [0, -0.25, '#3f6d33'], [0, 0.05, '#4a7a3a']]) {
       c.fillStyle = col;
@@ -167,27 +272,27 @@ const TribeMap = (() => {
       const a = (k / 5) * Math.PI * 2 + h(i, 8) * 6;
       c.fillStyle = '#d63a48';
       c.beginPath();
-      c.arc(cx + Math.cos(a) * rad * 0.6, cy + Math.sin(a) * rad * 0.6, TPX * 0.07, 0, Math.PI * 2);
+      c.arc(cx + Math.cos(a) * rad * 0.6, cy + Math.sin(a) * rad * 0.6, P * 0.07, 0, Math.PI * 2);
       c.fill();
       c.fillStyle = 'rgba(255,220,220,0.7)';
-      c.fillRect(cx + Math.cos(a) * rad * 0.6 - 0.5, cy + Math.sin(a) * rad * 0.6 - 0.8, 1, 1);
+      c.fillRect(cx + Math.cos(a) * rad * 0.6 - P * 0.04, cy + Math.sin(a) * rad * 0.6 - P * 0.067, P * 0.083, P * 0.083);
     }
   }
-  function drawField(c, x, y, i, r) {
-    const px = x * TPX, py = y * TPX, m = TPX * 0.06;
+  function drawField(c, x, y, i, r, P = TPX) {
+    const px = x * P, py = y * P, m = P * 0.06;
     c.fillStyle = '#6e5538';
-    c.fillRect(px + m, py + m, TPX - 2 * m, TPX - 2 * m);
+    c.fillRect(px + m, py + m, P - 2 * m, P - 2 * m);
     c.fillStyle = '#5c4630';
     const rows = 4;
-    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (TPX - 2 * m)) / rows, TPX - 2 * m, Math.max(1, TPX * 0.07));
+    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (P - 2 * m)) / rows, P - 2 * m, Math.max(1, P * 0.07));
     if (r > 0) {
       // ripe gold, and grain left standing too long goes dull and grey as it sheds and falls over
       const ripe = r >= 100;
       c.fillStyle = r >= 140 ? '#9c8a58' : ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
-      const hgt = Math.max(1, (Math.min(100, r) / 100) * TPX * 0.22) * (r >= 140 ? 0.8 : 1);
+      const hgt = Math.max(1, (Math.min(100, r) / 100) * P * 0.22) * (r >= 140 ? 0.8 : 1);
       for (let k = 0; k < rows; k++)
         for (let j = 0; j < 5; j++) {
-          const sx2 = px + m + (j + 0.5) * ((TPX - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (TPX - 2 * m)) / rows;
+          const sx2 = px + m + (j + 0.5) * ((P - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (P - 2 * m)) / rows;
           c.beginPath();
           c.arc(sx2, sy2, hgt * 0.6 + 0.4, 0, Math.PI * 2);
           c.fill();
@@ -196,95 +301,223 @@ const TribeMap = (() => {
   }
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
-  function paintRegion(x0, y0, x1, y1) {
-    x0 = Math.max(0, x0);
-    y0 = Math.max(0, y0);
-    x1 = Math.min(world.W - 1, x1);
-    y1 = Math.min(world.H - 1, y1);
+  function groundImage(g, x0, y0, x1, y1) {
     const wpx = (x1 - x0 + 1) * TPX, hpx = (y1 - y0 + 1) * TPX;
-    const img = tctx.createImageData(wpx, hpx), d = img.data;
+    const img = g.createImageData(wpx, hpx), d = img.data;
     for (let py = 0; py < hpx; py++)
       for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / TPX, y0 + (py + 0.5) / TPX, d, (py * wpx + px) * 4);
-    tctx.putImageData(img, x0 * TPX, y0 * TPX);
-    tctx.save();
-    tctx.beginPath();
-    tctx.rect(x0 * TPX, y0 * TPX, wpx, hpx);
-    tctx.clip();
-    // fields, then bushes, then trees (whose crowns spill into neighbouring tiles)
+    return img;
+  }
+  // fields, then bushes, then trees (whose crowns spill into neighbouring tiles), P pixels a tile, clipped
+  function paintObjects(c, x0, y0, x1, y1, P) {
+    c.save();
+    c.beginPath();
+    c.rect(x0 * P, y0 * P, (x1 - x0 + 1) * P, (y1 - y0 + 1) * P);
+    c.clip();
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
           if (x < 0 || y < 0 || x >= world.W || y >= world.H) continue;
           const i = y * world.W + x;
           if (world.tiles[i] !== kind) continue;
-          if (kind === T.FIELD) drawField(tctx, x, y, i, world.res[i]);
-          else if (kind === T.BUSH) drawBush(tctx, x, y, i, world.res[i]);
-          else drawTree(tctx, x, y, i, world.res[i]);
+          if (kind === T.FIELD) drawField(c, x, y, i, world.res[i], P);
+          else if (kind === T.BUSH) drawBush(c, x, y, i, world.res[i], P);
+          else drawTree(c, x, y, i, world.res[i], P);
         }
-    tctx.restore();
+    c.restore();
+  }
+  function paintRegion(x0, y0, x1, y1) {
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(world.W - 1, x1);
+    y1 = Math.min(world.H - 1, y1);
+    tctx.putImageData(groundImage(tctx, x0, y0, x1, y1), x0 * TPX, y0 * TPX);
+    paintObjects(tctx, x0, y0, x1, y1, TPX);
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
     paintRegion(x - 1, y - 1, x + 1, y + 1);
+    dirtyDetail(x, y);
   }
   function buildTerrain() {
+    buildShoreRaw();
+    buildShoreUp(0, 0, world.W - 1, world.H - 1);
     terrain = document.createElement('canvas');
     terrain.width = world.W * TPX;
     terrain.height = world.H * TPX;
     tctx = terrain.getContext('2d');
     for (let y = 0; y < world.H; y += 30) paintRegion(0, y, world.W - 1, y + 29);
+    detail.clear();
   }
 
-  // ---------- seasons: overlays painted from the tiles, faded in and out ----------
+  // ---------- close-up detail ----------
+  // The baked map has 12 pixels a tile, which goes soft when the camera comes close. There the land in view is
+  // drawn again in squares of CH tiles at the screen's own sharpness (the ground scaled up smooth, the trees,
+  // bushes and fields drawn afresh at full size), a few squares a frame, and kept until their tiles change.
+  const CH = 12;
+  const detail = new Map(); // square key -> { c, P, dirty, used }
+  let detailP = 0, detailFrame = 0, groundTmp = null;
+  const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
+  const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
+  function dirtyDetail(x, y) {
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const e = detail.get(Math.floor((y + dy) / CH) * 4096 + Math.floor((x + dx) / CH));
+        if (e) e.dirty = true;
+      }
+  }
+  function paintDetail(cx, cy, P, e) {
+    const x0 = cx * CH, y0 = cy * CH, x1 = Math.min(world.W, x0 + CH) - 1, y1 = Math.min(world.H, y0 + CH) - 1;
+    const nw = x1 - x0 + 1, nh = y1 - y0 + 1;
+    if (!groundTmp) {
+      groundTmp = document.createElement('canvas');
+      groundTmp.width = CH * TPX;
+      groundTmp.height = CH * TPX;
+    }
+    const gt = groundTmp.getContext('2d');
+    gt.putImageData(groundImage(gt, x0, y0, x1, y1), 0, 0);
+    if (!e || e.P !== P) {
+      const c = document.createElement('canvas');
+      c.width = nw * P;
+      c.height = nh * P;
+      e = { c, P, nw, nh };
+    }
+    const g = e.c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.drawImage(groundTmp, 0, 0, nw * TPX, nh * TPX, 0, 0, nw * P, nh * P);
+    g.save();
+    g.translate(-x0 * P, -y0 * P);
+    paintObjects(g, x0, y0, x1, y1, P);
+    g.restore();
+    e.dirty = false;
+    return e;
+  }
+  function drawDetail(s) {
+    const want = s * dpr;
+    if (want < 17) return; // further out the baked map is sharp enough
+    // keep the current sharpness while it still suits, so a small zoom doesn't redraw everything
+    const P = detailP && detailP >= want * 0.85 && detailP <= want * 1.6 ? detailP : DETAIL_P.find((p) => p >= want * 0.85) || DETAIL_P[DETAIL_P.length - 1];
+    if (P !== detailP) {
+      detail.clear();
+      detailP = P;
+    }
+    detailFrame++;
+    const cx0 = Math.max(0, Math.floor((cam.x - W / 2 / s) / CH)), cx1 = Math.min(Math.ceil(world.W / CH) - 1, Math.floor((cam.x + W / 2 / s) / CH));
+    const cy0 = Math.max(0, Math.floor((cam.y - H / 2 / s) / CH)), cy1 = Math.min(Math.ceil(world.H / CH) - 1, Math.floor((cam.y + H / 2 / s) / CH));
+    // squares nearest the middle of the view first; at most ~8 ms of painting a frame
+    const todo = [];
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) todo.push([cx, cy, Math.hypot((cx + 0.5) * CH - cam.x, (cy + 0.5) * CH - cam.y)]);
+    todo.sort((a, b) => a[2] - b[2]);
+    const t0 = performance.now();
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    for (const [cx, cy] of todo) {
+      const k = cy * 4096 + cx;
+      let e = detail.get(k);
+      if ((!e || e.dirty) && performance.now() - t0 < 8) {
+        e = paintDetail(cx, cy, P, e);
+        detail.set(k, e);
+      }
+      if (!e) continue;
+      e.used = detailFrame;
+      // a hair of overlap hides the seams between squares
+      ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
+    }
+    ctx.restore();
+    let bytes = 0;
+    for (const e of detail.values()) bytes += e.c.width * e.c.height * 4;
+    if (bytes > DETAIL_BYTES) {
+      // forget the squares looked at longest ago (never the ones on screen now)
+      const old = [...detail].sort((a, b) => a[1].used - b[1].used);
+      for (const [k, e] of old) {
+        if (bytes <= DETAIL_BYTES || e.used === detailFrame) break;
+        bytes -= e.c.width * e.c.height * 4;
+        detail.delete(k);
+      }
+    }
+  }
+
+  // ---------- seasons: overlays painted from the same smooth fields as the ground, faded in and out ----------
+  // Each overlay pixel is worked out from smooth values (how much water, how much wood, slow noise), never
+  // from one tile or one random pixel, so when it is stretched over the map it stays soft instead of blocky.
+  // Autumn is laid on in the 'color' blend, so the crowns keep their own light and shade and only turn colour.
   const SPX = 4; // overlay pixels per tile
-  let over = null, overAt = 0, overDirty = false;
+  let over = null, overAt = 0, overDirty = false, overTiles = null;
+  const isTree = (x, y) => (tileAt(x, y) === T.TREE ? 1 : 0);
+  // a broadleaf tree (drawTree makes about a third of the trees pines, by the same hash)
+  const isLeafy = (x, y) => (tileAt(x, y) === T.TREE && h(Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x)), 64) >= 0.3 ? 1 : 0);
   function buildOverlays() {
     const w = world.W * SPX, hh = world.H * SPX;
     const mk = () => {
       const c = document.createElement('canvas');
       c.width = w;
       c.height = hh;
-      const g = c.getContext('2d');
-      return { c, g, img: g.createImageData(w, hh) };
+      return { c, g: c.getContext('2d') };
     };
-    const snow = mk(), autumn = mk(), bloom = mk(), dry = mk();
-    const put = (o, k, r, g, b, a) => {
-      o.img.data[k] = r;
-      o.img.data[k + 1] = g;
-      o.img.data[k + 2] = b;
-      o.img.data[k + 3] = a;
-    };
-    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
-      const tx = (x / SPX) | 0, ty = (y / SPX) | 0, i = ty * world.W + tx, t = world.tiles[i];
-      const k = (y * w + x) * 4;
-      const n = h(x * 7919 + y, 31);
-      const fx = (x % SPX) / SPX - 0.4, fy = (y % SPX) / SPX - 0.4, inCrown = fx * fx + fy * fy < 0.16;
-      if (t === T.WATER) {
-        // ice creeps out from the shore
-        const shore = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => {
-          const j = (ty + b) * world.W + tx + a;
-          return tx + a >= 0 && tx + a < world.W && ty + b >= 0 && ty + b < world.H && world.tiles[j] !== T.WATER;
-        });
-        if (shore) put(snow, k, 215, 232, 245, 150 + n * 60);
-        continue;
-      }
-      if (t === T.TREE) {
-        put(snow, k, 245, 248, 252, n < 0.55 ? 235 : 70);
-        if (inCrown || n < 0.3) {
-          const hue = h(i, 33);
-          const c = hue < 0.4 ? [214, 112, 40] : hue < 0.7 ? [226, 170, 48] : [176, 62, 38];
-          put(autumn, k, c[0], c[1], c[2], 200);
+    over = { snow: mk(), autumn: mk(), bare: mk(), dry: mk() };
+    for (let y = 0; y < world.H; y += 40) paintOver(0, y, world.W - 1, y + 39);
+    overTiles = world.tiles.slice();
+    overAt = performance.now();
+  }
+  // repaint the season overlays for tiles x0..x1, y0..y1 (plus a tile of margin for the blends)
+  function paintOver(x0, y0, x1, y1) {
+    x0 = Math.max(0, x0 - 1);
+    y0 = Math.max(0, y0 - 1);
+    x1 = Math.min(world.W - 1, x1 + 1);
+    y1 = Math.min(world.H - 1, y1 + 1);
+    const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX;
+    const snow = over.snow.g.createImageData(w, hh), autumn = over.autumn.g.createImageData(w, hh), bare = over.bare.g.createImageData(w, hh), dry = over.dry.g.createImageData(w, hh);
+    const S = snow.data, A = autumn.data, B = bare.data, D = dry.data;
+    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+    for (let py = 0; py < hh; py++)
+      for (let px = 0; px < w; px++) {
+        const fx = x0 + (px + 0.5) / SPX, fy = y0 + (py + 0.5) / SPX, k = (py * w + px) * 4;
+        const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52);
+        const sd = shoreAt(fx, fy, n2); // the same shore line as the ground
+        if (sd > 0) {
+          // ice: a rim along the shore, ragged at its edge; small ponds and streams freeze over
+          const ice = ramp((1.1 + (n1 - 0.5) * 0.9 - sd) / 0.25);
+          S[k] = 214; S[k + 1] = 230; S[k + 2] = 242; S[k + 3] = 40 + ice * 190;
+          continue;
         }
-      } else {
-        put(snow, k, 240 + n * 12, 244 + n * 10, 250, 225 + n * 30);
-        put(autumn, k, 176, 140, 64, 46);
-        put(dry, k, 196, 164, 86, t === T.FIELD ? 70 : 110);
-        if (t === T.GRASS && n > 0.985) put(bloom, k, n > 0.993 ? 250 : 240, n > 0.993 ? 250 : 170, n > 0.993 ? 240 : 200, 230);
-        if (t === T.BUSH && n > 0.8) put(bloom, k, 250, 245, 235, 230);
+        const tr = ramp(field(fx, fy, isTree) * 1.25);
+        const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
+        // snow: deep on open ground, in drifts; thin under the trees so the crowns stay dark and dusted
+        const open = 225 + (drift - 0.5) * 50, under = 95 + drift * 40;
+        S[k] = 240 + drift * 12; S[k + 1] = 244 + drift * 9; S[k + 2] = 250; S[k + 3] = open + (under - open) * tr;
+        // autumn: whole stands of trees turn together, in patches from yellow through orange to red
+        const hue = vnoise(fx * 0.55, fy * 0.55, 70) * 0.65 + vnoise(fx * 1.7, fy * 1.7, 71) * 0.35;
+        const [ar, ag, ab] = hue < 0.38 ? [222, 172, 46] : hue < 0.5 ? [226, 136, 40] : hue < 0.62 ? [206, 96, 36] : [170, 56, 34];
+        // the broadleaf trees turn (pines and firs keep their green); round them, fallen leaves and dry gold
+        const core = ramp((field(fx, fy, isLeafy) * 1.3 - 0.35) / 0.45);
+        A[k] = 176 + (ar - 176) * core; A[k + 1] = 140 + (ag - 140) * core; A[k + 2] = 64 + (ab - 64) * core;
+        A[k + 3] = 40 + 170 * core;
+        // winter: the broadleaf trees stand bare, grey-brown; the pines stay dark green
+        B[k] = 118; B[k + 1] = 104; B[k + 2] = 92; B[k + 3] = 175 * core;
+        // drought: parched grass, a little less under the trees
+        D[k] = 196; D[k + 1] = 164; D[k + 2] = 86; D[k + 3] = 110 - 60 * tr;
       }
+    over.snow.g.putImageData(snow, x0 * SPX, y0 * SPX);
+    over.autumn.g.putImageData(autumn, x0 * SPX, y0 * SPX);
+    over.bare.g.putImageData(bare, x0 * SPX, y0 * SPX);
+    over.dry.g.putImageData(dry, x0 * SPX, y0 * SPX);
+  }
+  // after tiles change (trees felled, fields cleared), repaint only the places that changed
+  function refreshOver() {
+    let x0 = world.W, y0 = world.H, x1 = -1, y1 = -1;
+    const n = world.tiles.length;
+    for (let i = 0; i < n; i++) {
+      if (world.tiles[i] === overTiles[i]) continue;
+      overTiles[i] = world.tiles[i];
+      const x = i % world.W, y = (i / world.W) | 0;
+      // a far-off change starts its own patch, so two corners of the map don't repaint all between them
+      if (x1 >= 0 && (x - x1 > 24 || x0 - x > 24 || y - y1 > 24)) {
+        paintOver(x0, y0, x1, y1);
+        x0 = world.W; y0 = world.H; x1 = -1; y1 = -1;
+      }
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
     }
-    for (const o of [snow, autumn, bloom, dry]) o.g.putImageData(o.img, 0, 0);
-    over = { snow: snow.c, autumn: autumn.c, bloom: bloom.c, dry: dry.c };
+    if (x1 >= 0) paintOver(x0, y0, x1, y1);
     overAt = performance.now();
   }
   function seasonAmounts() {
@@ -299,18 +532,48 @@ const TribeMap = (() => {
   }
   function drawSeason(s) {
     if (snap.season === undefined) return;
-    if (!over || (overDirty && performance.now() - overAt > 15000)) {
+    if (!over) buildOverlays();
+    else if (overDirty && performance.now() - overAt > 4000) {
       overDirty = false;
-      buildOverlays();
+      refreshOver();
     }
     const a = seasonAmounts();
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    for (const k of ['dry', 'autumn', 'bloom', 'snow']) {
+    a.bare = Math.min(1, a.snow * 1.25);
+    for (const k of ['dry', 'autumn', 'bare', 'snow']) {
       if (a[k] <= 0.01) continue;
-      ctx.globalAlpha = a[k];
-      ctx.drawImage(over[k], sx(0), sy(0), world.W * s, world.H * s);
+      ctx.globalAlpha = Math.min(1, a[k]);
+      ctx.globalCompositeOperation = k === 'autumn' || k === 'bare' ? 'color' : 'source-over';
+      ctx.drawImage(over[k].c, sx(0), sy(0), world.W * s, world.H * s);
     }
+    ctx.restore();
+    if (a.bloom > 0.01 && s >= 7) drawBlossom(s, a.bloom * Math.min(1, (s - 7) / 4));
+  }
+  // spring flowers, drawn small and sharp where the camera looks: a scatter in the grass, white on the bushes
+  const BLOOM_COL = ['#f4efe2', '#f2c6d8', '#f6e27a', '#c9b8f0'];
+  function drawBlossom(s, amt) {
+    const tx0 = Math.max(0, Math.floor(cam.x - W / 2 / s)), tx1 = Math.min(world.W - 1, Math.ceil(cam.x + W / 2 / s));
+    const ty0 = Math.max(0, Math.floor(cam.y - H / 2 / s)), ty1 = Math.min(world.H - 1, Math.ceil(cam.y + H / 2 / s));
+    const r = Math.max(0.7, s * 0.045);
+    ctx.save();
+    ctx.globalAlpha = amt;
+    for (let y = ty0; y <= ty1; y++)
+      for (let x = tx0; x <= tx1; x++) {
+        const i = y * world.W + x, t = world.tiles[i];
+        if (t === T.GRASS) {
+          if (h(i, 81) > 0.16) continue;
+          const col = BLOOM_COL[(h(i, 82) * BLOOM_COL.length) | 0], n = 2 + ((h(i, 83) * 4) | 0);
+          ctx.fillStyle = col;
+          for (let k = 0; k < n; k++) ctx.fillRect(sx(x + h(i, 84 + k)) - r, sy(y + h(i, 90 + k)) - r, r * 2, r * 2);
+        } else if (t === T.BUSH) {
+          ctx.fillStyle = '#fbf7ee';
+          for (let k = 0; k < 6; k++) {
+            const an = h(i, 96 + k) * 6.283, d = 0.12 + h(i, 102 + k) * 0.16;
+            ctx.fillRect(sx(x + 0.5 + Math.cos(an) * d) - r, sy(y + 0.5 + Math.sin(an) * d) - r, r * 2, r * 2);
+          }
+        }
+      }
     ctx.restore();
   }
   const flakes = Array.from({ length: 220 }, () => ({ x: Math.random(), y: Math.random(), v: 0.04 + Math.random() * 0.08, w: Math.random() * 6 }));
@@ -2338,7 +2601,9 @@ const TribeMap = (() => {
     }
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;
+    erodeList = list;
   }
+  let erodeList = [];
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
   const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'], salt: ['#e8e6de', '#cfcbbd'], amber: ['#d99a2b', '#f2c25a'], dye: ['#7a2e6e', '#b0407a'] };
   // stands of wild wheat and barley: pale gold ears nodding in the grass
@@ -2679,11 +2944,36 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
+  // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
+  const ERODE_A = [0, 0.55, 0.72, 0.85, 0.3, 0.5, 0.7];
   function drawErosion(s) {
     if (!erodeCanvas) return;
+    const near = Math.max(0, Math.min(1, (s - 9) / 4));
+    const under = snap.season === undefined ? 1 : 1 - seasonAmounts().snow * 0.85; // snow lies over it
     ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
+    if (near < 1) {
+      ctx.globalAlpha = (1 - near) * under;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
+    }
+    if (near > 0) {
+      const x0 = cam.x - W / 2 / s - 1, x1 = cam.x + W / 2 / s + 1, y0 = cam.y - H / 2 / s - 1, y1 = cam.y + H / 2 / s + 1;
+      for (let k = 0; k < erodeList.length; k += 2) {
+        const i = erodeList[k], l = erodeList[k + 1], x = i % world.W, y = (i / world.W) | 0;
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        const salt = l >= 4;
+        ctx.globalAlpha = near * under * ERODE_A[l];
+        // three or four overlapping scuffs, bigger the worse the wear, with a darker or brighter heart
+        const n = 3 + (h(i, 111) < 0.5 ? 1 : 0), big = 0.24 + (l % 4 || 3) * 0.05;
+        for (let j = 0; j < n; j++) {
+          ctx.fillStyle = salt ? (j ? '#e9e5d8' : '#f6f3ea') : j ? '#a8673d' : '#8f5232';
+          ctx.beginPath();
+          ctx.ellipse(sx(x + 0.2 + h(i, 112 + j) * 0.6), sy(y + 0.2 + h(i, 116 + j) * 0.6), s * big * (0.7 + h(i, 120 + j) * 0.6), s * big * (0.5 + h(i, 124 + j) * 0.5), h(i, 128 + j) * 3.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
     ctx.restore();
   }
 
@@ -3140,6 +3430,7 @@ const TribeMap = (() => {
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
+    drawDetail(s);
     ctx.imageSmoothingEnabled = true;
     drawSeason(s);
     drawErosion(s);
@@ -3484,10 +3775,22 @@ const TribeMap = (() => {
       if (s.grain) world.grain = s.grain;
       if (s.tileChanges) {
         if (s.tileChanges.length) overDirty = true;
+        const wet = [];
         for (const [i, t, r] of s.tileChanges) {
+          if ((world.tiles[i] === T.WATER) !== (t === T.WATER)) wet.push(i);
           world.tiles[i] = t;
           world.res[i] = r;
           paintTile(i);
+        }
+        if (wet.length) {
+          // land won from the water or lost to it: the shore field changes for a few tiles round
+          buildShoreRaw();
+          detail.clear();
+          for (const i of wet) {
+            const x = i % world.W, y = (i / world.W) | 0;
+            buildShoreUp(x - 9, y - 9, x + 9, y + 9);
+            paintRegion(x - 9, y - 9, x + 9, y + 9);
+          }
         }
       }
       if (s.wear) setWear(s.wear);
