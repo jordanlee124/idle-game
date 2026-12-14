@@ -187,9 +187,11 @@
           <div id="hTip" class="h-tip hidden"></div>
           <div id="hEmpty" class="h-empty hidden">History is kept from now on. Come back after a few days of play to see the graph fill in.</div>
         </div>
+        <h3 class="h-ev-head">Milestones <span id="hMileCount" class="muted"></span></h3>
+        <div id="hMiles" class="h-miles"></div>
         <h3 id="hLegHead" class="h-ev-head hidden">Heroes remembered <span class="muted">· the dead whose deeds their peoples still tell of</span></h3>
         <div id="hLegends" class="h-events"></div>
-        <h3 class="h-ev-head">Turning points <span class="muted">· ✦ new age · ⚔ conquest · ☣ plague · ⚠ famine · ♛ rulers and peoples · ⚑ settling</span></h3>
+        <h3 class="h-ev-head">Turning points <span class="muted">· ✦ new age · ⚔ conquest · ☣ plague · ⚠ famine · ♛ rulers and peoples · ⚑ settling · ★ milestone</span></h3>
         <div id="hEvents" class="h-events"></div>
       </div>
     </div>
@@ -206,8 +208,10 @@
     <div class="card wide">
       <h2>While you were away</h2>
       <p id="awayHead"></p>
-      <div id="awayEvents" class="away-events"></div>
-      <button id="awayOk">Continue</button>
+      <div id="awayStats" class="away-stats"></div>
+      <p id="awayDeaths" class="away-deaths"></p>
+      <div id="awayBody" class="away-body"></div>
+      <div class="away-btns"><button id="awayHist" class="ghost">Open History</button><button id="awayOk">Continue</button></div>
     </div>
   </div>
 
