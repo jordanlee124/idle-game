@@ -1403,6 +1403,7 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
   }
   pfRun++;
   const start = idx(Math.floor(x0), Math.floor(y0)), goal = idx(Math.floor(x1), Math.floor(y1));
+  if (!inMap(Math.floor(x0), Math.floor(y0)) || !inMap(Math.floor(x1), Math.floor(y1))) return null; // no way to or from beyond the edge of the map
   const gx = goal % W, gy = (goal / W) | 0;
   const heap = []; // [f, i]
   const push = (f, i) => {
@@ -1514,6 +1515,9 @@ function routeAround(s, x0, y0, x1, y1, boat) {
   return r.slice();
 }
 function walk(s, p, tx, ty) {
+  // nobody walks off the edge of the map: a spot beyond it means the nearest one on it
+  tx = Math.min(W - 0.01, Math.max(0, tx));
+  ty = Math.min(H - 0.01, Math.max(0, ty));
   // without boats, a spot in the water means the nearest dry ground to it
   if (inMap(Math.floor(tx), Math.floor(ty)) && s.tiles[idx(Math.floor(tx), Math.floor(ty))] === T.WATER && !canBoat(kp(s, p))) {
     const r = regions(s), home = regionAt(s, p.x, p.y);
@@ -9098,8 +9102,8 @@ function act(s, p, task) {
           if (marketOf(s, st)) addClaim(st, 'hides', p.id, 1);
           task.stage = 'return';
         } else {
-          d.tx = d.x + (rnd(s) - 0.5) * 16; // it got away
-          d.ty = d.y + (rnd(s) - 0.5) * 16;
+          d.tx = Math.max(1, Math.min(W - 2, d.x + (rnd(s) - 0.5) * 16)); // it got away (but not off the map)
+          d.ty = Math.max(1, Math.min(H - 2, d.y + (rnd(s) - 0.5) * 16));
           return true;
         }
       }
