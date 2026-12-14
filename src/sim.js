@@ -913,7 +913,16 @@ function nearGrain(s, c) {
   if (!s.grainLands) return true; // a world from before: grain everywhere, as it was
   return s.settlements.some((t) => t.clan === c.id && t.pop && s.grainLands.some((g) => Math.hypot(g.x - t.x, g.y - t.y) <= g.r + 14));
 }
-const costOf = (s, c, t) => (t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1)) / wayFit(s, c, t) ** 2;
+const costOf = (s, c, t) => (t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1) * reinvent(s, c, t)) / wayFit(s, c, t) ** 2;
+// Most peoples invented little: nearly everything they knew came to them from neighbours, and ideas
+// crept across the land over many lifetimes. Working out for oneself what another people already
+// knows is slow; the people that first finds something new finds it as fast as ever.
+const REINVENT = +(process.env.REINVENT || 5);
+function reinvent(s, c, t) {
+  if (!s.peopled || t.era < 2) return 1; // the old skills of hunters and gatherers every band works out
+  for (const o of s.clans) if (o !== c && o.techs[t.id] && s.settlements.some((st) => st.clan === o.id && st.pop)) return REINVENT;
+  return 1;
+}
 // the player's own people: everyone not of a stranger band (or a people sprung from one)
 const isMine = (c) => !!c && !c.stranger;
 const minePeople = (s) => s.people.filter((p) => isMine(s.clans[(s.settlements[p.settle - 1] || {}).clan - 1]));
