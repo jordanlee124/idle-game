@@ -5925,6 +5925,56 @@ const walled = (st) => wallNowOf(st) >= 0.6;
 const ringOf = (st) => (st.wallR && (st.wallDone || 0) / wallLen(st.wallR) >= 0.6 ? st.wallR : st.oldWall || st.wallR || 4);
 const lordOf = (s, c) => (c.lord && s.clans[c.lord - 1] && livingClans(s).includes(s.clans[c.lord - 1]) ? s.clans[c.lord - 1] : null);
 const tributaries = (s, c) => livingClans(s).filter((o) => o.lord === c.id);
+// ---- armies live off the land ----
+// An army carried little food. It ate what it found on the march: its foragers stripped the villages
+// along the road, its own people's as well as the enemy's (theirs more gently), and burned what
+// they could not carry when it was the enemy's. Villages on an army's road often went hungry the
+// next winter; and a siege camp left its flux behind among the people round about.
+function marchForage(s, c, from, to, men) {
+  const dx = to.x - from.x, dy = to.y - from.y, L2 = dx * dx + dy * dy || 1;
+  const hit = [];
+  const own = landOwner(s);
+  for (const t of s.settlements) {
+    if (!t.pop || t === from || t === to || t.nomad) continue;
+    const k = Math.max(0, Math.min(1, ((t.x - from.x) * dx + (t.y - from.y) * dy) / L2));
+    if (Math.hypot(from.x + dx * k - t.x, from.y + dy * k - t.y) > 10) continue;
+    const mine = t.clan === c.id;
+    const take = Math.min(t.food * (mine ? 0.1 : 0.3), men * (mine ? 2 : 4));
+    t.food -= take;
+    let burned = 0;
+    if (!mine) {
+      for (let i = 0; i < W * H && burned < 3; i++) if (s.tiles[i] === T.FIELD && own[i] === t.id && s.res[i] > 1) {
+        s.res[i] = 1;
+        s.dirty.push(i);
+        burned++;
+      }
+      const oc = clanOfSt(s, t);
+      if (oc && oc !== clanOfSt(s, to)) {
+        const rel = (s.rel[relKey(c, oc)] = s.rel[relKey(c, oc)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+        rel.t = Math.min(1, rel.t + 0.1); // a neutral people does not forgive an army that ate its harvest
+      }
+    }
+    t.foraged = s.tick;
+    hit.push({ t, take, burned, mine });
+  }
+  const enemy = hit.filter((h) => !h.mine);
+  if (!hit.length) return;
+  const worst = hit.reduce((a, b) => (b.take > a.take ? b : a));
+  const hungry = hit.filter((h) => h.t.food < h.t.pop * 4).map((h) => h.t.name);
+  log(s, `On the march to ${to.name} the army of the ${c.name} lived off the land: its foragers stripped ${andList(hit.map((h) => h.t.name))}${enemy.some((h) => h.burned) ? ' and burned the fields they could not carry off' : ''}${worst.take >= 1 ? `, taking ${Math.round(worst.take)} food from ${worst.t.name}${hit.length > 1 ? ' alone' : ''}` : ''}.${hungry.length ? ` ${andList(hungry)} face${hungry.length === 1 ? 's' : ''} a hungry winter.` : ''}`, 'war');
+}
+// a siege camp's flux spreads to the town it sat before and the villages around
+function campFlux(s, r, to) {
+  const sick = (r.siege && r.siege.sick) || 0;
+  if (!sick || !to.pop) return;
+  const near = [to, ...s.settlements.filter((t) => t !== to && t.pop && !t.nomad && Math.hypot(t.x - to.x, t.y - to.y) < 14)];
+  let n = 0;
+  for (const t of near) if (!t.outbreak && rnd(s) < Math.min(0.8, sick * 0.12) * (t === to ? 1 : 0.5)) {
+    startOutbreak(s, t, 'flux', null);
+    n++;
+  }
+  if (n) log(s, `The army left its flux behind it: the sickness of the siege camp broke out in ${andList(near.filter((t) => t.outbreak && t.outbreak.k === 'flux').map((t) => t.name).slice(0, 4))}.`, 'hurt');
+}
 function launchWar(s, c, from, to, rel) {
   // aim at the enemy's seat if it is within a long march, else at the nearest place
   const cb = clanOfSt(s, to), seat = seatOf(s, cb);
@@ -5971,6 +6021,7 @@ function launchWar(s, c, from, to, rel) {
   c.warAt = s.tick;
   const r = c.regent ? regentOf(s, c) : rulerOf(s, c);
   log(s, `${r ? `${c.regent ? 'The regent' : c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
+  marchForage(s, c, from, to, party.length);
   histMark(s, 'war', `The ${c.name} marched on ${to.name}`);
   histCount(s, 'raids');
 }
@@ -6073,6 +6124,7 @@ function siegeDay(s) {
     const def = fighters(s, to);
     if (to.food < to.pop * (to.castle ? 0.6 : 1.5)) { // a castle's cellars hold out longer
       r.done = true;
+      campFlux(s, r, to);
       r.won = true;
       warWon(s, r, from, to, ca, cb, `yielded to the ${ca.name} after a siege of ${r.siege.day} days, its stores eaten`);
       continue;
@@ -6088,6 +6140,7 @@ function siegeDay(s) {
           lost++;
         }
         r.done = true;
+        campFlux(s, r, to);
         r.won = false;
         ca.beatenAt = s.tick;
         const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
@@ -6112,6 +6165,7 @@ function siegeDay(s) {
       const lostA = deadA.length, lostD = deadD.length;
       if (won) {
         r.done = true;
+        campFlux(s, r, to);
         r.won = true;
         warWon(s, r, from, to, ca, cb, `was stormed by the ${ca.name} after a siege of ${r.siege.day} day${r.siege.day > 1 ? 's' : ''}, with ${lostA + lostD} killed`);
         continue;
@@ -6122,6 +6176,7 @@ function siegeDay(s) {
     // after a last try at the walls, the levy goes home for the harvest
     if (sn === 2 && !r.paid) {
       r.done = true;
+      campFlux(s, r, to);
       r.won = false;
       r.home = true;
       const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
@@ -6131,6 +6186,7 @@ function siegeDay(s) {
     }
     if (r.siege.day >= SIEGE_DAYS || left < r.siege.n0 * 0.4) {
       r.done = true;
+      campFlux(s, r, to);
       r.won = false;
       ca.beatenAt = s.tick;
       const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
