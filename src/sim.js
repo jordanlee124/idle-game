@@ -132,13 +132,15 @@ function genWorld(s) {
   const tiles = new Array(W * H).fill(T.GRASS);
   const res = new Array(W * H).fill(0);
   const low = new Float32Array(W * H); // how low-lying each spot is: the lakes and the sea lie in the lowest
-  const isles = s.isles ? isleSpots(s) : null;
+  const lands = s.continents ? landmasses(s) : null;
+  const isles = lands ? lands.isles : s.isles ? isleSpots(s) : null;
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
       const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
       let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
-      if (isles) wet = isleWet(s, isles, x, y, wet);
+      if (lands) wet = landWet(s, lands, x, y, wet);
+      else if (isles) wet = isleWet(s, isles, x, y, wet);
       low[i] = wet;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) {
@@ -209,6 +211,50 @@ function isleWet(s, isles, x, y, wet) {
     if (e < 1) wet = Math.min(wet, 0.4 + 0.25 * e);
   }
   return wet;
+}
+// ---- continents ----
+// New worlds: one great land in the middle of the sea, made of a few overlapping lobes so it has
+// peninsulas and bays, and two to four smaller lands across open water from it. The smaller lands
+// count as islands: nobody lives there at first, and they are settled once a people can sail.
+const CONT_GAP = 18; // open sea between the great land and the smaller ones, in tiles (more than the coasts wander toward each other)
+function landmasses(s) {
+  const sd = s.seed, h = (a, b) => hash(a, b, sd + 4701);
+  // the great land sits toward one side; the open sea and the smaller lands lie on the other
+  const side = h(1, 1) < 0.5 ? -1 : 1;
+  const cx = W * (0.5 - side * (0.12 + 0.04 * h(1, 2))), cy = H * (0.46 + 0.08 * h(1, 3));
+  const rx = W * 0.3, ry = H * 0.37;
+  const main = [{ x: cx, y: cy, rx, ry }];
+  // lobes pushing out from the middle: peninsulas, and the bays between them
+  for (let k = 0; k < 3; k++) {
+    const a = h(k, 4) * Math.PI * 2, f = 0.55 + 0.2 * h(k, 5);
+    main.push({ x: cx + Math.cos(a) * rx * f, y: cy + Math.sin(a) * ry * f, rx: rx * (0.45 + 0.2 * h(k, 6)), ry: ry * (0.45 + 0.2 * h(k, 7)) });
+  }
+  // how far a point lies inside an oval, in tiles (negative outside)
+  const inside = (e, x, y) => Math.sqrt(e.rx * e.ry) * (1 - Math.hypot((x - e.x) / e.rx, (y - e.y) / e.ry));
+  const mainIn = (x, y) => Math.max(...main.map((e) => inside(e, x, y)));
+  // the smaller lands, out across the sea, well clear of the great land and of each other
+  const n = 2 + Math.floor(h(1, 8) * 3), small = [], names = ISLE_NAMES.slice();
+  for (let t = 0; t < 200 && small.length < n; t++) {
+    const r = Math.min(W, H) * (0.09 + 0.07 * h(t, 9)), rxs = r * (0.75 + 0.5 * h(t, 12)), rys = r * (0.75 + 0.5 * h(t, 13));
+    const x = rxs + 12 + h(t, 10) * (W - 2 * rxs - 24), y = rys + 12 + h(t, 11) * (H - 2 * rys - 24);
+    if (mainIn(x, y) > -(Math.max(rxs, rys) + CONT_GAP)) continue;
+    if (small.some((o) => Math.hypot(o.x - x, o.y - y) < Math.max(o.rx, o.ry) + Math.max(rxs, rys) + CONT_GAP)) continue;
+    const name = names.splice(Math.floor(h(t, 14) * names.length), 1)[0];
+    small.push({ id: small.length + 1, name, x: Math.round(x), y: Math.round(y), rx: rxs, ry: rys });
+  }
+  return { main, small, inside, isles: small.map(({ id, name, x, y, rx, ry }) => ({ id, name, x, y, r: Math.round(Math.max(rx, ry)) + 5 })) };
+}
+function landWet(s, L, x, y, wet) {
+  // the coast wanders: big bays and headlands, and a ragged edge on them
+  const wob = 26 * (fbm(x * 0.03, y * 0.03, s.seed + 4711) - 0.5) + 8 * (fbm(x * 0.1, y * 0.1, s.seed + 4712) - 0.5);
+  let land = -1e9;
+  for (const e of L.main) land = Math.max(land, L.inside(e, x, y));
+  for (const e of L.small) land = Math.max(land, L.inside(e, x, y));
+  land += wob;
+  const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
+  if (edge < 8) land -= (8 - edge) * 2; // open sea all round the edge of the map
+  // inland: the old lakes and marshes, a little drier; at the coast: sand, then the sea
+  return Math.max(wet - 0.03, 0.68 - land * 0.03);
 }
 // the island a spot is on (or just off), if any
 function isleAt(s, x, y) {
@@ -741,6 +787,7 @@ function newTribe(now = Date.now(), seed) {
     dirty: [], // tile indices changed since the renderer last synced
     rivers: true, // the land has rivers (worlds from before have only lakes and the sea)
     isles: [], // open sea along one side, with islands out in it (worlds from before have none)
+    continents: true, // one great land and a few smaller ones across the sea (worlds from before: one land, sea on one side)
   };
   s.rng = s.seed | 0;
   s.W = NEW_W;
