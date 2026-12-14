@@ -122,6 +122,7 @@ section { min-height: 0; display: flex; flex-direction: column; }
 .k-tech { color: var(--accent); }
 .k-love { color: #e8a6c0; }
 .k-birth { color: #b6dca4; }
+.k-tally { color: var(--muted); }
 .k-power { color: var(--faith); }
 .k-found { color: #9fd0f0; }
 .foot { display: flex; justify-content: space-between; align-items: center; }
@@ -406,3 +407,4 @@ body.loading .season-badge, body.loading .person { visibility: hidden; }
 .h-events span { color: var(--muted); }
 .h-events i { font-style: normal; text-align: center; }
 .h-events b { font-weight: 400; }
+#othersRow { grid-column: span 2; }

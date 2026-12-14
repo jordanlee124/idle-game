@@ -7,7 +7,11 @@ const TribeMap = (() => {
   // Three zoom phases, by pixels per tile: people (close), settlements (middle), world (far)
   const CLOSE = 13;
   const MID = 4.6;
+  const LEGEND_MAX = 8; // peoples named in the world map's legend
   const ZOOM_TARGETS = { people: 30, settlements: 8 };
+  // where the world view ends: on a big window the whole map fits at a scale above MID, and the
+  // fitted map should still read as the world view (and light the World button)
+  const midAt = () => (world ? Math.max(MID, Math.min(7, Math.min(W / world.W, H / world.H) * 1.3)) : MID);
   const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
 
   let canvas, ctx, W = 0, H = 0, dpr = 1;
@@ -511,6 +515,7 @@ const TribeMap = (() => {
   }
 
   const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36', windmill: '#c8b48a', monastery: '#b8ae98', castle: '#8d8a82', guildhall: '#d8c8a0', university: '#a8956e', cathedral: '#c8c2b2' };
+  const PLACE_NAME = { well: 'Well', shrine: 'Shrine', granary: 'Granary', kiln: 'Kiln', forge: 'Forge', hall: 'Hall', temple: 'Temple', market: 'Market', mill: 'Watermill', school: 'School', windmill: 'Windmill', monastery: 'Monastery', castle: 'Castle', guildhall: 'Guildhall', university: 'University', cathedral: 'Cathedral', barrow: 'Long barrow, a grave for the dead', mound: "Round barrow, a chief's grave", henge: 'Great stones, where a people meets at midsummer', spring: 'Holy spring', tomb: "Prophet's tomb" };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
   function roofPitched(cx, cy, w, hh, c1, c2) {
@@ -2568,6 +2573,70 @@ const TribeMap = (() => {
     ctx.fill();
     if (loot) circle(px + r * 0.2, py - r * 0.9 + bob, r * 0.45, '#c8a860'); // a sack of plunder
   }
+  // the sea road to the colonies over the sea: a dotted line out to the edge of the map, the colony's
+  // name where it leaves the map, and ships sailing out with settlers and home with cargo
+  const along = (way, f) => {
+    let tot = 0;
+    for (let i = 1; i < way.length; i++) tot += Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]);
+    let d = f * tot;
+    for (let i = 1; i < way.length; i++) {
+      const l = Math.hypot(way[i][0] - way[i - 1][0], way[i][1] - way[i - 1][1]);
+      if (d <= l || i === way.length - 1) {
+        const u = l ? Math.min(1, d / l) : 0;
+        return [way[i - 1][0] + (way[i][0] - way[i - 1][0]) * u, way[i - 1][1] + (way[i][1] - way[i - 1][1]) * u, Math.atan2(way[i][1] - way[i - 1][1], way[i][0] - way[i - 1][0])];
+      }
+      d -= l;
+    }
+    return [way[0][0], way[0][1], 0];
+  };
+  function drawColonies(s, t) {
+    if (!snap) return;
+    ctx.save();
+    // the islands' names, out on the water like on a sea chart
+    for (const I of snap.isles || []) {
+      const x = sx(I.x), y = sy(I.y - I.r) - 6;
+      if (x < -80 || x > W + 80 || y < -20 || y > H + 40) continue;
+      ctx.font = `italic 600 ${Math.round(Math.max(11, Math.min(16, s * 1.6)))}px Georgia, serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,20,40,0.55)';
+      ctx.fillText(I.name, x + 1, y + 1);
+      ctx.fillStyle = 'rgba(225,240,255,0.9)';
+      ctx.fillText(I.name, x, y);
+    }
+    if (!snap.colonies) {
+      ctx.restore();
+      return;
+    }
+    const seen = new Set();
+    for (const k of snap.colonies) {
+      const w = k.way, key = w[0].join(',');
+      ctx.strokeStyle = k.free ? 'rgba(200,200,200,0.5)' : 'rgba(250,236,190,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 6]);
+      ctx.lineDashOffset = -t * 6;
+      ctx.beginPath();
+      w.forEach(([x, y], i) => (i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // the label where the road leaves the map (stacked when several share a road)
+      const [ex, ey] = w[w.length - 1], n = [...seen].filter((q) => q === key).length;
+      seen.add(key);
+      const lx = Math.max(70, Math.min(W - 70, sx(ex))), ly = Math.max(20, Math.min(H - 14, sy(ey))) + n * 14;
+      ctx.font = '600 11px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(`⛵ ${k.name} · ${k.land} · ${k.pop}${k.free ? ' · free' : ''}`, lx + 1, ly + 1);
+      ctx.fillStyle = k.free ? '#cfcfcf' : '#f0e2b8';
+      ctx.fillText(`⛵ ${k.name} · ${k.land} · ${k.pop}${k.free ? ' · free' : ''}`, lx, ly);
+    }
+    for (const [i, v] of (snap.voyages || []).entries()) {
+      const f = v.out ? v.p : 1 - v.p;
+      if (v.p >= 1) continue;
+      const [x, y, ang] = along(v.way, f);
+      drawLongship(sx(x), sy(y), v.out ? ang : ang + Math.PI, Math.max(14, s * 2.6), t, i, true, 1 - Math.max(0, (v.out ? v.p : 1 - v.p) - 0.85) / 0.15);
+    }
+    ctx.restore();
+  }
   function drawFleets(s, t, a, close) {
     if (!snap || !snap.fleets || !snap.fleets.length) return;
     ctx.save();
@@ -2698,7 +2767,7 @@ const TribeMap = (() => {
   function drawFlocks(s, t, far) {
     if (far >= 1) return;
     for (const st of snap.settlements) {
-      if (!st.herd || !st.pasture || !st.pop) continue;
+      if ((!st.herd && !st.herdIll) || !st.pasture || !st.pop) continue;
       const px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
       if (sx(px) < -s * 6 || sy(py) < -s * 6 || sx(px) > W + s * 6 || sy(py) > H + s * 6) continue;
       for (let k = 0; k < st.herd; k++) {
@@ -2719,6 +2788,64 @@ const TribeMap = (() => {
         ctx.fill();
         circle(x + dir * r * 1.2, y - r * 0.2, r * 0.45, cow ? '#5a3e28' : '#3a3430');
       }
+      if (st.herdIll) drawMurrain(st, px, py, s, t);
+    }
+  }
+  // a cattle plague: dead beasts lying on their sides with their legs in the air, and a pyre of
+  // carcasses burning at the edge of the pasture (and the need-fire, where an old faith lit one)
+  function drawMurrain(st, px, py, s, t) {
+    const ill = st.herdIll, dead = Math.max(2, Math.round(Math.min(18, 3 + 14 * ill.f * ill.p)));
+    for (let k = 0; k < dead; k++) {
+      const ang = h(st.id * 61 + k, 91) * Math.PI * 2, rad = 0.8 + h(st.id * 61 + k, 92) * 2.8;
+      const x = sx(px + Math.cos(ang) * rad), y = sy(py + Math.sin(ang) * rad * 0.8);
+      const col = ill.k === 'rot' ? '#cfc6b2' : st.id % 2 ? '#6e5640' : '#8a7a66';
+      if (s < CLOSE * 0.6) {
+        ctx.fillStyle = col;
+        ctx.fillRect(x - 1.5, y - 0.5, 3, 1.5);
+        continue;
+      }
+      const r = s * 0.34;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * 1.4, r * 0.75, h(k, 93) - 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40,30,25,0.85)';
+      ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.beginPath();
+      for (let l = 0; l < 4; l++) {
+        const lx = x + (l - 1.5) * r * 0.55;
+        ctx.moveTo(lx, y - r * 0.5);
+        ctx.lineTo(lx + (l % 2 ? 1 : -1) * r * 0.15, y - r * 1.3);
+      }
+      ctx.stroke();
+    }
+    // the pyre: smoke from afar, flames close up
+    const fx = sx(px + 3.4), fy = sy(py - 1.2), z = Math.max(s, 5);
+    if (s >= CLOSE * 0.6) {
+      // logs laid crosswise, with a dead beast heaved on top
+      ctx.strokeStyle = '#4a3a2c';
+      ctx.lineWidth = Math.max(1.5, z * 0.16);
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const d = (k - 1.5) * z * 0.28;
+        ctx.moveTo(fx - z * 0.9, fy + d * 0.5);
+        ctx.lineTo(fx + z * 0.9, fy - d * 0.5);
+      }
+      ctx.stroke();
+      ctx.fillStyle = '#5c4a3a';
+      ctx.beginPath();
+      ctx.ellipse(fx, fy - z * 0.3, z * 0.55, z * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (let k = 0; k < 5; k++) circle(fx + Math.sin(t * 5 + k * 1.9) * z * 0.45, fy - z * 0.2 - Math.abs(Math.sin(t * 4 + k)) * z * 0.5, z * 0.28, k % 2 ? 'rgba(255,150,40,0.85)' : 'rgba(230,70,20,0.8)');
+    }
+    for (let k = 0; k < 6; k++) {
+      const u = (t * 0.25 + k / 6) % 1;
+      circle(fx + u * z * 1.6 + Math.sin(u * 5 + st.id) * z * 0.4, fy - z * 0.6 - u * z * 4.5, z * (0.35 + u * 0.9), `rgba(70,64,58,${0.5 * (1 - u)})`);
+    }
+    if (st.needFire && s >= CLOSE * 0.6) {
+      const nx = sx(st.x + 0.5), ny = sy(st.y + 2.5);
+      circle(nx, ny, z * 1.2, 'rgba(255,140,40,0.18)');
+      for (let k = 0; k < 6; k++) circle(nx + Math.sin(t * 6 + k) * z * 0.3, ny - Math.abs(Math.sin(t * 5 + k * 2)) * z * 0.7, z * 0.3, k % 2 ? 'rgba(255,220,110,0.9)' : 'rgba(255,120,30,0.85)');
     }
   }
 
@@ -2932,7 +3059,7 @@ const TribeMap = (() => {
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.fillText(st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
         const taker = st.conquered && snap.clans[st.conquered - 1];
-        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : ''].filter(Boolean).join('  ');
+        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join('  ');
         if (warn) {
           ctx.fillStyle = '#e8a070';
           ctx.fillText(warn, x, y + size + 25);
@@ -2957,10 +3084,11 @@ const TribeMap = (() => {
       ctx.fillText(c.name.toUpperCase(), sx(x), sy(y) + 26);
     }
     // legend
-    const live = snap.clans.filter((c) => c.pop > 0);
+    const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
     ctx.globalAlpha = alpha * 0.92;
     ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 190, 10, 180, 26 + live.length * 18);
+    ctx.fillRect(W - 190, 10, 180, 26 + (live.length + (more.length ? 1 : 0)) * 18);
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
@@ -2972,6 +3100,10 @@ const TribeMap = (() => {
       ctx.font = '12px Segoe UI, sans-serif';
       ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 164, 46 + k * 18);
     });
+    if (more.length) {
+      ctx.fillStyle = '#9d9282';
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 164, 46 + live.length * 18);
+    }
     ctx.restore();
   }
 
@@ -3018,7 +3150,7 @@ const TribeMap = (() => {
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
-    const far = Math.min(1, Math.max(0, (MID * 1.3 - s) / (MID * 0.5))); // 1 when fully in world view
+    const M = midAt(), far = Math.min(1, Math.max(0, (M * 1.3 - s) / (M * 0.5))); // 1 when fully in world view
     const mid = 1 - close;
 
     if (mid > 0) drawTerritories(s, mid);
@@ -3049,6 +3181,7 @@ const TribeMap = (() => {
     }
     drawShielings(s, t);
     drawFleets(s, t, a, s >= CLOSE * 0.6);
+    drawColonies(s, t);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);
@@ -3088,6 +3221,40 @@ const TribeMap = (() => {
       ctx.ellipse(px, py, s * 0.35, s * 0.2, 0, 0, Math.PI * 2);
       ctx.fill();
       circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
+    }
+
+    // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
+    for (const [hx, hy, name] of snap.heroStones || []) {
+      const x = sx(hx), y = sy(hy);
+      if (x < -40 || y < -40 || x > W + 40 || y > H + 40) continue;
+      const w = s * 0.36, hgt = s * 1.15;
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.beginPath();
+      ctx.ellipse(x + w * 0.6, y + w * 0.25, w * 1.2, w * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#9c9a90';
+      ctx.beginPath();
+      ctx.moveTo(x - w, y);
+      ctx.lineTo(x - w * 0.8, y - hgt);
+      ctx.quadraticCurveTo(x, y - hgt * 1.25, x + w * 0.8, y - hgt);
+      ctx.lineTo(x + w, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#a0402a'; // a band of runes painted red
+      ctx.lineWidth = Math.max(1, s * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(x - w * 0.5, y - hgt * 0.15);
+      ctx.quadraticCurveTo(x - w * 0.6, y - hgt * 0.9, x, y - hgt * 0.95);
+      ctx.quadraticCurveTo(x + w * 0.6, y - hgt * 0.9, x + w * 0.5, y - hgt * 0.15);
+      ctx.stroke();
+      if (s >= CLOSE * 0.6) {
+        ctx.font = '600 10px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillText(name, x + 1, y + w * 1.3 + 9);
+        ctx.fillStyle = '#f0e2b8';
+        ctx.fillText(name, x, y + w * 1.3 + 8);
+      }
     }
 
     // wolves at a flock: a few grey shapes slinking round the edge of the pasture
@@ -3184,10 +3351,10 @@ const TribeMap = (() => {
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     const txt = follow !== null ? 'Following · click empty ground to stop'
       : s >= CLOSE ? 'People · scroll to zoom out · drag to pan · click a person'
-      : s >= MID ? 'Settlements · scroll in to see people, out for the world'
+      : s >= midAt() ? 'Settlements · scroll in to see people, out for the world'
       : 'World · scroll in to see settlements';
     ctx.fillText(txt, 10, H - 10);
-    if (phaseCb) phaseCb(s >= CLOSE ? 'people' : s >= MID ? 'settlements' : 'world');
+    if (phaseCb) phaseCb(s >= CLOSE ? 'people' : s >= midAt() ? 'settlements' : 'world');
   }
   let phaseCb = null;
 
@@ -3244,8 +3411,20 @@ const TribeMap = (() => {
     });
     canvas.addEventListener('mousemove', (e) => {
       if (!snap || drag) return;
-      canvas.style.cursor = cam.s >= CLOSE && personAt(toWorld(e)) !== null ? 'pointer' : 'default';
-      if (cam.s < CLOSE) {
+      const onPerson = cam.s >= CLOSE && personAt(toWorld(e)) !== null;
+      canvas.style.cursor = onPerson ? 'pointer' : 'default';
+      if (cam.s >= CLOSE && !onPerson) {
+        // close up: name the public building or monument under the pointer
+        const w = toWorld(e);
+        let b = null, bd = 0.9;
+        for (const q of snap.buildings) {
+          if (q.kind === 'hut' || !PLACE_NAME[q.kind]) continue;
+          const d = Math.hypot(q.x + 0.5 - w.x, q.y + 0.5 - w.y);
+          if (d < bd) [b, bd] = [q, d];
+        }
+        const st = b && snap.settlements.find((t) => t.id === b.settle);
+        canvas.title = b ? `${PLACE_NAME[b.kind]}${st ? ` of ${st.name}` : ''}${b.built ? '' : ' (being built)'}${b.holy ? ` · a place of pilgrimage, fame ${Math.round(b.holy)}` : ''}` : '';
+      } else if (cam.s < CLOSE) {
         const w = toWorld(e);
         const st = snap.settlements.find((t) => Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));
         canvas.title = st ? `${st.name}: ${st.pop ? `${st.tier} of ${st.pop}, ${st.food} food, ${(snap.clans[st.clan - 1] || {}).name}` : 'abandoned'}` : '';
