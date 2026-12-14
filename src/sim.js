@@ -2562,20 +2562,28 @@ function rejoinDay(s) {
 // Over generations, settlements far from the group's heart drift apart: different ways of talking,
 // their own elders, their own quarrels. A cluster of far places with enough people becomes a people
 // of its own, more readily without a chief to hold them, less with roads and law.
+// How far a people's rule reaches from its seat. A council of elders holds together a few villages
+// within a day's walk; a chief with his sworn men holds more; writing, laws, roads, carts and coin let
+// a ruler send orders, collect dues and march soldiers much further, and kingdoms grew with them.
+function ruleReach(c) {
+  const t = c.techs;
+  return 40 + (t.chiefdom ? 10 : 0) + (t.writing ? 15 : 0) + (t.law ? 10 : 0) + (t.roads ? 20 : 0) + (t.carts ? 10 : 0) + (t.coinage ? 10 : 0);
+}
 function driftDay(s) {
   for (const c of livingClans(s)) {
     const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
     if (mine.length < 4) continue;
     const r = rulerOf(s, c);
     const seat = (r && stOf(s, r)) || mine.reduce((a, b) => (b.pop > a.pop ? b : a));
-    const far = mine.filter((t) => Math.hypot(t.x - seat.x, t.y - seat.y) > 40);
+    const reach = ruleReach(c);
+    const far = mine.filter((t) => Math.hypot(t.x - seat.x, t.y - seat.y) > reach);
     if (!far.length) continue;
     const core = far.reduce((a, b) => (b.pop > a.pop ? b : a));
     const cluster = far.filter((t) => Math.hypot(t.x - core.x, t.y - core.y) < 25);
     const pop = cluster.reduce((n, t) => n + t.pop, 0);
     if (pop < 25) continue;
     const hold = (c.techs.chiefdom ? 0.5 : 1) * (c.techs.roads ? 0.6 : 1) * (c.techs.law ? 0.6 : 1);
-    if (rnd(s) > 0.06 * hold) continue;
+    if (rnd(s) > 0.02 * hold) continue; // places drift apart over generations, not in a season
     const n = newClan(s, c.id);
     n.god = rnd(s) < 0.5 ? c.god : null; // some keep the old god, some find a new one
     for (const t of cluster) t.clan = n.id;
@@ -5895,7 +5903,8 @@ function allyHelp(s, cb, to, ca) {
 // A people whose seat falls pays tribute every year after the harvest: food and silver carried to the
 // victor's seat. A people that others pay tribute to is an empire; when its ruler dies or its army is
 // beaten, the subject peoples may stop paying and go their own way.
-const isState = (c) => !!(c.techs.chiefdom && c.techs.bronze && c.ruler);
+// a people under a chief can raise a war band and fight for land and tribute; bronze only arms it better
+const isState = (c) => !!(c.techs.chiefdom && c.ruler);
 const LEVY = 0.25, SIEGE_DAYS = 6;
 // The campaigning season. Farmers called up to fight have to be home for the harvest, so a levy
 // marches after the spring sowing and goes home in autumn, siege or no siege; winter in a siege
@@ -5933,6 +5942,18 @@ function launchWar(s, c, from, to, rel) {
     if (n < 1) continue;
     places++;
     party.push(...men.slice(0, n));
+  }
+  // subject peoples owe their overlord men for its wars, as well as tribute
+  for (const sub of tributaries(s, c)) {
+    if (sub.id === cb.id) continue;
+    for (const t of s.settlements) {
+      if (t.clan !== sub.id || !t.pop || t.nomad || Math.hypot(t.x - to.x, t.y - to.y) > 100) continue;
+      const men = fighters(s, t);
+      const n = Math.min(men.length - 1, Math.floor(men.length * LEVY * 0.6));
+      if (n < 1) continue;
+      places++;
+      party.push(...men.slice(0, n));
+    }
   }
   party.splice(80);
   if (party.length < 8) return launchRaid(s, c, from, to, rel);
@@ -6121,6 +6142,26 @@ function siegeDay(s) {
   }
 }
 // once a year, after the harvest, subject peoples pay; and some stop paying
+// A people that has paid tribute for two generations, whose chiefs marry into the overlord's house
+// and whose young men march in its wars, comes in time to be part of it: its places are ruled from
+// the overlord's seat and its people take the overlord's name. Close kin by faith and marriage go
+// soonest; far ones may never.
+const ABSORB_YEARS = 40;
+function absorbSubject(s, c, lord, seat) {
+  const years = (s.tick - (c.lordSince || s.tick)) / YEAR;
+  if (years < ABSORB_YEARS) return false;
+  const mine = s.settlements.filter((t) => t.clan === c.id && t.pop);
+  if (!mine.length || mine.some((t) => Math.hypot(t.x - seat.x, t.y - seat.y) > ruleReach(lord))) return false;
+  const rel = s.rel[relKey(c, lord)];
+  const chance = 0.06 * (c.faith && c.faith === lord.faith ? 1.6 : 0.7) * (rel && rel.wed ? 1.5 : 1) * Math.min(2, years / ABSORB_YEARS);
+  if (rnd(s) > chance) return false;
+  for (const t of mine) t.clan = lord.id;
+  for (const o of livingClans(s)) if (o.lord === c.id) o.lord = lord.id;
+  delete c.lord;
+  log(s, `After ${Math.round(years)} years of paying tribute to the ${lord.name}, the ${c.name} have become one people with them. ${andList(mine.map((t) => t.name))} ${mine.length === 1 ? 'is' : 'are'} ruled from ${seat.name} now, and the old name is heard less every year.`, 'rule');
+  histMark(s, 'rule', `The ${c.name} became part of the ${lord.name}`);
+  return true;
+}
 function tributeDay(s) {
   const autumn = seasonOf(s) === 2 && s.tributeYear !== Math.floor(s.tick / YEAR);
   if (autumn) s.tributeYear = Math.floor(s.tick / YEAR);
@@ -6164,6 +6205,7 @@ function tributeDay(s) {
     seat.food += food;
     seat.chest = (seat.chest || 0) + silver;
     c.paid = { food: Math.round(food), silver: Math.round(silver), at: s.tick };
+    if (absorbSubject(s, c, lord, seat)) continue;
     if (!c.paidTold) {
       c.paidTold = true;
       log(s, `The ${c.name} sent their first tribute to ${seat.name}: ${Math.round(food)} food${silver >= 1 ? ` and ${Math.round(silver)} in ${econStage(c) === 3 ? 'coin' : econStage(c) === 2 ? 'silver' : 'goods'}` : ''}.`, 'rule');
@@ -11568,7 +11610,7 @@ function splitSettlements(s) {
     const own = s.settlements.filter((o) => o.clan === st.clan && o.pop && !o.nomad);
     const nearest = Math.min(...own.map((o) => Math.hypot(o.x - best.x, o.y - best.y)));
     const overWater = !own.some((o) => regionAt(s, o.x, o.y) === regionAt(s, best.x, best.y));
-    const clan = nearest > 45 || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
+    const clan = nearest > Math.max(45, ruleReach(s.clans[st.clan - 1]) - 20) || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
     if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
     const nu = foundSettlement(s, best.x, best.y, clan.id, st.id);
     const take = Math.min(st.food * 0.3, group.size * 12);
