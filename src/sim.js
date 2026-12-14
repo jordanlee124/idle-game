@@ -7040,7 +7040,7 @@ function reap(s, st, p, n, i) {
     // a fixed rent in coin, whatever the harvest: what the tenant cannot pay is owed to the landlord
     made(s, st, p, 'food', n);
     const q = o > 0 && byId(s, o), lord = q && q.estate === st.id; // a lord's estate pays him the old common rent
-    const w = payerOf(s, p) || p, due = o && !lord ? COIN_RENT : COMMON_COIN_RENT, paid = Math.min(due, Math.max(0, w.wealth || 0));
+    const w = payerOf(s, p) || p, due = (o && !lord ? COIN_RENT : COMMON_COIN_RENT) / (st.fewHands ? handsPay(s, st) : 1), paid = Math.min(due, Math.max(0, w.wealth || 0));
     w.wealth = (w.wealth || 0) - paid;
     if (q) {
       earn(q, paid);
@@ -7050,7 +7050,7 @@ function reap(s, st, p, n, i) {
     st.rentToday = (st.rentToday || 0) + due;
     return;
   }
-  const rent = n * (o && !(o > 0 && st.holder === o) ? RENT : COMMON_RENT); // a landlord, or the temple, takes a third; a lord on his estate what the town took
+  const rent = (n * (o && !(o > 0 && st.holder === o) ? RENT : COMMON_RENT)) / (st.fewHands ? handsPay(s, st) : 1); // a landlord, or the temple, takes a third; a lord on his estate what the town took (less when tenants are scarce)
   made(s, st, p, 'food', n - rent);
   st.food += rent; // the common land's share is the chest's, as nobody holds a claim on it
   tally(st, 'mk', 'food', rent);
@@ -7276,8 +7276,9 @@ function made(s, st, p, g, n, inputs = 0) {
   st[g] = (st[g] || 0) + n;
   tally(st, 'mk', g, n);
   if (!p) return;
-  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n * (stageOf(s, st) >= 2 ? 1 - DUES * (clanOfSt(s, st).easeUntil > s.tick ? 0.5 : 1) : 1)); // a child's work is its family's; the storehouse's tenth is nobody's
-  else earn(p, n * priceOf(st, g) - inputs);
+  const hp = st.fewHands ? handsPay(s, st) : 1; // where hands are short, work is worth more
+  if (marketOf(s, st)) addClaim(st, g, (payerOf(s, p) || p).id, n * hp * (stageOf(s, st) >= 2 ? 1 - DUES * (clanOfSt(s, st).easeUntil > s.tick ? 0.5 : 1) : 1)); // a child's work is its family's; the storehouse's tenth is nobody's
+  else earn(p, n * hp * priceOf(st, g) - inputs);
 }
 function addClaim(st, g, id, n) {
   if (!(n > 0)) return;
@@ -7643,7 +7644,7 @@ function economyDay(s) {
       const serve = adults.filter((p) => RATIONED.has(p.job));
       if (stageOf(s, st) === 3 && serve.length) {
         // the treasury pays those who serve the town a wage in coin, a little above the going rate
-        const inc = adults.map((p) => p.income || 0).sort((a, b) => a - b), wage = Math.max(2, inc[inc.length >> 1] * 1.1);
+        const inc = adults.map((p) => p.income || 0).sort((a, b) => a - b), wage = Math.max(2, inc[inc.length >> 1] * 1.1 * handsPay(s, st));
         const pay = Math.min(wage * serve.length, Math.max(0, st.chest || 0));
         st.chest -= pay;
         st.pubPay = +pay.toFixed(1);
@@ -10987,7 +10988,7 @@ function dailyEvents(s) {
     const herdPart = c.techs.husbandry ? 0.6 : 0;
     const care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
     const left = st.herdLoss || st.herdIll ? herdNow(s, st) : 1; // what a cattle plague has left
-    st.herd = herdPart ? Math.round(Math.min(40, 4 + herders * 7 * (0.5 + care)) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left) : 0;
+    st.herd = herdPart ? Math.round(Math.min(40 + (st.sheepRun || 0), 4 + herders * 7 * (0.5 + care) + (st.sheepRun || 0)) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left) : 0;
     if (st.steppe) {
       // a horde's flocks and horses graze all round its tents
       st.herd = Math.round(Math.min(70, st.pop * 1.4) * left);
@@ -11634,6 +11635,91 @@ function splitSettlements(s) {
 }
 
 // a place that lost many in a year (famine, plague, war) fills up again: more weddings, more babies
+// ---- hands after a mass death ----
+// When plague, famine or war carried off a large share of a place, the land and the work were still
+// there and the hands were not. Those left alive could ask for more, and got it: wages rose and rents
+// fell for a generation. Bondsmen and slaves ran off to wherever work was paid, or were freed by
+// masters who could not keep them otherwise. Lords put the fields nobody would plough down to
+// grass and sheep, which need few hands; and the smallest hamlets were simply left, their last
+// people moving in with kin nearby.
+const FEW_HANDS = 0.15, HANDS_YEARS = 20;
+function fewHands(s, t, share) {
+  const was = t.fewHands && t.fewHands.until > s.tick ? handsShare(s, t) : 0;
+  t.fewHands = { at: s.tick, until: s.tick + YEAR * HANDS_YEARS, k: Math.min(0.6, Math.max(share, was)) };
+  const c = clanOfSt(s, t);
+  // a hamlet with too few left to carry on is deserted
+  const kin = s.settlements.filter((o) => o !== t && o.pop >= 15 && o.clan === t.clan && !o.nomad && Math.hypot(o.x - t.x, o.y - t.y) < 50).sort((a, b) => Math.hypot(a.x - t.x, a.y - t.y) - Math.hypot(b.x - t.x, b.y - t.y))[0];
+  if (t.pop <= 8 && kin && seatOf(s, c) !== t && !t.nomad) {
+    let n = 0;
+    for (const p of s.people) if (p.settle === t.id) {
+      p.settle = kin.id;
+      p.home = null;
+      p.task = null;
+      p.path = null;
+      n++;
+    }
+    t.deserted = s.tick;
+    log(s, `${t.name} is deserted. Its last ${n} ${n === 1 ? 'soul' : 'people'} went to live with kin in ${kin.name}; the houses will fall in and the fields go back to grass.`, 'move');
+    histMark(s, 'found', `${t.name} was deserted`);
+    return;
+  }
+  if (share >= 0.2 && !t.handsTold) {
+    t.handsTold = s.tick;
+    log(s, `So many have died in ${t.name} that there are not hands enough to work the fields. Those left alive ask more for their work, and get it.`, 'work');
+  }
+}
+// how short of hands a place still is: the shortage eases as the children grow up
+function handsShare(s, t) {
+  const f = t.fewHands;
+  if (!f || f.until <= s.tick) return 0;
+  return f.k * (1 - (s.tick - f.at) / (f.until - f.at));
+}
+// what work pays in a place short of hands, against ordinary times
+const handsPay = (s, t) => (t && t.fewHands ? 1 + Math.min(1, handsShare(s, t) * 2.5) : 1);
+function handsYear(s, t) {
+  const k = handsShare(s, t);
+  if (k <= 0.03) return;
+  const c = clanOfSt(s, t);
+  // the bound and the unfree slip away to the towns, or are let go
+  const towns = s.settlements.filter((o) => o !== t && o.pop >= 25 && !o.nomad && (o.tierName === 'town' || o.tierName === 'city' || handsShare(s, o) > 0.05) && Math.hypot(o.x - t.x, o.y - t.y) < 70);
+  let ran = 0, freed = 0;
+  for (const p of s.people) {
+    if (p.settle !== t.id || !(p.bond || p.unfree) || ageYears(s, p) < 14) continue;
+    if (towns.length && rnd(s) < k * 0.8) {
+      const to = pick(s, towns);
+      delete p.bond;
+      delete p.unfree;
+      p.settle = to.id;
+      p.home = null;
+      p.task = null;
+      p.path = null;
+      ran++;
+    } else if (rnd(s) < k * 0.6) {
+      delete p.bond;
+      delete p.unfree;
+      freed++;
+    }
+  }
+  if (ran || freed) log(s, `With hands so short in ${t.name}, ${ran ? `${ran} of the bound and unfree ran off to the towns, where nobody asked where a worker came from` : ''}${ran && freed ? ', and ' : ''}${freed ? `${freed} ${freed === 1 ? 'was' : 'were'} freed by masters who could not keep them otherwise` : ''}.`, 'work');
+  // fields nobody will plough are put down to grass for sheep, which need one shepherd for many acres
+  if (c.techs.husbandry && !t.steppe) {
+    const own = landOwner(s);
+    let n = 0;
+    const want = Math.round((t.fields || 0) * k * 0.5);
+    for (let i = 0; i < W * H && n < want; i++) if (s.tiles[i] === T.FIELD && own[i] === t.id && !(s.res[i] >= 1)) {
+      setTile(s, i, T.GRASS, 0);
+      n++;
+    }
+    if (n) {
+      t.sheepRun = Math.min(40, (t.sheepRun || 0) + n * 2);
+      const lord = holderOf(s, t);
+      if (!t.sheepTold) {
+        t.sheepTold = s.tick;
+        log(s, `${lord ? `Lord ${lord.name}` : `The people of ${t.name}`} put ${n} field${n === 1 ? '' : 's'} that nobody was left to plough down to grass, and ran sheep on ${n === 1 ? 'it' : 'them'} instead.`, 'farm');
+      }
+    }
+  } else if (t.sheepRun) t.sheepRun = Math.max(0, t.sheepRun - 2);
+}
 const reboundAt = (s, p) => { const t = p.settle && s.settlements[p.settle - 1]; return !!(t && t.rebound > s.tick); };
 const REBOUND_BIRTH = 1.35, REBOUND_LOSS = 0.06;
 function lossYear(s) {
@@ -11641,7 +11727,9 @@ function lossYear(s) {
     if (t.pop && t.popYear && (t.deadYear || 0) >= Math.max(3, t.popYear * REBOUND_LOSS)) {
       t.rebound = s.tick + YEAR * 2;
       if ((t.deadYear || 0) >= t.popYear * 0.12) log(s, `${t.name} lost ${t.deadYear} of its ${t.popYear} people this year. The survivors marry young, and the empty houses fill with children.`, 'birth');
+      if (t.popYear >= 12 && t.deadYear >= t.popYear * FEW_HANDS) fewHands(s, t, t.deadYear / t.popYear);
     }
+    if (t.pop && t.fewHands && t.fewHands.until > s.tick) handsYear(s, t);
     t.deadYear = 0;
     t.popYear = t.pop;
   }
@@ -13064,6 +13152,8 @@ const api = {
   _isleYear: (s) => isleYear(s),
   _isleAt: isleAt,
   _herdPlagueDay: (s) => herdPlagueDay(s),
+  _fewHands: (s, t, k) => fewHands(s, t, k),
+  _handsYear: (s, t) => handsYear(s, t),
   _landOfClan: landOfClan,
   _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
 };
