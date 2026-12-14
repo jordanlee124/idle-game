@@ -172,11 +172,57 @@ function renderJobs(jobs, io) {
 }
 
 // ---------- person card ----------
+// The card shows who someone is now, and their life story from birth: the chronicle's great events
+// at their home are woven in. When they die (or sail away) the card stays open to tell how it ended,
+// and offers their children, partner or kin to follow next.
+let lifeKey = '', lifeOpen = true;
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+function renderLife(p) {
+  const key = `${p.id}:${p.dead ? 'd' : ''}:${p.life.length}:${p.life.length ? p.life[p.life.length - 1].text : ''}`;
+  if (key === lifeKey) return;
+  const box = $('pLife');
+  const fresh = !lifeKey.startsWith(`${p.id}:`);
+  const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+  lifeKey = key;
+  box.innerHTML = p.life.map((e) => `<div class="lk-${e.kind}"><span>Yr ${e.year.toLocaleString()} · ${e.age}</span><b>${esc(e.text)}</b></div>`).join('');
+  if (fresh || atEnd) box.scrollTop = box.scrollHeight; // keep the newest in view
+}
+function renderGrave(p) {
+  $('person').classList.add('dead');
+  $('pName').textContent = p.name;
+  const what = p.gone ? 'Went over the sea' : 'Died';
+  $('pLine').textContent = `${what} in year ${p.year.toLocaleString()}, aged ${p.age} · born year ${p.born.toLocaleString()}`;
+  $('pJob').textContent = p.gone ? 'Gone to a far land, and not heard of again here.' : p.how;
+  $('pWealth').textContent = p.children ? `${p.children} child${p.children > 1 ? 'ren' : ''} born to ${p.sex === 'f' ? 'her' : 'him'}` : '';
+  $('pFamily').innerHTML = '';
+  renderLife(p);
+  const h = $('pHeirs');
+  h.classList.remove('hidden');
+  const key = p.heirs.map((q) => q.id).join(',');
+  if (h.dataset.key === `${p.id}|${key}`) return;
+  h.dataset.key = `${p.id}|${key}`;
+  h.innerHTML = '';
+  const intro = document.createElement('p');
+  intro.textContent = p.heirs.length ? 'Follow the story on with:' : 'No close kin are left alive to follow.';
+  h.appendChild(intro);
+  for (const q of p.heirs) {
+    const b = document.createElement('button');
+    b.className = 'small';
+    b.textContent = `${p.sex === 'f' ? 'Her' : 'His'} ${q.rel}, ${q.name} (${q.age})`;
+    b.addEventListener('click', () => followLife(q.id));
+    h.appendChild(b);
+  }
+}
 async function refreshPerson() {
   if (selectedId === null) return;
-  const p = await window.tribe.person(selectedId);
+  const id = selectedId;
+  const p = await window.tribe.person(id);
+  if (id !== selectedId) return;
   if (!p) return select(null);
   $('person').classList.remove('hidden');
+  if (p.dead) return renderGrave(p);
+  $('person').classList.remove('dead');
+  $('pHeirs').classList.add('hidden');
   $('pName').textContent = p.byname ? `${p.name}, ${p.byname}` : p.name;
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
@@ -197,17 +243,31 @@ async function refreshPerson() {
   if (p.children) fam.push(`Children: ${p.children}`);
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
   fam.push(`Lives in ${p.settlement} · ${p.clan}`);
-  $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${l.replace(/</g, '&lt;')}</div>`).join('');
+  $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${esc(l)}</div>`).join('');
+  renderLife(p);
 }
-function select(id) {
+function select(id, why) {
+  // the one being watched died or left: keep the card, now telling how it ended
+  if (id === null && why === 'gone') return refreshPerson();
   selectedId = id;
   if (id === null) $('person').classList.add('hidden');
   else refreshPerson();
 }
+function followLife(id) {
+  if (id == null) return;
+  select(id);
+  TribeMap.follow(id, true);
+}
 setInterval(refreshPerson, 500);
 
+$('pLifeToggle').addEventListener('click', () => {
+  lifeOpen = !lifeOpen;
+  $('pLife').classList.toggle('hidden', !lifeOpen);
+  $('pLifeToggle').textContent = lifeOpen ? 'Hide' : 'Show';
+});
+$('followLife').addEventListener('click', async () => followLife(await window.tribe.pickLife(selectedId)));
 $('pClose').addEventListener('click', () => select(null));
-$('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.follow(selectedId));
+$('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.follow(selectedId, true));
 $('centre').addEventListener('click', () => TribeMap.centre());
 $('toWidget').addEventListener('click', () => window.tribe.minimize());
 $('newPair').addEventListener('click', () => window.tribe.newPair());
