@@ -459,11 +459,11 @@ const TribeMap = (() => {
   }
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
-  function groundImage(g, x0, y0, x1, y1) {
-    const wpx = (x1 - x0 + 1) * TPX, hpx = (y1 - y0 + 1) * TPX;
+  function groundImage(g, x0, y0, x1, y1, res = TPX) {
+    const wpx = (x1 - x0 + 1) * res, hpx = (y1 - y0 + 1) * res;
     const img = g.createImageData(wpx, hpx), d = img.data;
     for (let py = 0; py < hpx; py++)
-      for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / TPX, y0 + (py + 0.5) / TPX, d, (py * wpx + px) * 4);
+      for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / res, y0 + (py + 0.5) / res, d, (py * wpx + px) * 4);
     return img;
   }
   // fields, then bushes, then trees (whose crowns spill into neighbouring tiles), P pixels a tile, clipped
@@ -528,14 +528,16 @@ const TribeMap = (() => {
   function paintDetail(cx, cy, P, e) {
     const x0 = cx * CH, y0 = cy * CH, x1 = Math.min(world.W, x0 + CH) - 1, y1 = Math.min(world.H, y0 + CH) - 1;
     const nw = x1 - x0 + 1, nh = y1 - y0 + 1;
-    if (!groundTmp) {
+    // the ground itself is worked out at up to 20 pixels a tile here (shores, foam and sand rims stay crisp up close)
+    const GR = Math.min(P, 20);
+    if (!groundTmp || groundTmp.width !== CH * GR) {
       groundTmp = document.createElement('canvas');
-      groundTmp.width = CH * TPX;
-      groundTmp.height = CH * TPX;
+      groundTmp.width = CH * GR;
+      groundTmp.height = CH * GR;
     }
     const gt = groundTmp.getContext('2d');
     gs = detailSeason;
-    gt.putImageData(groundImage(gt, x0, y0, x1, y1), 0, 0);
+    gt.putImageData(groundImage(gt, x0, y0, x1, y1, GR), 0, 0);
     if (!e || e.P !== P) {
       const c = document.createElement('canvas');
       c.width = nw * P;
@@ -544,7 +546,7 @@ const TribeMap = (() => {
     }
     const g = e.c.getContext('2d');
     g.imageSmoothingEnabled = true;
-    g.drawImage(groundTmp, 0, 0, nw * TPX, nh * TPX, 0, 0, nw * P, nh * P);
+    g.drawImage(groundTmp, 0, 0, nw * GR, nh * GR, 0, 0, nw * P, nh * P);
     g.save();
     g.translate(-x0 * P, -y0 * P);
     paintObjects(g, x0, y0, x1, y1, P);
@@ -2959,7 +2961,7 @@ const TribeMap = (() => {
     const ear = `rgb(${Math.round(mix(mix(132, 222, ripe), 176, dry))},${Math.round(mix(mix(162, 186, ripe), 150, dry))},${Math.round(mix(mix(70, 96, ripe), 96, dry))})`;
     ctx.save();
     ctx.globalAlpha = 1 - snow;
-    ctx.lineWidth = Math.max(0.8, s * 0.045);
+    ctx.lineWidth = Math.max(0.7, s * 0.025);
     ctx.lineCap = 'round';
     for (const g of world.grain) {
       for (let y = Math.floor(g.y - g.r); y <= g.y + g.r; y++)
@@ -2981,25 +2983,28 @@ const TribeMap = (() => {
             continue;
           }
           ctx.globalAlpha = 1 - snow;
-          // a clump of stalks leaning the same way in the wind, ears at the top
-          if (dense < 0.2) continue;
-          const n = 2 + ((Math.min(1, dense * 2) * 4) | 0), lean = (vnoise(x * 0.2, y * 0.2, 141) - 0.5) * 0.5;
+          // seen from above, a tussock: stalks splaying out from one root, leaning a little with the wind, an ear at each tip
+          const n = 2 + ((Math.min(1, dense * 2) * 3) | 0), lean = (vnoise(x * 0.2, y * 0.2, 141) - 0.5) * 0.8;
+          const tops = [];
           ctx.strokeStyle = stalk;
           ctx.beginPath();
-          const tops = [];
           for (let k = 0; k < n; k++) {
-            const bx = px + (h((y * world.W + x) * 8 + k, 142) - 0.5) * s * 0.8, by = py + (h((y * world.W + x) * 8 + k, 143) - 0.5) * s * 0.8;
-            const ht = s * (0.28 + h((y * world.W + x) * 8 + k, 144) * 0.16), tx = bx + lean * ht, ty = by - ht;
-            ctx.moveTo(bx, by);
-            ctx.lineTo(tx, ty);
-            tops.push(tx, ty);
+            const bx = px + (h((y * world.W + x) * 8 + k, 142) - 0.5) * s * 0.75, by = py + (h((y * world.W + x) * 8 + k, 143) - 0.5) * s * 0.75;
+            const m = 5 + (k % 3);
+            for (let q = 0; q < m; q++) {
+              const an = (q / m) * Math.PI * 2 + h(k * 7 + q, x + y) * 0.8, L = s * (0.09 + h((y * world.W + x) * 8 + k, 144 + q) * 0.07);
+              const tx = bx + Math.cos(an) * L + lean * L * 0.8, ty = by + Math.sin(an) * L * 0.8 - L * 0.25;
+              ctx.moveTo(bx, by);
+              ctx.lineTo(tx, ty);
+              tops.push(tx, ty, an);
+            }
           }
           ctx.stroke();
           ctx.fillStyle = ear;
           ctx.beginPath();
-          for (let k = 0; k < tops.length; k += 2) {
-            ctx.moveTo(tops[k] + s * 0.035, tops[k + 1]);
-            ctx.ellipse(tops[k], tops[k + 1], s * 0.035, s * 0.09, lean, 0, Math.PI * 2);
+          for (let k = 0; k < tops.length; k += 3) {
+            ctx.moveTo(tops[k] + s * 0.03, tops[k + 1]);
+            ctx.ellipse(tops[k], tops[k + 1], s * 0.03, s * 0.055, tops[k + 2] + Math.PI / 2, 0, Math.PI * 2);
           }
           ctx.fill();
         }
@@ -3460,15 +3465,10 @@ const TribeMap = (() => {
         circle(px, py, 3.2, '#3a2a10');
         circle(px, py, 2.2, k ? '#f6d27a' : '#e8a850');
       }
+      // what goes each way: written after the place names, and only where it has room (see drawTradeLabels)
       if (len > 90) {
         const [lx, ly] = at(0.5);
-        ctx.font = '600 11px Segoe UI, sans-serif';
-        ctx.textAlign = 'center';
-        const txt = `${ga} ⇄ ${gb}`;
-        ctx.fillStyle = 'rgba(0,0,0,0.65)';
-        ctx.fillText(txt, lx + 1, ly - 5);
-        ctx.fillStyle = '#f6d27a';
-        ctx.fillText(txt, lx, ly - 6);
+        tradeLabels.push([`${ga} ⇄ ${gb}`, lx, ly, alpha]);
       }
     }
     ctx.restore();
@@ -3837,6 +3837,24 @@ const TribeMap = (() => {
   }
 
   let labelBoxes = [];
+  let tradeLabels = [];
+  function drawTradeLabels() {
+    ctx.save();
+    ctx.font = '600 11px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [txt, lx, ly, a] of tradeLabels) {
+      const w = ctx.measureText(txt).width, b = [lx - w / 2 - 3, ly - 17, lx + w / 2 + 3, ly - 1];
+      if (labelHit(b)) continue;
+      labelBoxes.push(b);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillText(txt, lx + 1, ly - 5);
+      ctx.fillStyle = '#f6d27a';
+      ctx.fillText(txt, lx, ly - 6);
+    }
+    ctx.restore();
+    tradeLabels = [];
+  }
   // where the world map's legend sits (see drawClanNames), so no name is written under it
   function legendBox() {
     const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
@@ -4430,6 +4448,7 @@ const TribeMap = (() => {
         drawLabels(s, 1, far > 0.5);
         drawWar(s, t, false);
         if (far > 0) drawClanNames(s, far);
+        drawTradeLabels();
       };
     } else drawAfter = null;
     if (s < CLOSE * 0.6) {
@@ -4552,6 +4571,8 @@ const TribeMap = (() => {
       const r = Math.max(7, Math.min(12, s * 0.32));
       for (const st of snap.settlements) if (st.pop) drawWoeRow(st, sx(st.x), sy(st.y) - s * 3.2, r, t);
     }
+    if (mid > 0) drawTradeLabels();
+    else tradeLabels = [];
     drawWar(s, t, mid < 0.5);
 
     if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
