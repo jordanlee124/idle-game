@@ -982,7 +982,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -1209,6 +1209,7 @@ function speedOf(s, p) {
   const a = ageYears(s, p);
   let v = a < 12 ? 0.22 : a > 60 ? 0.2 : 0.32;
   if (p.health < 40) v *= 0.7;
+  if (p.hurt && hurtNow(s, p)) v *= p.hurt.until < 0 ? 0.8 : 0.65; // a limp
   v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(kx).walk;
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
@@ -1657,6 +1658,28 @@ function walk(s, p, tx, ty) {
 }
 
 const lvl = (s, id) => (s.upgrades && s.upgrades[id]) || 0;
+// ---- wounds that last, and old age ----
+// A gored leg, a spear wound or a bad fall took a year or two to mend, and many never mended: the
+// lame and the scarred were everywhere. A wound is p.hurt {k: what, until: tick it heals, or -1 for
+// life}. Herbs and healers shorten the mending; nothing helps a crippled leg.
+function wound(s, p, k, years, forLife) {
+  const kx = kp(s, p), heal = fxOf(kx).heal || 1, here = s.people.some((q) => q.job === 'healer' && q.settle === p.settle);
+  if (rnd(s) < forLife * (here ? 0.7 : 1)) p.hurt = { k, until: -1 };
+  else p.hurt = { k, until: s.tick + Math.round((years * YEAR) / Math.sqrt(heal) / (here ? 1.3 : 1)) };
+  return p.hurt.until < 0;
+}
+const hurtNow = (s, p) => !!p.hurt && (p.hurt.until < 0 || p.hurt.until > s.tick);
+// from the middle fifties the body slows; past sixty the old leave the heavy work to the young
+const OLD_SLOW = 55, OLD_LIGHT = 60;
+const HEAVY = new Set(['hunter', 'forester', 'builder', 'miner']);
+function bodyMul(s, p) {
+  let m = 1;
+  if (hurtNow(s, p)) m *= p.hurt.until < 0 ? 1.25 : 1.45;
+  const a = ageYears(s, p);
+  if (a > OLD_SLOW) m *= Math.min(1.9, 1 + (a - OLD_SLOW) * 0.03);
+  return m;
+}
+const unfit = (s, p) => hurtNow(s, p) || ageYears(s, p) >= OLD_LIGHT;
 // how long work takes: knowledge, blessings, the settlement's tools, and the worker's own trade and skill
 function workMul(s, c, p) {
   let m = fxOf(c).work * Math.pow(0.92, lvl(s, 'backs'));
@@ -1668,6 +1691,7 @@ function workMul(s, c, p) {
   else if (fxOf(kp(s, p)).work && kp(s, p).techs.knapping && (st.tools || 0) < st.pop * 0.15) m *= 1.15; // making do with bare hands
   if (p.content != null) m *= p.content > 75 ? 0.95 : p.content < 30 ? 1.12 : 1; // content people work with a will
   if (p.sick) m *= 1.6; // the sick drag themselves through the day
+  if (p.hurt || ageYears(s, p) > OLD_SLOW) m *= bodyMul(s, p);
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
     p.xp = (p.xp || 0) + 0.01 * STRIDE;
@@ -1826,7 +1850,7 @@ function assignJobs(s) {
     const c = clanOfSt(s, st);
     const adults = s.people.filter((p) => p.settle === st.id && ageYears(s, p) >= 16 && !p.outlaw);
     if (!adults.length) continue;
-    for (const p of adults) if (p.job && !JOBS[p.job].ok(c, st)) p.job = null;
+    for (const p of adults) if (p.job && (!JOBS[p.job].ok(c, st) || (HEAVY.has(p.job) && unfit(s, p)))) p.job = null;
     const quiet = fresh.has(c.id);
     c.firstJob = c.firstJob || {};
     const want = jobTargets(s, st, adults);
@@ -1838,7 +1862,7 @@ function assignJobs(s) {
       for (const [j, w] of Object.entries(want)) {
         const g = w - (have[j] || 0);
         if (g <= 0.5) continue;
-        const v = g * (p ? fitOf(j, p, c) : 1);
+        const v = g * (p ? fitOf(j, p, c) * (HEAVY.has(j) && unfit(s, p) ? 0.05 : 1) : 1);
         if (v > sc) {
           sc = v;
           best = j;
@@ -3259,7 +3283,7 @@ function arms(c) {
 function holdOf(s, st, c) {
   return (c.techs.crossbows ? 1.3 : 1) * (st.castle ? 1.5 : 1);
 }
-const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50);
+const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50 && !hurtNow(s, p));
 function conflictDay(s) {
   s.rel = s.rel || {};
   s.raids = (s.raids || []).filter((r) => s.tick - r.at < DAY * 2 || (r.army && s.tick - r.at < DAY * (SIEGE_DAYS + 4))); // a raid that never arrived is called off
@@ -4222,6 +4246,8 @@ function resolveRaid(s, r) {
     const dead = list.filter(() => rnd(s) < share);
     armsLost(s, dead, c, winnerAt);
     for (const p of dead) die(s, p, cause);
+    // for every man killed about two came home wounded, some of them maimed for life
+    for (const p of list) if (!dead.includes(p) && rnd(s) < share * 2) wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15);
     return dead.length;
   };
   // A raid was mostly a rush, a scuffle and flight: few died in one, and the side that broke ran
@@ -9152,7 +9178,10 @@ function act(s, p, task) {
         }
         if (rnd(s) < 0.15 * risk) {
           p.health = Math.max(5, p.health - 30 - rnd(s) * 30);
-          log(s, `${p.name} was gored by a stag while hunting and limped home.`, 'hurt');
+          const life = wound(s, p, 'gored by a stag', 1 + rnd(s), 0.25);
+          cancel(p);
+          log(s, life ? `${p.name} was gored by a stag while hunting. The wound was deep, and the leg will never be whole again: ${p.sex === 'f' ? 'she' : 'he'} will limp for the rest of ${p.sex === 'f' ? 'her' : 'his'} life.` : `${p.name} was gored by a stag while hunting and limped home. It will be a long time before ${p.sex === 'f' ? 'she' : 'he'} can hunt again.`, 'hurt');
+          return true;
         }
         const chance = (bow ? 0.75 : 0.5) + e.hunt + 0.05 * lvl(s, 'game');
         if (rnd(s) < Math.min(0.97, chance)) {
@@ -10658,6 +10687,22 @@ function secondWives(s) {
     } else if (rnd(s) < 0.1) log(s, `${w.name} became the second wife of ${man.name} in ${st.name}.`, 'love');
   }
 }
+// Felling trees, raising roofs and digging ore broke bones: about one worker in a hundred a year.
+// Wounds that have healed are forgotten.
+const ACCIDENT = { forester: 'a falling tree', builder: 'a fall from a roof', miner: 'a fall of rock in the mine', hunter: 'a fall on the rocks' };
+function accidentsDay(s) {
+  let told = 0;
+  for (const p of s.people) {
+    if (p.hurt && p.hurt.until >= 0 && p.hurt.until <= s.tick) p.hurt = null;
+    const why = p.job && ACCIDENT[p.job];
+    if (!why || p.hurt || rnd(s) > 0.0025) continue;
+    const life = wound(s, p, `hurt by ${why}`, 0.4 + rnd(s) * 0.8, 0.12);
+    if (life || (told < 1 && rnd(s) < 0.3)) {
+      told++;
+      log(s, `${p.name} was badly hurt by ${why}${life ? ` and will be lame for life` : ', and will not work for many months'}.`, 'hurt');
+    }
+  }
+}
 function dailyEvents(s) {
   const pop = s.people.length;
   if (s.peopled) {
@@ -10672,6 +10717,7 @@ function dailyEvents(s) {
     }
   }
   hengeDay(s);
+  accidentsDay(s);
   const fertile = s.fertilityUntil > s.tick ? 3 : 1;
   // pairing
   // women marry from 16, men a little later once they can keep a family; widows and widowers marry
@@ -12694,6 +12740,7 @@ function personView(s, p) {
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
     sick: p.sick ? DISEASES[p.sick.k].name : null,
+    hurt: hurtNow(s, p) ? `${p.hurt.until < 0 ? 'lame for life' : 'mending'}: ${p.hurt.k}` : null,
     had: Object.keys(p.immune || {}).filter((k) => DISEASES[k]).map((k) => DISEASES[k].name),
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
     owes: Math.round(owedOf(p)),
