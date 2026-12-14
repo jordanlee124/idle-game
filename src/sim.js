@@ -9178,7 +9178,7 @@ function act(s, p, task) {
         }
         if (rnd(s) < 0.15 * risk) {
           p.health = Math.max(5, p.health - 30 - rnd(s) * 30);
-          const life = wound(s, p, 'gored by a stag', 1 + rnd(s), 0.25);
+          const life = wound(s, p, 'gored by a stag', 0.3 + rnd(s) * 0.5, 0.15);
           cancel(p);
           log(s, life ? `${p.name} was gored by a stag while hunting. The wound was deep, and the leg will never be whole again: ${p.sex === 'f' ? 'she' : 'he'} will limp for the rest of ${p.sex === 'f' ? 'her' : 'his'} life.` : `${p.name} was gored by a stag while hunting and limped home. It will be a long time before ${p.sex === 'f' ? 'she' : 'he'} can hunt again.`, 'hurt');
           return true;
