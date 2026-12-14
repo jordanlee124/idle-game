@@ -13,9 +13,9 @@ const GROW = [1.35, 1.2, 0.75, 0]; // how fast plants and crops grow in each sea
 const seasonOf = (s) => Math.floor((s.tick % YEAR) / DAY);
 const weatherNow = (s) => (s.weather && s.weather.until > s.tick ? s.weather.kind : '');
 const NIGHT_START = 0.76; // fraction of the day when people go to sleep
-// The world's size in tiles. Worlds from before v0.92 are 260 x 180; new ones are bigger (about twice
-// the land). One world is worked on at a time: useWorld sets these from it before anything runs.
-const OLD_W = 260, OLD_H = 180, NEW_W = 368, NEW_H = 255;
+// The world's size in tiles, kept in each save. New worlds are 260 x 180; worlds started with v0.92 to
+// v0.97 are 368 x 255 and keep that size. One world is worked on at a time: useWorld sets these from it.
+const OLD_W = 260, OLD_H = 180, NEW_W = 260, NEW_H = 180;
 let W = OLD_W;
 let H = OLD_H;
 let AREA = 1; // the world's area against an old world's: ore lodes, counted per world, scale with it
