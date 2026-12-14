@@ -784,6 +784,18 @@ function newTribe(now = Date.now(), seed) {
 // trade, marry and fight like anyone else. Young people pass between neighbouring bands as husbands
 // and wives; nobody walks in out of empty country.
 const BANDS = 4;
+const HABITAT_MIN = { forest: 0.45, coast: 0.18 };
+// how much of the ground around a spot is woods, or water
+function habitatAt(s, x, y, kind) {
+  let n = 0, k = 0;
+  for (let dy = -8; dy <= 8; dy += 2) for (let dx = -8; dx <= 8; dx += 2) {
+    if (!inMap(x + dx, y + dy) || dx * dx + dy * dy > 64) continue;
+    n++;
+    const t = s.tiles[idx(x + dx, y + dy)];
+    if (kind === 'forest' ? t === T.TREE : t === T.WATER) k++;
+  }
+  return n ? k / n : 0;
+}
 const BAND_KNOWS = ['fire', 'plantlore', 'knapping', 'cordage', 'digging', 'cooking', 'spears', 'snares'];
 function peopleTheLand(s) {
   const placed = [s.start], cand = [];
@@ -793,12 +805,20 @@ function peopleTheLand(s) {
     if (v > 0) cand.push({ x, y, v });
   }
   cand.sort((p, q) => q.v - p.v);
-  for (const q of cand) {
-    if (placed.length > BANDS) break; // the same few bands however big the land: a bigger world is more room, not more neighbours
-    if (Math.hypot(q.x - s.start.x, q.y - s.start.y) < 50 || placed.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 45)) continue;
+  // Not every band lives on the best land: one keeps to the deep woods and one to the shore, and
+  // they live the way their land lets them for a long time after their neighbours take to the fields.
+  const want = ['forest', 'coast'];
+  while (want.length < BANDS) want.push(null);
+  const fits = (q) => !(Math.hypot(q.x - s.start.x, q.y - s.start.y) < 50 || placed.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 45));
+  const habitat = (kind) => (kind ? cand.filter((q) => habitatAt(s, q.x, q.y, kind) >= HABITAT_MIN[kind]).sort((p, q) => q.v * habitatAt(s, q.x, q.y, kind) - p.v * habitatAt(s, p.x, p.y, kind)) : cand);
+  for (const kind of want) {
+    const found = habitat(kind).find(fits) || (kind && cand.find(fits));
+    if (!found) continue;
+    const q = { ...found, kind: found && kind && habitatAt(s, found.x, found.y, kind) >= HABITAT_MIN[kind] ? kind : null };
     placed.push(q);
     const c = newClan(s);
     c.stranger = true;
+    if (q.kind) c.habitat = q.kind;
     // hunters and gatherers who have lived here for generations: they keep fire, knap stone, twist
     // cord, cook, and know the plants, the snares and the spear
     for (const id of BAND_KNOWS) c.techs[id] = true;
@@ -893,7 +913,7 @@ function nearGrain(s, c) {
   if (!s.grainLands) return true; // a world from before: grain everywhere, as it was
   return s.settlements.some((t) => t.clan === c.id && t.pop && s.grainLands.some((g) => Math.hypot(g.x - t.x, g.y - t.y) <= g.r + 14));
 }
-const costOf = (s, c, t) => (t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1)) / wayFit(s, c, t);
+const costOf = (s, c, t) => (t.cost * (t.id === 'farming' && !nearGrain(s, c) ? FAR_GRAIN : 1)) / wayFit(s, c, t) ** 2;
 // the player's own people: everyone not of a stranger band (or a people sprung from one)
 const isMine = (c) => !!c && !c.stranger;
 const minePeople = (s) => s.people.filter((p) => isMine(s.clans[(s.settlements[p.settle - 1] || {}).clan - 1]));
@@ -921,6 +941,7 @@ function newClan(s, parent) {
   const c = { id: s.clans.length + 1, name, color: CLAN_COLORS[s.clans.length % CLAN_COLORS.length], parent: parent || null, founded: s.tick, ...freshKnowledge() };
   const from = parent && s.clans[parent - 1];
   if (from && from.stranger) c.stranger = true;
+  if (from && from.habitat) c.habitat = from.habitat;
   if (from) {
     // they are still the same people, with the same tongue, until the years make them strangers
     c.folk = folkOfClan(from);
@@ -10581,7 +10602,7 @@ function moveBands(s) {
       const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
       // wide stands of wild grain feed a band for weeks: they come back to them, and in time they stay
       // and a band keeps clear of the camps and villages of other peoples
-      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1);
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1) * (kx.habitat ? 0.3 + habitatAt(s, x, y, kx.habitat) * 2 : 1);
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
@@ -11762,7 +11783,9 @@ function wayFit(s, c, t) {
     f = Math.min(1, Math.max(0, (L.soil - 0.25) / 0.3)) * (L.tree > 0.5 ? 1 - (L.tree - 0.5) * 1.4 : 1);
     // nobody breaks their back in the fields while the woods and waters still feed everyone: people
     // took to farming as their numbers pressed on the land (or where wild grain grew thick about them)
-    if (t.id === 'farming') f *= nearGrain(s, c) ? Math.max(0.75, pressOf(s, c)) : pressOf(s, c);
+    if (t.id === 'farming') f *= nearGrain(s, c) ? Math.max(0.8, pressOf(s, c)) : pressOf(s, c);
+    // a shore rich in fish and shellfish fed fishing peoples so well that they farmed late
+    if (L.water > 0.2 && c.techs.fishing) f *= 0.7;
   } else if (t.id === 'husbandry') f = Math.min(1, (L.grass + L.soil * 0.2) / 0.35);
   else if (t.id === 'canoes' || t.id === 'sailing') f = Math.min(1, L.water / 0.06);
   return Math.max(FIT_MIN, Math.min(1, f));
@@ -11771,7 +11794,7 @@ function wayFit(s, c, t) {
 function pressOf(s, c) {
   let k = 0;
   for (const st of s.settlements) if (st.clan === c.id && st.pop && !st.nomad) k = Math.max(k, crowdOf(s, st));
-  return k < 0.4 ? 0.4 : k < 0.8 ? 0.4 + (k - 0.4) * 1.5 : 1;
+  return k < 0.4 ? 0.6 : k < 0.8 ? 0.6 + (k - 0.4) : 1;
 }
 // smiths kept the secrets of the furnace in their families; neighbours learned them from smiths who
 // came to live among them, or were taken captive, not from seeing the finished blades
@@ -12002,7 +12025,7 @@ function spreadKnowledge(s) {
       const seen = s.peopled && can.find((t) => SEEN_WAYS.includes(t.id));
       if (seen) {
         const fit = wayFit(s, b, seen);
-        if (rnd(s) < SEEN_RATE * contact * fit) {
+        if (rnd(s) < SEEN_RATE * contact * fit * fit) {
           learn(s, b, seen, `The ${b.name} saw the ${t0(seen.id)} of the ${a.name} and took up ${seen.name}.`);
           continue;
         }
@@ -12016,7 +12039,7 @@ function spreadKnowledge(s) {
       if (rnd(s) > 0.004 * contact) continue;
       const t = pick(s, can);
       if (CRAFT_SECRETS.has(t.id) && rnd(s) > SECRET_SPREAD) continue;
-      if (WAY_TECHS.has(t.id) && rnd(s) > wayFit(s, b, t)) continue;
+      if (WAY_TECHS.has(t.id) && rnd(s) > wayFit(s, b, t) ** 2) continue;
       learn(s, b, t, `The ${b.name} learned ${t.name} from the ${a.name}.`);
     }
   }
