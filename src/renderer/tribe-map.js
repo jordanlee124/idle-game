@@ -2232,10 +2232,14 @@ const TribeMap = (() => {
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();
     if (!close) {
-      for (const [a, b] of snap.raids || []) {
+      for (const [a, b, , kind, cx, cy] of snap.raids || []) {
         const A = byId.get(a), B = byId.get(b);
         if (!A || !B) continue;
-        const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+        // from where the men are now (drawn marching, see drawColumns) to where they are going
+        const w = cx != null && kind !== 2 ? raidWas.get(`${a}|${b}`) : null, rx = w ? w.x : A.x, ry = w ? w.y : A.y;
+        if (w && w.ang != null && Math.cos(w.ang - Math.atan2(B.y - ry, B.x - rx)) < 0) continue; // going home: no arrow
+        const x1 = sx(rx), y1 = sy(ry), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+        if (l < 40) continue;
         const ux = (x2 - x1) / l, uy = (y2 - y1) / l, ex = x2 - ux * 18, ey = y2 - uy * 18;
         ctx.strokeStyle = 'rgba(220,50,40,0.9)';
         ctx.lineWidth = 3;
@@ -3500,6 +3504,543 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // ---- traffic: what already moves in the world, drawn moving ----
+  // Trade caravans follow a real way over the land (roads and worn tracks first, round woods and
+  // across fords and bridges), and take to the water in boats where the way runs over it. The routes
+  // are worked out here, only for the map: the simulation never sees them.
+  const DAYT = 480; // ticks a day, as in the simulation
+  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30' };
+  let gtPrev = 0; // the game tick of the snapshot before this one, to move things smoothly between them
+  const gameNow = (a) => (snap ? gtPrev + (snap.tick - gtPrev) * a : 0);
+  let techSets = null, techSnap = null;
+  function knows(clan, id) {
+    if (techSnap !== snap) {
+      techSnap = snap;
+      techSets = new Map((snap.tech || []).map((v) => [v.clan, new Set(v.known)]));
+    }
+    const k = techSets.get(clan);
+    return !!(k && k.has(id));
+  }
+  // what a people moves its goods in: 0 on foot, 1 pack beasts, 2 ox carts; on the water 0 raft, 1 dugout, 2 sailing ship
+  const landKind = (clan) => (knows(clan, 'carts') || knows(clan, 'wheel') ? 2 : knows(clan, 'husbandry') ? 1 : 0);
+  const waterKind = (clan) => (knows(clan, 'sailing') ? 2 : knows(clan, 'canoes') ? 1 : 0);
+
+  let routeCost = null, routeCostAt = -1e9;
+  const routes = new Map();
+  function buildRouteCost() {
+    const WW = world.W, n = WW * world.H, c = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = world.tiles[i];
+      c[i] = v === T.WATER ? -1 : v === T.TREE ? 2.6 : v === T.BUSH ? 1.7 : 1;
+      if (c[i] > 0 && wearLvl && wearLvl[i]) c[i] = Math.min(c[i], 1 - 0.12 * wearLvl[i]);
+    }
+    for (const i of world.fords || []) c[i] = 0.9;
+    for (const [x, y] of snap.bridges || []) c[y * WW + x] = 0.6;
+    for (const st of snap.settlements) {
+      const r = st.road;
+      if (!r || !r.pts || !r.f) continue;
+      let d = 0;
+      for (let k = 0; k + 1 < r.pts.length; k++) {
+        const [x1, y1] = r.pts[k], [x2, y2] = r.pts[k + 1], l = Math.hypot(x2 - x1, y2 - y1), m = Math.max(1, Math.ceil(l * 2));
+        for (let j = 0; j <= m; j++) {
+          const f = (d + (l * j) / m) / (r.len || 1);
+          if (f > r.f) break;
+          const x = Math.floor(x1 + ((x2 - x1) * j) / m), y = Math.floor(y1 + ((y2 - y1) * j) / m), i = y * WW + x;
+          if (c[i] > 0) c[i] = Math.min(c[i], f <= r.p ? 0.4 : 0.55);
+        }
+        d += l;
+      }
+    }
+    routeCost = c;
+    routeCostAt = snap.tick;
+  }
+  // A* over the tiles, eight ways. Water costs what the people's boats make it cost: for a people
+  // with dugouts or sails it is cheaper than the land, as it always was, but loading and unloading at
+  // the shore costs something, so goods only take to the water where it saves a good stretch of road
+  let heapI = new Int32Array(1 << 14), heapF = new Float32Array(1 << 14);
+  function findRoute(ax, ay, bx, by, wc) {
+    const WW = world.W, HH = world.H, n = WW * HH, c = routeCost;
+    const g = new Float32Array(n).fill(Infinity), came = new Int32Array(n).fill(-1), shut = new Uint8Array(n);
+    const s0 = ay * WW + ax, goal = by * WW + bx;
+    let hn = 0;
+    const push = (i, f) => {
+      if (hn >= heapI.length) {
+        const a = new Int32Array(heapI.length * 2), b = new Float32Array(heapI.length * 2);
+        a.set(heapI);
+        b.set(heapF);
+        heapI = a;
+        heapF = b;
+      }
+      let k = hn++;
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (heapF[p] <= f) break;
+        heapI[k] = heapI[p];
+        heapF[k] = heapF[p];
+        k = p;
+      }
+      heapI[k] = i;
+      heapF[k] = f;
+    };
+    const pop = () => {
+      const top = heapI[0], li = heapI[--hn], lf = heapF[hn];
+      let k = 0;
+      for (;;) {
+        let ch = k * 2 + 1;
+        if (ch >= hn) break;
+        if (ch + 1 < hn && heapF[ch + 1] < heapF[ch]) ch++;
+        if (heapF[ch] >= lf) break;
+        heapI[k] = heapI[ch];
+        heapF[k] = heapF[ch];
+        k = ch;
+      }
+      heapI[k] = li;
+      heapF[k] = lf;
+      return top;
+    };
+    const hcost = (i) => Math.hypot((i % WW) - bx, ((i / WW) | 0) - by) * 0.45;
+    g[s0] = 0;
+    push(s0, hcost(s0));
+    let steps = 0;
+    while (hn) {
+      const i = pop();
+      if (shut[i]) continue;
+      shut[i] = 1;
+      if (i === goal) break;
+      if (++steps > 140000) return null;
+      const x = i % WW, y = (i / WW) | 0, wetHere = c[i] < 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= WW || ny >= HH) continue;
+        const j = ny * WW + nx;
+        if (shut[j]) continue;
+        const wet = c[j] < 0;
+        if (dx && dy && (c[y * WW + nx] < 0) !== (c[ny * WW + x] < 0)) continue; // no cutting a corner of the shore
+        let step = (wet ? wc : c[j]) * (dx && dy ? 1.414 : 1);
+        if (wet !== wetHere && j !== goal && i !== s0) step += 8;
+        const ng = g[i] + step;
+        if (ng < g[j]) {
+          g[j] = ng;
+          came[j] = i;
+          push(j, ng + hcost(j));
+        }
+      }
+    }
+    if (came[goal] < 0 && goal !== s0) return null;
+    const tiles = [];
+    for (let i = goal; i >= 0; i = i === s0 ? -1 : came[i]) tiles.push(i);
+    tiles.reverse();
+    let pts = tiles.map((i) => [(i % WW) + 0.5, ((i / WW) | 0) + 0.5, c[i] < 0 ? 1 : 0]);
+    // smooth the steps into a way that bends, keeping each point on its own side of the shore
+    for (let it = 0; it < 3; it++) pts = pts.map((p, k) => (k === 0 || k === pts.length - 1 ? p : [(pts[k - 1][0] + p[0] * 2 + pts[k + 1][0]) / 4, (pts[k - 1][1] + p[1] * 2 + pts[k + 1][1]) / 4, p[2]]));
+    const cum = [0];
+    for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    return { pts, cum, len: cum[cum.length - 1] || 0.01 };
+  }
+  // a point a distance d along a route, which way it faces there, and whether it is on the water
+  function onRoute(r, d) {
+    const { pts, cum } = r;
+    d = Math.max(0, Math.min(r.len, d));
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (cum[m] <= d) lo = m;
+      else hi = m;
+    }
+    const l = cum[hi] - cum[lo] || 1, u = (d - cum[lo]) / l, A = pts[lo], B = pts[hi];
+    return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, Math.atan2(B[1] - A[1], B[0] - A[0]), u < 0.5 ? A[2] : B[2]];
+  }
+  let routeBudget = 0;
+  function routeFor(A, B) {
+    const wc = [6, 0.7, 0.35][Math.max(waterKind(A.clan), waterKind(B.clan))];
+    const key = `${A.id}|${B.id}|${wc}`;
+    const old = routes.get(key);
+    if (old && (snap.tick - old.at < DAYT * 6 || routeBudget <= 0)) return old.r;
+    if (routeBudget <= 0) return null;
+    routeBudget--;
+    if (!routeCost || snap.tick - routeCostAt > DAYT * 2 || snap.tick < routeCostAt) buildRouteCost();
+    const W2 = world.W, H2 = world.H, cl = (v, m) => Math.max(0, Math.min(m - 1, Math.floor(v)));
+    const r = findRoute(cl(A.x, W2), cl(A.y, H2), cl(B.x, W2), cl(B.y, H2), wc);
+    routes.set(key, { r, at: snap.tick });
+    if (routes.size > 400) routes.delete(routes.keys().next().value);
+    return r;
+  }
+  // when each pair last traded, held steady between snapshots (the snapshot rounds the age)
+  const tradeT0 = new Map();
+  function noteTrades(sn) {
+    const keep = new Set();
+    for (const [a, b, , , age] of sn.trades || []) {
+      const k = `${a}|${b}`, t0 = sn.tick - Math.round(age * DAYT), was = tradeT0.get(k);
+      if (was === undefined || Math.abs(was - t0) > 8) tradeT0.set(k, t0);
+      keep.add(k);
+    }
+    for (const k of tradeT0.keys()) if (!keep.has(k)) tradeT0.delete(k);
+  }
+
+  // one vehicle with its load, at screen px,py facing ang; L is pixels per tile
+  function drawVehicle(px, py, ang, L, kind, wet, good, t, k, night, simple) {
+    const col = GOOD_COL[good] || '#d6b25e';
+    if (!L) {
+      // from far off: a speck of the load's colour on a dark rim
+      circle(px, py, 3, wet ? '#123048' : '#2a1c0c');
+      circle(px, py, 2, col);
+      return;
+    }
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(ang);
+    const bob = Math.sin(t * 6 + k) * L * 0.02;
+    if (!wet) {
+      // a soft shadow, so the train stands off the ground at every zoom
+      const [c, n] = good === 'horses' ? [-0.4, 1.1] : kind === 2 ? [0.15, 0.8] : kind === 1 ? [-0.1, 0.8] : [-0.45, 0.65];
+      ctx.fillStyle = simple ? 'rgba(20,12,4,0.45)' : 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.ellipse(L * (c + 0.05), L * 0.06, L * n, L * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (wet) {
+      // a wake on the water behind
+      ctx.strokeStyle = 'rgba(235,245,255,0.45)';
+      ctx.lineWidth = Math.max(1, L * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(-L * 0.5, -L * 0.12);
+      ctx.lineTo(-L * 1.4, -L * 0.42);
+      ctx.moveTo(-L * 0.5, L * 0.12);
+      ctx.lineTo(-L * 1.4, L * 0.42);
+      ctx.stroke();
+      if (kind === 2) {
+        // a broad-bellied trading ship under one square sail
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.beginPath();
+        ctx.ellipse(L * 0.08, L * 0.1, L * 0.95, L * 0.34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#6a4626';
+        ctx.beginPath();
+        ctx.moveTo(L * 0.95, 0);
+        ctx.quadraticCurveTo(L * 0.5, -L * 0.36, -L * 0.75, -L * 0.28);
+        ctx.lineTo(-L * 0.75, L * 0.28);
+        ctx.quadraticCurveTo(L * 0.5, L * 0.36, L * 0.95, 0);
+        ctx.fill();
+        ctx.fillStyle = '#8a6036';
+        ctx.fillRect(-L * 0.6, -L * 0.18, L * 1.2, L * 0.36);
+        // the cargo amidships
+        ctx.fillStyle = col;
+        for (let j = 0; j < 3; j++) ctx.fillRect(-L * 0.5 + j * L * 0.26, -L * 0.13, L * 0.2, L * 0.26);
+        // the sail, bellied out across the ship
+        ctx.fillStyle = '#efe6cf';
+        ctx.beginPath();
+        ctx.moveTo(L * 0.2, -L * 0.62);
+        ctx.quadraticCurveTo(L * 0.48, 0, L * 0.2, L * 0.62);
+        ctx.lineTo(L * 0.1, L * 0.62);
+        ctx.quadraticCurveTo(L * 0.36, 0, L * 0.1, -L * 0.62);
+        ctx.fill();
+        ctx.strokeStyle = '#4a3420';
+        ctx.lineWidth = Math.max(1, L * 0.05);
+        ctx.beginPath();
+        ctx.moveTo(L * 0.12, -L * 0.66);
+        ctx.lineTo(L * 0.12, L * 0.66);
+        ctx.stroke();
+      } else if (kind === 1) {
+        // a dugout, two paddling, the bundles between them
+        ctx.fillStyle = '#5e3e20';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, L * 0.85, L * 0.18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = col;
+        ctx.fillRect(-L * 0.25, -L * 0.1, L * 0.5, L * 0.2);
+        const st = Math.sin(t * 5 + k) * L * 0.12;
+        for (const x of [-L * 0.55, L * 0.5]) {
+          circle(x, 0, L * 0.13, '#7a5a3a');
+          ctx.strokeStyle = '#3a2814';
+          ctx.lineWidth = Math.max(1, L * 0.05);
+          ctx.beginPath();
+          ctx.moveTo(x + st, -L * 0.36);
+          ctx.lineTo(x - st, L * 0.36);
+          ctx.stroke();
+        }
+      } else {
+        // a raft of lashed logs, poled along
+        ctx.fillStyle = '#7a5a34';
+        ctx.fillRect(-L * 0.45, -L * 0.32, L * 0.9, L * 0.64);
+        ctx.strokeStyle = '#5a3e22';
+        ctx.lineWidth = Math.max(1, L * 0.04);
+        for (let j = 1; j < 4; j++) {
+          ctx.beginPath();
+          ctx.moveTo(-L * 0.45, -L * 0.32 + j * L * 0.16);
+          ctx.lineTo(L * 0.45, -L * 0.32 + j * L * 0.16);
+          ctx.stroke();
+        }
+        ctx.fillStyle = col;
+        ctx.fillRect(-L * 0.25, -L * 0.2, L * 0.4, L * 0.4);
+        circle(L * 0.3, 0, L * 0.13, '#7a5a3a');
+      }
+      ctx.restore();
+      return;
+    }
+    if (good === 'horses') {
+      // a string of horses led on a rope
+      for (let j = 0; j < 3; j++) {
+        const x = -j * L * 0.75, sw = Math.sin(t * 7 + j + k) * L * 0.03;
+        ctx.fillStyle = j === 1 ? '#8a6a46' : '#5a3a22';
+        ctx.beginPath();
+        ctx.ellipse(x, sw, L * 0.34, L * 0.13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + L * 0.36, sw, L * 0.08, ctx.fillStyle);
+      }
+      circle(L * 0.55, 0, L * 0.12, '#8a5a3a');
+      ctx.restore();
+      return;
+    }
+    if (kind === 2) {
+      // an ox in the shafts, and the cart behind with its load heaped on it
+      const sw = Math.sin(t * 5 + k) * L * 0.03;
+      ctx.fillStyle = '#7a5a3a';
+      ctx.beginPath();
+      ctx.ellipse(L * 0.5, sw, L * 0.3, L * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      circle(L * 0.8, sw, L * 0.09, '#5a3e28');
+      ctx.fillStyle = '#2e2216'; // wheels, seen edge on from above
+      ctx.fillRect(-L * 0.3, -L * 0.3, L * 0.34, L * 0.07);
+      ctx.fillRect(-L * 0.3, L * 0.23, L * 0.34, L * 0.07);
+      ctx.fillStyle = '#8a6438';
+      ctx.fillRect(-L * 0.55, -L * 0.23, L * 0.75, L * 0.46);
+      ctx.fillStyle = col;
+      if (simple) ctx.fillRect(-L * 0.48, -L * 0.17, L * 0.6, L * 0.34);
+      else loadHeap(good, -L * 0.18, 0, L, col);
+      if (!simple) {
+        ctx.strokeStyle = '#5a4228';
+        ctx.lineWidth = Math.max(1, L * 0.04);
+        ctx.beginPath();
+        ctx.moveTo(L * 0.2, -L * 0.1);
+        ctx.lineTo(L * 0.4, -L * 0.05);
+        ctx.moveTo(L * 0.2, L * 0.1);
+        ctx.lineTo(L * 0.4, L * 0.05);
+        ctx.stroke();
+        walker(L * 0.45, L * 0.32 + bob, L, k); // the drover walks at the ox's head
+      }
+    } else if (kind === 1) {
+      // pack beasts in file, a pannier hanging each side, and the drover ahead
+      for (let j = 0; j < 2; j++) {
+        const x = -j * L * 0.7, sw = Math.sin(t * 6 + j * 2 + k) * L * 0.03;
+        ctx.fillStyle = col;
+        ctx.fillRect(x - L * 0.16, -L * 0.24 + sw, L * 0.3, L * 0.13);
+        ctx.fillRect(x - L * 0.16, L * 0.11 + sw, L * 0.3, L * 0.13);
+        ctx.fillStyle = '#7a6a5a';
+        ctx.beginPath();
+        ctx.ellipse(x, sw, L * 0.28, L * 0.12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + L * 0.3, sw, L * 0.07, '#5a4c40');
+      }
+      if (!simple) walker(L * 0.6, 0, L, k);
+    } else {
+      // carriers in file, each bent under a load on the back
+      for (let j = 0; j < 3; j++) {
+        const x = -j * L * 0.45, b = Math.sin(t * 9 + j * 2 + k) * L * 0.03;
+        ctx.fillStyle = col;
+        ctx.fillRect(x - L * 0.22, -L * 0.12 + b, L * 0.2, L * 0.24);
+        walker(x, b, L, k + j);
+      }
+    }
+    if (night && !simple) {
+      circle(L * 0.85, 0, L * 0.35, 'rgba(255,190,90,0.18)');
+      circle(L * 0.85, 0, L * 0.07, '#ffd890');
+    }
+    ctx.restore();
+  }
+  function walker(x, y, L, k) {
+    circle(x, y, L * 0.12, CLOTH[k % CLOTH.length]);
+    circle(x, y, L * 0.065, SKIN[k % SKIN.length]);
+  }
+  // the load heaped on a cart, so the goods can be told apart up close
+  function loadHeap(good, x, y, L, col) {
+    ctx.fillStyle = col;
+    if (good === 'wood') {
+      ctx.strokeStyle = '#5a3a1a';
+      ctx.lineWidth = Math.max(1, L * 0.09);
+      ctx.lineCap = 'round';
+      for (let j = 0; j < 3; j++) {
+        ctx.strokeStyle = j % 2 ? '#8a5a2b' : '#6e4520';
+        ctx.beginPath();
+        ctx.moveTo(x - L * 0.32, y - L * 0.12 + j * L * 0.12);
+        ctx.lineTo(x + L * 0.3, y - L * 0.12 + j * L * 0.12);
+        ctx.stroke();
+      }
+    } else if (good === 'stone' || good === 'ore' || good === 'tin') {
+      for (let j = 0; j < 4; j++) {
+        ctx.fillStyle = j % 2 ? col : '#8a8478';
+        ctx.fillRect(x - L * 0.3 + (j % 2) * L * 0.3, y - L * 0.16 + (j >> 1) * L * 0.17, L * 0.27, L * 0.15);
+      }
+    } else if (good === 'pots' || good === 'salt' || good === 'amber') {
+      for (let j = 0; j < 6; j++) circle(x - L * 0.22 + (j % 3) * L * 0.22, y - L * 0.08 + (j >> 1 & 1) * L * 0.16, L * 0.09, col);
+    } else if (good === 'clothes' || good === 'dye' || good === 'hides') {
+      for (let j = 0; j < 3; j++) {
+        ctx.fillStyle = j === 1 ? '#e8dcc0' : col;
+        ctx.fillRect(x - L * 0.32, y - L * 0.16 + j * L * 0.11, L * 0.64, L * 0.09);
+      }
+    } else {
+      // sacks: grain, meal, dried meat and fish
+      for (let j = 0; j < 4; j++) {
+        ctx.fillStyle = j % 2 ? col : '#c8a860';
+        ctx.beginPath();
+        ctx.ellipse(x - L * 0.18 + (j % 2) * L * 0.34, y - L * 0.09 + (j >> 1) * L * 0.18, L * 0.15, L * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  let seenTrains = [];
+  // the caravans themselves: each trade sends one train each way, setting out when the deal was struck
+  function drawCaravans(s, t, a) {
+    if (!snap.trades || !snap.trades.length) return;
+    const now = gameNow(a), byId = new Map(snap.settlements.map((st) => [st.id, st]));
+    const pad = 60, simple = s < CLOSE * 0.6;
+    // drawn larger than life, like the people, so a cart reads as a cart: from the world view only a speck
+    const L = !simple ? s * 1.7 : s >= midAt() * 0.85 ? Math.max(16, s * 2.2) : 0;
+    seenTrains = [];
+    ctx.save();
+    for (const [ia, ib, ga, gb] of snap.trades) {
+      const A = byId.get(ia), B = byId.get(ib);
+      if (!A || !B || !A.pop || !B.pop) continue;
+      const r = routeFor(A, B);
+      if (!r) continue;
+      const t0 = tradeT0.get(`${ia}|${ib}`);
+      if (t0 === undefined) continue;
+      const dur = Math.min(DAYT * 1.6, Math.max(DAYT * 0.3, r.len / 0.16));
+      for (let dir = 0; dir < 2; dir++) {
+        const from = dir ? B : A, good = dir ? gb : ga;
+        const n = 1 + (from.pop >= 80 ? 1 : 0) + (from.pop >= 250 ? 1 : 0);
+        for (let k = 0; k < n; k++) {
+          const u = (now - t0) / dur - (k * 2.4) / r.len;
+          if (u < 0 || u > 1) continue;
+          const [x, y, ang, wet] = onRoute(r, dir ? (1 - u) * r.len : u * r.len);
+          seenTrains.push([+x.toFixed(1), +y.toFixed(1), wet, good]);
+          const px = sx(x), py = sy(y);
+          if (px < -pad || py < -pad || px > W + pad || py > H + pad) continue;
+          // out of the gate and in at the other end: fade in and out over the last tile or two
+          const end = Math.min(u * r.len, (1 - u) * r.len);
+          ctx.globalAlpha = Math.max(0, Math.min(1, (end - 0.5) / 1.5));
+          if (ctx.globalAlpha <= 0) continue;
+          drawVehicle(px, py, dir ? ang + Math.PI : ang, L * (wet ? 1.15 : 1), wet ? waterKind(from.clan) : landKind(from.clan), !!wet, good, t, ia * 7 + ib * 3 + dir * 11 + k, snap.night, simple);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // an army or a war band on the march, seen from afar: ranks of spears behind a banner in the
+  // people's colour, the dust it raises, and where it is going
+  const raidWas = new Map();
+  function noteRaids(sn) {
+    const keep = new Set();
+    for (const r of sn.raids || []) {
+      if (r[4] == null) continue;
+      const k = `${r[0]}|${r[1]}`, was = raidWas.get(k);
+      keep.add(k);
+      if (!was) raidWas.set(k, { x: r[4], y: r[5], px: r[4], py: r[5], ang: null });
+      else if (Math.hypot(r[4] - was.x, r[5] - was.y) > 0.02) raidWas.set(k, { x: r[4], y: r[5], px: was.x, py: was.y, ang: Math.atan2(r[5] - was.y, r[4] - was.x) });
+    }
+    for (const k of raidWas.keys()) if (!keep.has(k)) raidWas.delete(k);
+  }
+  function drawColumns(s, t, a) {
+    if (!snap.raids || !snap.raids.length) return;
+    const byId = new Map(snap.settlements.map((st) => [st.id, st])), colOf = new Map((snap.clans || []).map((c) => [c.id, c.color]));
+    ctx.save();
+    for (const r of snap.raids) {
+      const [ia, ib, , kind, cx, cy, n, clan] = r;
+      if (cx == null || !n || kind === 2) continue; // at a siege the camp round the walls shows them
+      const B = byId.get(ib), w = raidWas.get(`${ia}|${ib}`);
+      if (!B) continue;
+      const x = w ? w.px + (w.x - w.px) * a : cx, y = w ? w.py + (w.y - w.py) * a : cy;
+      const ang = w && w.ang != null ? w.ang : Math.atan2(B.y - y, B.x - x);
+      const px = sx(x), py = sy(y);
+      if (px < -80 || py < -80 || px > W + 80 || py > H + 80) continue;
+      const army = kind === 1, men = Math.min(army ? 36 : 12, n), wide = army ? (men > 18 ? 4 : 3) : 2;
+      const sp = Math.max(4.6, s * 0.55), rows = Math.ceil(men / wide);
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      // dust raised on the march
+      for (let j = 0; j < 4; j++) circle(-rows * sp - j * sp * 1.3 + Math.sin(t + j) * sp * 0.3, (h(j, ia) - 0.5) * wide * sp, sp * (1.6 + j * 0.5), `rgba(190,170,135,${0.16 - j * 0.03})`);
+      for (let m = 0; m < men; m++) {
+        const row = Math.floor(m / wide), file = m % wide, step = Math.sin(t * 8 + row * 1.7) * sp * 0.12;
+        const fx = -row * sp + step, fy = (file - (wide - 1) / 2) * sp;
+        circle(fx, fy, sp * 0.42, '#2a2018');
+        circle(fx, fy, sp * 0.3, army ? '#7a6a56' : '#6a5240');
+        if (sp >= 3.4) {
+          ctx.strokeStyle = '#c8c4b8'; // spear points glint ahead of each rank
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(fx + sp * 0.2, fy - sp * 0.1);
+          ctx.lineTo(fx + sp * 0.75, fy - sp * 0.1);
+          ctx.stroke();
+        }
+      }
+      // the banner at the head
+      const col = colOf.get(clan) || '#c0302a', bh = Math.max(15, sp * 3);
+      ctx.rotate(-ang);
+      const hx = Math.cos(ang) * sp * 1.1, hy = Math.sin(ang) * sp * 1.1;
+      ctx.strokeStyle = '#3a2a1a';
+      ctx.lineWidth = Math.max(1.2, sp * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx, hy - bh);
+      ctx.stroke();
+      if (army) {
+        const fl = Math.sin(t * 4 + ia) * bh * 0.08;
+        ctx.fillStyle = col;
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy - bh);
+        ctx.lineTo(hx + bh * 0.7, hy - bh * 0.85 + fl);
+        ctx.lineTo(hx + bh * 0.55, hy - bh * 0.62 + fl * 0.5);
+        ctx.lineTo(hx + bh * 0.7, hy - bh * 0.42 + fl);
+        ctx.lineTo(hx, hy - bh * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        circle(hx, hy - bh, Math.max(2, sp * 0.4), col); // a war band's horsetail standard
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (army && s < CLOSE * 0.6) {
+        ctx.font = '600 10px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        const lab = `${n} men`;
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(lab, px + 1, py + wide * sp * 0.5 + 13);
+        ctx.fillStyle = '#f4d0c0';
+        ctx.fillText(lab, px, py + wide * sp * 0.5 + 12);
+      }
+    }
+    ctx.restore();
+  }
+
+  // herds on the move: when a place's flocks go up to the summer pasture or come down again (or
+  // move to fresh grass) they are driven along in a straggling line, not moved in a blink
+  const pastureWas = new Map(), drives = new Map();
+  function noteDrives(sn) {
+    for (const st of sn.settlements) {
+      if (!st.pop || !st.herd || !st.pasture) {
+        pastureWas.delete(st.id);
+        continue;
+      }
+      const was = pastureWas.get(st.id), x = st.pasture.x, y = st.pasture.y;
+      if (was && Math.hypot(x - was.x, y - was.y) >= 3) {
+        const prev = drives.get(st.id), d = Math.hypot(x - was.x, y - was.y);
+        // if the herd was still on the road, it goes on from where it had got to
+        let fx = was.x, fy = was.y;
+        if (prev && sn.tick - prev.t0 < prev.dur) {
+          const p = (sn.tick - prev.t0) / prev.dur;
+          fx = prev.fx + (prev.tx - prev.fx) * p;
+          fy = prev.fy + (prev.ty - prev.fy) * p;
+        }
+        drives.set(st.id, { fx, fy, tx: x, ty: y, t0: sn.tick, dur: Math.max(60, Math.min(DAYT * 0.6, d / 0.07)) });
+      }
+      pastureWas.set(st.id, { x, y });
+    }
+    for (const [id, d] of drives) if (sn.tick - d.t0 > d.dur) drives.delete(id);
+  }
+
   // trade between tribe groups: a dashed caravan route between the two places that traded,
   // with pack trains moving along it and what went each way written beside it
   function drawTrade(s, t, alpha) {
@@ -3510,6 +4051,36 @@ const TribeMap = (() => {
       const A = byId.get(a), B = byId.get(b);
       if (!A || !B || !A.pop || !B.pop) continue;
       const fade = alpha * Math.max(0.25, 1 - age / 2);
+      const r = routeFor(A, B);
+      if (r) {
+        // the way the caravans really go: along the roads and tracks, and over the water where it must
+        ctx.globalAlpha = fade * 0.8;
+        ctx.lineJoin = 'round';
+        for (const [w, col] of [[4, 'rgba(30,20,0,0.45)'], [2, null]]) {
+          ctx.lineWidth = w;
+          ctx.setLineDash(col ? [] : [6, 5]);
+          ctx.lineDashOffset = -t * 6;
+          let run = -1;
+          for (let k = 0; k < r.pts.length; k++) {
+            const [x, y, wet] = r.pts[k];
+            if (wet !== run) {
+              if (run >= 0) {
+                ctx.lineTo(sx(x), sy(y));
+                ctx.stroke();
+              }
+              ctx.strokeStyle = col || (wet ? 'rgba(190,225,255,0.9)' : 'rgba(250,210,100,0.95)');
+              ctx.beginPath();
+              ctx.moveTo(sx(x), sy(y));
+              run = wet;
+            } else ctx.lineTo(sx(x), sy(y));
+          }
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        const [lx, ly] = onRoute(r, r.len / 2);
+        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([`${ga} ⇄ ${gb}`, sx(lx), sy(ly), alpha]);
+        continue;
+      }
       const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, len = Math.hypot(x2 - x1, y2 - y1) || 1;
       const cx = mx - ((y2 - y1) / len) * len * 0.18, cy = my + ((x2 - x1) / len) * len * 0.18; // a gentle bow
@@ -3578,19 +4149,60 @@ const TribeMap = (() => {
     if (far >= 1) return;
     for (const st of snap.settlements) {
       if ((!st.herd && !st.herdIll) || !st.pasture || !st.pop) continue;
-      const px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
-      if (sx(px) < -s * 6 || sy(py) < -s * 6 || sx(px) > W + s * 6 || sy(py) > H + s * 6) continue;
+      let px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
+      // on the drove road: the flock strung out behind the herder, and spreading out again at the end
+      const dv = drives.get(st.id), now = gameNow(Math.min(1, (performance.now() - snapAt) / 250));
+      let mv = 0, dx = 0, dy = 0, ln = 0;
+      if (dv && now - dv.t0 < dv.dur) {
+        const p = Math.max(0, (now - dv.t0) / dv.dur), e = p * p * (3 - 2 * p);
+        px = dv.fx + 0.5 + (dv.tx - dv.fx) * e;
+        py = dv.fy + 0.5 + (dv.ty - dv.fy) * e;
+        ln = Math.hypot(dv.tx - dv.fx, dv.ty - dv.fy) || 1;
+        dx = (dv.tx - dv.fx) / ln;
+        dy = (dv.ty - dv.fy) / ln;
+        mv = Math.min(1, p * 8, (1 - p) * 8);
+      }
+      if (sx(px) < -s * 12 || sy(py) < -s * 12 || sx(px) > W + s * 12 || sy(py) > H + s * 12) continue;
+      if (mv > 0) {
+        // the herder ahead with a staff, and the dog working the back of the flock
+        const hx = sx(px + dx * 1.2), hy = sy(py + dy * 1.2), tail = Math.min(12, 2 + st.herd * 0.12);
+        if (s >= CLOSE * 0.6) {
+          circle(hx, hy, s * 0.36, '#c9a640');
+          circle(hx, hy - s * 0.05, s * 0.2, SKIN[st.id % SKIN.length]);
+          ctx.strokeStyle = '#6e5236';
+          ctx.lineWidth = Math.max(1, s * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(hx + s * 0.4, hy + s * 0.4);
+          ctx.lineTo(hx + s * 0.4, hy - s * 0.7);
+          ctx.stroke();
+          const dgx = sx(px - dx * tail + Math.sin(t * 3) * 0.8 * -dy), dgy = sy(py - dy * tail + Math.sin(t * 3) * 0.8 * dx);
+          ctx.fillStyle = '#3a3028';
+          ctx.beginPath();
+          ctx.ellipse(dgx, dgy, s * 0.28, s * 0.12, Math.atan2(dy, dx), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#c9a640';
+          ctx.fillRect(hx - 1.5, hy - 1.5, 3, 3);
+        }
+      }
       for (let k = 0; k < st.herd; k++) {
         const ang = h(st.id * 97 + k, 81) * Math.PI * 2 + t * 0.03 * (h(k, 82) - 0.5);
         const rad = 0.6 + h(st.id * 97 + k, 83) * 2.6;
-        const x = sx(px + Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15), y = sy(py + Math.sin(ang) * rad * 0.8);
+        let ox = Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15, oy = Math.sin(ang) * rad * 0.8;
+        if (mv > 0) {
+          // strung out along the way: each beast its own distance back, wandering a little either side
+          const back = h(st.id * 97 + k, 84) * Math.min(12, 2 + st.herd * 0.12), side = (h(st.id * 97 + k, 85) - 0.5) * 2.2 + Math.sin(t * 1.3 + k) * 0.15;
+          ox += (-dx * back - dy * side - ox) * mv;
+          oy += (-dy * back + dx * side - oy) * mv;
+        }
+        const x = sx(px + ox), y = sy(py + oy);
         const cow = st.id % 3 === 0 && k % 3 === 0;
         if (s < CLOSE * 0.6) {
           ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
           ctx.fillRect(x - 1, y - 1, 2, 2);
           continue;
         }
-        const r = s * (cow ? 0.3 : 0.22), dir = Math.cos(ang + 1) > 0 ? 1 : -1;
+        const r = s * (cow ? 0.3 : 0.22), dir = mv > 0.5 ? (dx >= 0 ? 1 : -1) : Math.cos(ang + 1) > 0 ? 1 : -1;
         circle(x + r * 0.3, y + r * 0.4, r * 1.1, 'rgba(0,0,0,0.22)');
         ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
         ctx.beginPath();
@@ -4448,6 +5060,7 @@ const TribeMap = (() => {
       cam.y += (p.y - cam.y) * 0.15;
     } else if (follow !== null) follow = null;
     const s = cam.s;
+    routeBudget = 1; // ways worked out for new trade routes, at most one a frame
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#1c4a70';
@@ -4502,13 +5115,32 @@ const TribeMap = (() => {
     drawShielings(s, t);
     drawFleets(s, t, a, s >= CLOSE * 0.6);
     drawColonies(s, t);
+    if (s >= CLOSE * 0.6) drawCaravans(s, t, a);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);
+      const go = [];
       for (const pr of snap.people) {
         const p = curPos.get(pr[0]);
+        if (pr[6] === 'pilgrim' || pr[6] === 'raid') {
+          go.push(pr);
+          continue;
+        }
         ctx.fillStyle = pr[4] < 13 ? '#ffe3a8' : '#fff4dc';
         ctx.fillRect(sx(p.x) - 1, sy(p.y) - 1, 2, 2);
+      }
+      // people on the road stand out: pilgrims in pale robes with a staff, war bands in red
+      for (const pr of go) {
+        const p = personPos(pr[0], a), x = sx(p.x), y = sy(p.y);
+        if (pr[6] === 'pilgrim') {
+          ctx.fillStyle = '#2a1e12';
+          ctx.fillRect(x + 2.2, y - 6, 1.4, 9);
+          circle(x, y, 3, '#2a2018');
+          circle(x, y, 2.2, '#eef0f8');
+        } else {
+          circle(x, y, 3, '#2a1010');
+          circle(x, y, 2.2, '#e05040');
+        }
       }
       ctx.globalAlpha = 1;
     }
@@ -4522,8 +5154,10 @@ const TribeMap = (() => {
         drawTrade(s, t, 1);
         drawFlights(s, 1);
         for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, true);
+        drawCaravans(s, t, a);
         drawLabels(s, 1, far > 0.5);
         drawWar(s, t, false);
+        drawColumns(s, t, a);
         if (far > 0) drawClanNames(s, far);
         drawTradeLabels();
       };
@@ -4814,6 +5448,8 @@ const TribeMap = (() => {
       if (w.seen) setSeen(w.seen);
       over = null;
       terr = null;
+      routes.clear();
+      routeCost = null;
       prevPos.clear();
       curPos.clear();
     },
@@ -4843,6 +5479,10 @@ const TribeMap = (() => {
       if (s.wear) setWear(s.wear);
       if (s.erode) setErode(s.erode);
       if (s.seen) setSeen(s.seen);
+      gtPrev = snap && s.tick >= snap.tick && s.tick - snap.tick < 400 ? snap.tick : s.tick;
+      noteTrades(s);
+      noteRaids(s);
+      noteDrives(s);
       prevPos = curPos;
       curPos = new Map();
       snapSeq++;
@@ -4877,6 +5517,10 @@ const TribeMap = (() => {
     // for checks: the sharp close-up squares held, and how sharp they are
     _detail() {
       return { n: detail.size, P: detailP, dpr, s: cam && cam.s };
+    },
+    // for checks: the trade trains on their way (x, y, on the water, what they carry) and the routes worked out
+    _traffic() {
+      return { trains: seenTrains, routes: [...routes.values()].filter((e) => e.r).map((e) => ({ len: e.r.len, wet: e.r.pts.filter((p) => p[2]).length })) };
     },
     // for checks: how many buildings could not be fitted, and how many yards found room
     _fit() {
