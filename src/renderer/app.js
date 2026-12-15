@@ -4,7 +4,7 @@ let selectedId = null;
 let powersKey = '';
 let lastLogTick = -1;
 
-const KIND_ICON = { tally: '∑', birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', rule: '♛', legend: '☆', faith: '☼', info: '·' };
+const KIND_ICON = { tally: '∑', birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', rule: '♛', legend: '☆', faith: '☼', mile: '★', info: '·' };
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -74,7 +74,7 @@ function render(snap) {
         headed = true;
         const hd = document.createElement('div');
         hd.className = 'pw-head';
-        hd.textContent = 'Great blessings · for a grown world';
+        hd.textContent = 'Great blessings · for a grown people';
         $('powers').appendChild(hd);
       }
       const b = document.createElement('button');
@@ -172,16 +172,62 @@ function renderJobs(jobs, io) {
 }
 
 // ---------- person card ----------
+// The card shows who someone is now, and their life story from birth: the chronicle's great events
+// at their home are woven in. When they die (or sail away) the card stays open to tell how it ended,
+// and offers their children, partner or kin to follow next.
+let lifeKey = '', lifeOpen = true;
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+function renderLife(p) {
+  const key = `${p.id}:${p.dead ? 'd' : ''}:${p.life.length}:${p.life.length ? p.life[p.life.length - 1].text : ''}`;
+  if (key === lifeKey) return;
+  const box = $('pLife');
+  const fresh = !lifeKey.startsWith(`${p.id}:`);
+  const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+  lifeKey = key;
+  box.innerHTML = p.life.map((e) => `<div class="lk-${e.kind}"><span>Yr ${e.year.toLocaleString()} · ${e.age}</span><b>${esc(e.text)}</b></div>`).join('');
+  if (fresh || atEnd) box.scrollTop = box.scrollHeight; // keep the newest in view
+}
+function renderGrave(p) {
+  $('person').classList.add('dead');
+  $('pName').textContent = p.name;
+  const what = p.gone ? 'Went over the sea' : 'Died';
+  $('pLine').textContent = `${what} in year ${p.year.toLocaleString()}, aged ${p.age} · born year ${p.born.toLocaleString()}`;
+  $('pJob').textContent = p.gone ? 'Gone to a far land, and not heard of again here.' : p.how;
+  $('pWealth').textContent = p.children ? `${p.children} child${p.children > 1 ? 'ren' : ''} born to ${p.sex === 'f' ? 'her' : 'him'}` : '';
+  $('pFamily').innerHTML = '';
+  renderLife(p);
+  const h = $('pHeirs');
+  h.classList.remove('hidden');
+  const key = p.heirs.map((q) => q.id).join(',');
+  if (h.dataset.key === `${p.id}|${key}`) return;
+  h.dataset.key = `${p.id}|${key}`;
+  h.innerHTML = '';
+  const intro = document.createElement('p');
+  intro.textContent = p.heirs.length ? 'Follow the story on with:' : 'No close kin are left alive to follow.';
+  h.appendChild(intro);
+  for (const q of p.heirs) {
+    const b = document.createElement('button');
+    b.className = 'small';
+    b.textContent = `${p.sex === 'f' ? 'Her' : 'His'} ${q.rel}, ${q.name} (${q.age})`;
+    b.addEventListener('click', () => followLife(q.id));
+    h.appendChild(b);
+  }
+}
 async function refreshPerson() {
   if (selectedId === null) return;
-  const p = await window.tribe.person(selectedId);
+  const id = selectedId;
+  const p = await window.tribe.person(id);
+  if (id !== selectedId) return;
   if (!p) return select(null);
   $('person').classList.remove('hidden');
+  if (p.dead) return renderGrave(p);
+  $('person').classList.remove('dead');
+  $('pHeirs').classList.add('hidden');
   $('pName').textContent = p.byname ? `${p.name}, ${p.byname}` : p.name;
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
-  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : p.had && p.had.length ? ` · has had ${p.had.join(', ')}` : '');
+  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : p.had && p.had.length ? ` · has had ${p.had.join(', ')}` : '') + (p.hurt ? ` · ${p.hurt}` : '');
   $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth}${p.land ? ` · ${p.land} field${p.land > 1 ? 's' : ''}` : ''}${p.owes ? ` · owes ${p.owes}` : ''})${p.bound ? ` · in debt bondage to ${p.bound}` : ''}${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
@@ -197,17 +243,31 @@ async function refreshPerson() {
   if (p.children) fam.push(`Children: ${p.children}`);
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
   fam.push(`Lives in ${p.settlement} · ${p.clan}`);
-  $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${l.replace(/</g, '&lt;')}</div>`).join('');
+  $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${esc(l)}</div>`).join('');
+  renderLife(p);
 }
-function select(id) {
+function select(id, why) {
+  // the one being watched died or left: keep the card, now telling how it ended
+  if (id === null && why === 'gone') return refreshPerson();
   selectedId = id;
   if (id === null) $('person').classList.add('hidden');
   else refreshPerson();
 }
+function followLife(id) {
+  if (id == null) return;
+  select(id);
+  TribeMap.follow(id, true);
+}
 setInterval(refreshPerson, 500);
 
+$('pLifeToggle').addEventListener('click', () => {
+  lifeOpen = !lifeOpen;
+  $('pLife').classList.toggle('hidden', !lifeOpen);
+  $('pLifeToggle').textContent = lifeOpen ? 'Hide' : 'Show';
+});
+$('followLife').addEventListener('click', async () => followLife(await window.tribe.pickLife(selectedId)));
 $('pClose').addEventListener('click', () => select(null));
-$('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.follow(selectedId));
+$('pFollow').addEventListener('click', () => selectedId !== null && TribeMap.follow(selectedId, true));
 $('centre').addEventListener('click', () => TribeMap.centre());
 $('toWidget').addEventListener('click', () => window.tribe.minimize());
 $('newPair').addEventListener('click', () => window.tribe.newPair());
@@ -238,24 +298,96 @@ $('awayOk').addEventListener('click', () => {
 });
 
 let pendingAway = null;
+const AWAY_MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆', mile: '★' };
+const AWAY_KIND = { war: ['conquest', 'conquests'], plague: ['plague', 'plagues'], famine: ['famine', 'famines'], rule: ['change of rulers', 'changes of rulers'], found: ['new settling', 'new settlings'], unrest: ['uprising', 'uprisings'], land: ['disaster', 'disasters'], move: ['flight', 'flights'], build: ['great work', 'great works'], legend: ['legend', 'legends'], age: ['new age', 'new ages'] };
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
 function showAway(a) {
   if (!a) return;
   if (Start.visible()) {
     pendingAway = a; // shown once the start screen closes
     return;
   }
-  const bits = [`You were gone ${fmtDuration(a.ms)}.`];
+  const yrs = a.years >= 1 ? `${Math.round(a.years)} year${Math.round(a.years) === 1 ? '' : 's'}` : `${a.days} day${a.days === 1 ? '' : 's'}`;
+  const bits = [`You were gone ${fmtDuration(a.ms)}, and ${yrs} passed in the world.`];
   if (a.skippedMs > 0) bits.push(`Only the last ${fmtDuration(a.ms - a.skippedMs)} was lived out; the rest passed in a long quiet season.`);
-  bits.push(`The tribe went from ${a.popBefore} to ${a.popAfter} people: ${a.born} born, ${a.died} died${a.joined ? `, ${a.joined} joined` : ''}.`);
+  const big = a.after.biggest;
+  if (big) bits.push(`Your largest place is ${big.name}, a ${big.tier} of ${big.pop}.`);
   $('awayHead').textContent = bits.join(' ');
-  $('awayEvents').innerHTML = '';
-  for (const e of a.events) {
-    const d = document.createElement('div');
-    d.textContent = `${KIND_ICON[e.kind] || '·'} ${e.text}`;
-    $('awayEvents').appendChild(d);
+  // before and after
+  const stats = $('awayStats');
+  stats.innerHTML = '';
+  const tile = (label, now, was, word) => {
+    const d = el('div');
+    d.append(el('small', null, label), el('b', null, word || now.toLocaleString()));
+    if (!word && now !== was) d.append(el('em', now > was ? 'up' : 'down', `${now > was ? '+' : '−'}${Math.abs(now - was).toLocaleString()}`));
+    if (word && now !== was) d.append(el('em', 'up', 'new'));
+    stats.appendChild(d);
+  };
+  tile('Your people', a.after.pop, a.before.pop);
+  tile('Places', a.after.places, a.before.places);
+  tile('Towns and cities', a.after.towns, a.before.towns);
+  tile('Age', a.after.age, a.before.age, a.after.age);
+  const D = a.deaths, why = [];
+  if (D.war) why.push(`${D.war} in war`);
+  if (D.sick) why.push(`${D.sick} of sickness`);
+  if (D.hunger) why.push(`${D.hunger} of hunger and cold`);
+  $('awayDeaths').textContent = `${D.born.toLocaleString()} born, ${D.died.toLocaleString()} died${why.length ? ` (${why.join(', ')})` : ''}${a.joined ? `, ${a.joined} joined from outside` : ''}. ${a.after.peoples} peoples share the land${a.after.peoples !== a.before.peoples ? ` (${a.before.peoples} before)` : ''}.`;
+  const body = $('awayBody');
+  body.innerHTML = '';
+  const evList = (list, more, kinds, shown) => {
+    for (const e of list) {
+      const r = el('div', 'ev');
+      r.append(el('span', null, `Day ${e.day.toLocaleString()}`), el('i', null, AWAY_MARK[e.kind] || '·'), el('b', null, e.text));
+      body.appendChild(r);
+    }
+    if (more > 0) {
+      const left = { ...kinds };
+      for (const e of shown) left[e.kind] = (left[e.kind] || 0) - 1;
+      const parts = Object.entries(left).filter(([k, n]) => n > 0 && AWAY_KIND[k]).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([k, n]) => `${n} ${AWAY_KIND[k][n === 1 ? 0 : 1]}`);
+      body.appendChild(el('div', 'more', `And ${more} more${parts.length ? `: ${parts.join(', ')}` : ''}. All of it is in History.`));
+    }
+  };
+  if (a.reached.length) {
+    body.appendChild(el('h3', null, 'Milestones reached'));
+    const m = el('div', 'away-miles');
+    for (const n of a.reached) m.appendChild(el('span', null, `★ ${n}`));
+    body.appendChild(m);
+  }
+  body.appendChild(el('h3', null, 'Your people'));
+  if (a.mine.length) evList(a.mine, a.mineMore, a.mineKinds, a.mine);
+  else body.appendChild(el('div', 'more', 'Quiet years: no wars, plagues, famines or new rulers among your own people.'));
+  if (a.learned.length) body.appendChild(el('div', 'learned', `💡 Learned ${a.learned.length > 8 ? `${a.learned.slice(0, 7).join(', ')} and ${a.learned.length - 7} more` : a.learned.join(', ')}.`));
+  if (a.world.length) {
+    body.appendChild(el('h3', null, 'The wider world'));
+    evList(a.world, a.worldMore, a.worldKinds, a.world);
+  }
+  if (a.next.length) {
+    body.appendChild(el('h3', null, `Next milestones · ${a.miles.done} of ${a.miles.total} reached`));
+    for (const g of a.next) body.appendChild(goalRow(g));
   }
   $('away').classList.remove('hidden');
 }
+function goalRow(g) {
+  const r = el('div', 'goal');
+  r.append(el('b', null, g.name), el('small', null, g.say[0].toUpperCase() + g.say.slice(1)));
+  if (g.goal > 1 && g.f > 0) {
+    const bar = el('div', 'progress'), i = el('i');
+    i.style.width = `${Math.round(g.f * 100)}%`;
+    bar.appendChild(i);
+    r.append(bar);
+  }
+  return r;
+}
+$('awayHist').addEventListener('click', () => {
+  $('away').classList.add('hidden');
+  window.tribe.awaySeen();
+  History.open();
+});
 
 let worldLoaded = false;
 async function load() {

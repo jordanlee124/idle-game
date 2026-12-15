@@ -99,6 +99,23 @@ test('upgrades cost faith, level up, get pricier and cap out', () => {
   assert.strictEqual(S.buyUpgrade(s, 'fertile'), false);
 });
 
+test('blessings help only the spirit\'s own people', () => {
+  const s = S.newTribe(T0, 5);
+  s.upgrades = { backs: 3, health: 2, rains: 1 };
+  const mine = s.clans.find((c) => !c.stranger), other = s.clans.find((c) => c.stranger);
+  assert.ok(mine && other, 'a new world has the first family and bands of strangers');
+  assert.strictEqual(S._blessed(s, mine, 'backs'), 3);
+  assert.strictEqual(S._blessed(s, mine, 'health'), 2);
+  assert.strictEqual(S._blessed(s, other, 'backs'), 0);
+  assert.strictEqual(S._blessed(s, other, 'health'), 0);
+  // a great blessing opens by the age of the spirit's own people, not the most advanced people anywhere
+  s.upgrades = {};
+  for (const c of s.clans) if (c.stranger) for (const t of S.TECHS) c.techs[t.id] = true;
+  assert.strictEqual(S._upgradeOpen(s, 'waters'), false);
+  s.upgrades = { waters: 1 };
+  assert.strictEqual(S._upgradeOpen(s, 'waters'), true, 'one already given stays open');
+});
+
 test('devotion raises faith income', () => {
   const a = S.newTribe(T0, 6), b = S.newTribe(T0, 6);
   b.upgrades = { devotion: 4 };
@@ -271,4 +288,27 @@ test('people walk around water until they have canoes', () => {
   }
   assert.ok(n > 1000);
   assert.ok(wet / n < 0.002, `${wet} of ${n} samples were in water`);
+});
+
+test('milestones are reached and dated, and the summary of a time away compares before and after', () => {
+  const s = S.newTribe(T0, 42);
+  run(s, 480 * 2);
+  const b = S.awayStart(s);
+  run(s, 480 * 20);
+  const m = S.milesView(s);
+  assert.ok(m.total >= 25);
+  assert.ok(m.done.some((x) => x.id === 'years25') === false || m.done.find((x) => x.id === 'years25').day > 0);
+  assert.ok(m.next.length >= 5 && m.next.every((g) => g.have <= g.goal));
+  const a = S.awaySummary(s, b);
+  assert.strictEqual(a.days, 20);
+  assert.strictEqual(a.before.pop, b.pop);
+  assert.ok(a.after.pop > 0 && a.deaths.born >= 0 && Array.isArray(a.mine) && Array.isArray(a.world) && a.next.length === 3);
+  // a world begun before milestones counts what it had without telling it as news
+  const old = S.newTribe(T0, 7);
+  run(old, 480 * 30);
+  delete old.miles;
+  const t0 = old.tick;
+  run(old, 480);
+  assert.ok(Object.values(old.miles).every((t) => t === -1));
+  assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
 });

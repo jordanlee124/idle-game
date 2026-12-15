@@ -60,16 +60,122 @@ const TribeMap = (() => {
   }
   const isWater = (x, y) => (tileAt(x, y) === T.WATER ? 1 : 0);
   const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
-  const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(10, resAt(x, y)) / 10 : 1);
+  // water with 5 fish or more looks full (the game only reports fish changes below that)
+  const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(5, resAt(x, y)) / 5 : 1);
   const mix = (a, b, t) => a + (b - a) * t;
+
+  // ---------- shores ----------
+  // How far each point is from the shore, in tiles: positive out on the water, negative on land. It is
+  // measured between tile centres and smoothed with a Catmull-Rom curve, then wobbled with slow noise, so
+  // coasts and rivers bend instead of stepping along the tile grid, and water deepens away from the shore.
+  // Tile centres always stay on their own side, so nothing standing on land is drawn in the water.
+  const SU = 4; // shore samples per tile
+  let shoreRaw = null, shoreUp = null;
+  function chamfer(d, w, hh) {
+    const D = Math.SQRT2;
+    for (let y = 0; y < hh; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let v = d[i];
+        if (x > 0) v = Math.min(v, d[i - 1] + 1);
+        if (y > 0) {
+          v = Math.min(v, d[i - w] + 1);
+          if (x > 0) v = Math.min(v, d[i - w - 1] + D);
+          if (x < w - 1) v = Math.min(v, d[i - w + 1] + D);
+        }
+        d[i] = v;
+      }
+    for (let y = hh - 1; y >= 0; y--)
+      for (let x = w - 1; x >= 0; x--) {
+        const i = y * w + x;
+        let v = d[i];
+        if (x < w - 1) v = Math.min(v, d[i + 1] + 1);
+        if (y < hh - 1) {
+          v = Math.min(v, d[i + w] + 1);
+          if (x < w - 1) v = Math.min(v, d[i + w + 1] + D);
+          if (x > 0) v = Math.min(v, d[i + w - 1] + D);
+        }
+        d[i] = v;
+      }
+  }
+  function buildShoreRaw() {
+    const { W: w, H: hh, tiles } = world, n = w * hh;
+    const dW = new Float32Array(n), dL = new Float32Array(n); // to the nearest water centre, and land centre
+    for (let i = 0; i < n; i++) {
+      const wet = tiles[i] === T.WATER;
+      dW[i] = wet ? 0 : 99;
+      dL[i] = wet ? 99 : 0;
+    }
+    chamfer(dW, w, hh);
+    chamfer(dL, w, hh);
+    const raw = new Float32Array(n);
+    for (let i = 0; i < n; i++) raw[i] = tiles[i] === T.WATER ? Math.min(8, dL[i]) - 0.5 : 0.5 - Math.min(8, dW[i]);
+    // soften it (a 3x3 blur rounds the corners of bays and headlands), but keep every tile centre at least a
+    // quarter tile on its own side, so a stream one tile wide still runs unbroken
+    shoreRaw = new Float32Array(n);
+    for (let y = 0; y < hh; y++)
+      for (let x = 0; x < w; x++) {
+        let sum = 0, wt = 0;
+        for (let j = -1; j <= 1; j++)
+          for (let k = -1; k <= 1; k++) {
+            const xx = x + k, yy = y + j;
+            if (xx < 0 || yy < 0 || xx >= w || yy >= hh) continue;
+            const c = (j ? 1 : 2) * (k ? 1 : 2);
+            sum += raw[yy * w + xx] * c;
+            wt += c;
+          }
+        const i = y * w + x, v = sum / wt;
+        shoreRaw[i] = tiles[i] === T.WATER ? Math.max(v, 0.25) : Math.min(v, -0.25);
+      }
+  }
+  // Catmull-Rom weights for a point t (0..1) between the second and third of four samples
+  function crw(t, out) {
+    const t2 = t * t, t3 = t2 * t;
+    out[0] = (-t3 + 2 * t2 - t) / 2;
+    out[1] = (3 * t3 - 5 * t2 + 2) / 2;
+    out[2] = (-3 * t3 + 4 * t2 + t) / 2;
+    out[3] = (t3 - t2) / 2;
+  }
+  // the smooth shore field for tiles x0..x1, y0..y1, SU samples a tile
+  function buildShoreUp(x0, y0, x1, y1) {
+    const w = world.W, hh = world.H, uw = w * SU;
+    if (!shoreUp) shoreUp = new Float32Array(uw * hh * SU);
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(w - 1, x1); y1 = Math.min(hh - 1, y1);
+    const wx = [0, 0, 0, 0], wy = [0, 0, 0, 0];
+    const at = (x, y) => shoreRaw[Math.max(0, Math.min(hh - 1, y)) * w + Math.max(0, Math.min(w - 1, x))];
+    for (let v = y0 * SU; v < (y1 + 1) * SU; v++) {
+      const fy = (v + 0.5) / SU - 0.5, ty = Math.floor(fy);
+      crw(fy - ty, wy);
+      for (let u = x0 * SU; u < (x1 + 1) * SU; u++) {
+        const fx = (u + 0.5) / SU - 0.5, tx = Math.floor(fx);
+        crw(fx - tx, wx);
+        let sum = 0;
+        for (let j = 0; j < 4; j++) {
+          const yy = ty - 1 + j;
+          sum += wy[j] * (wx[0] * at(tx - 1, yy) + wx[1] * at(tx, yy) + wx[2] * at(tx + 1, yy) + wx[3] * at(tx + 2, yy));
+        }
+        shoreUp[v * uw + u] = sum;
+      }
+    }
+  }
+  // distance from the shore at a point in tile units (positive on the water), with the wobble
+  function shoreAt(fx, fy, n2) {
+    const uw = world.W * SU, uh = world.H * SU;
+    let gx = fx * SU - 0.5, gy = fy * SU - 0.5;
+    gx = Math.max(0, Math.min(uw - 1.001, gx));
+    gy = Math.max(0, Math.min(uh - 1.001, gy));
+    const x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0, i = y0 * uw + x0;
+    const v = (shoreUp[i] * (1 - tx) + shoreUp[i + 1] * tx) * (1 - ty) + (shoreUp[i + uw] * (1 - tx) + shoreUp[i + uw + 1] * tx) * ty;
+    return v + (vnoise(fx * 0.45, fy * 0.45, 56) - 0.5) * 0.34 + (n2 - 0.5) * 0.08;
+  }
 
   function groundPixel(fx, fy, out, o) {
     const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
-    const w = field(fx, fy, isWater) + (n2 - 0.5) * 0.22;
+    const sd = shoreAt(fx, fy, n2);
     let r, g, b;
-    if (w > 0.5) {
+    if (sd > 0) {
       // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
-      const depth = Math.min(1, (w - 0.5) / 0.5);
+      const d = Math.min(1, 0.12 + sd / 2.6), depth = d * (2 - d);
       const fish = field(fx, fy, fishAt);
       r = mix(78, 28, depth);
       g = mix(150, 74, depth);
@@ -78,12 +184,12 @@ const TribeMap = (() => {
       r = mix(r, avg, grey);
       g = mix(g, avg, grey);
       b = mix(b, avg + 6, grey);
-      if (w < 0.56) {
+      if (sd < 0.09) {
         // a thin line of foam where water meets land
-        const f = 1 - (w - 0.5) / 0.06;
-        r = mix(r, 196, f * 0.5);
-        g = mix(g, 222, f * 0.5);
-        b = mix(b, 218, f * 0.5);
+        const f = 1 - sd / 0.09;
+        r = mix(r, 196, f * 0.35);
+        g = mix(g, 222, f * 0.35);
+        b = mix(b, 218, f * 0.35);
       }
       const ripple = Math.sin(fx * 5 + n1 * 9) * Math.sin(fy * 3.3 - n2 * 7);
       r += ripple * 3;
@@ -98,11 +204,41 @@ const TribeMap = (() => {
       b = mix(72, 50, soil) + p * 14;
       // beaches: sand tiles, and a soft rim along every shore
       const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
-      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (w - 0.34) / 0.16)));
+      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (sd + 0.3) / 0.22)));
       if (sand > 0) {
         r = mix(r, 204, sand);
         g = mix(g, 186, sand);
         b = mix(b, 134, sand);
+      }
+    }
+    if (gs) {
+      // the season painted into the close-up squares themselves (the far map gets it from the overlays)
+      if (sd > 0) {
+        if (gs.snow > 0) {
+          // ice along the shore, ragged at its edge, with a dusting of snow on it; open water dark and still
+          const ice = Math.max(0, Math.min(1, (0.75 + (n1 - 0.5) * 0.7 - sd) / 0.25)) * Math.min(1, gs.snow * 1.25);
+          const frost = vnoise(fx * 1.6, fy * 1.6, 57);
+          r = mix(r * 0.85, 206 + frost * 30, ice);
+          g = mix(g * 0.9, 220 + frost * 24, ice);
+          b = mix(b * 0.95, 232 + frost * 16, ice);
+        }
+      } else {
+        if (gs.autumn > 0) {
+          // the grass yellows, and fallen leaves lie thick under the broadleaf trees
+          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
+          r = mix(r, 168, lit);
+          g = mix(g, 128, lit);
+          b = mix(b, 58, lit);
+        }
+        if (gs.snow > 0) {
+          // snow lying in drifts: bright on top, blue-grey in the hollows, thin where the grass pokes through
+          const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
+          const cover = Math.min(1, gs.snow * 1.25) * (0.86 + 0.14 * Math.max(0, Math.min(1, drift * 2 - 0.3)));
+          const sh = Math.max(0, Math.min(1, (0.55 - drift) * 1.8));
+          r = mix(r, 246 - sh * 44, cover);
+          g = mix(g, 249 - sh * 36, cover);
+          b = mix(b, 252 - sh * 18, cover);
+        }
       }
     }
     out[o] = r * (1 + grain);
@@ -111,10 +247,12 @@ const TribeMap = (() => {
     out[o + 3] = 255;
   }
 
-  function drawTree(c, x, y, i, r) {
-    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.35) * TPX, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.35) * TPX;
-    const rad = TPX * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.12); // a young or cut-back tree is smaller
+  function drawTree(c, x, y, i, r, P = TPX) {
+    // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
+    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.5) * P, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.5) * P;
+    const rad = P * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16); // a young or cut-back tree is smaller
     const conifer = h(i, 64) < 0.3;
+    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
     c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
@@ -135,10 +273,26 @@ const TribeMap = (() => {
         c.lineTo(cx - rad * 0.1 + Math.cos(a) * rr, cy - rad * 0.1 + Math.sin(a) * rr);
       }
       c.fill();
+      if (gs && gs.snow > 0.05) {
+        // snow caught on the tiers of branches: white along the lit side of each bough
+        c.globalAlpha = Math.min(1, gs.snow * 1.15);
+        c.fillStyle = '#eef3f8';
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2 + h(i, 70 + k) * 0.4, d = rad * (0.35 + h(i, 78 + k) * 0.4);
+          c.beginPath();
+          c.ellipse(cx + Math.cos(a) * d - rad * 0.06, cy + Math.sin(a) * d - rad * 0.08, rad * 0.2, rad * 0.11, a, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.beginPath();
+        c.arc(cx - rad * 0.12, cy - rad * 0.12, rad * 0.16, 0, Math.PI * 2);
+        c.fill();
+        c.globalAlpha = 1;
+      }
       return;
     }
     // a broadleaf crown: a few overlapping clumps, lit from the top left
-    const base = h(i, 65) < 0.5 ? ['#2a5a2a', '#3a7434', '#5a9442'] : ['#2f6030', '#447a38', '#6a9c48'];
+    let base = crownPalette(x, y, i);
+    if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
     for (let layer = 0; layer < 3; layer++) {
       c.fillStyle = base[layer];
       const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
@@ -151,43 +305,153 @@ const TribeMap = (() => {
       }
     }
   }
-  function drawBush(c, x, y, i, r) {
-    const cx = (x + 0.5) * TPX, cy = (y + 0.5) * TPX, rad = TPX * 0.3;
+  const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+  // summer crowns: stands of one kind of tree (slow noise) in a few greens, each tree a touch its own, and the
+  // inside of a wood darker than its sunlit edge, so a forest reads as a canopy rather than a field of balls
+  const CROWNS = [
+    ['#2a5a2a', '#3a7434', '#5a9442'], // oak green
+    ['#2f6030', '#447a38', '#6a9c48'], // lighter
+    ['#2c5226', '#456c2e', '#6e8c3e'], // olive (birch, hazel)
+    ['#24503a', '#33694a', '#4e8a5c'], // blue-green (lime, alder)
+  ];
+  const CROWN_SHADE = [1, 0.86, 0.74].map((f) => CROWNS.map((pal) => pal.map((c) => {
+    const [r, g, b] = hex(c);
+    return `rgb(${Math.round(r * f)},${Math.round(g * f)},${Math.round(b * f)})`;
+  })));
+  function crownPalette(x, y, i) {
+    const u = vnoise(x * 0.3, y * 0.3, 72) * 0.75 + h(i, 65) * 0.25;
+    let n = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && tileAt(x + dx, y + dy) === T.TREE) n++;
+    const deep = n >= 8 ? 2 : n >= 6 ? 1 : 0;
+    return CROWN_SHADE[deep][u < 0.32 ? 0 : u < 0.55 ? 1 : u < 0.75 ? 2 : 3];
+  }
+  // autumn colours for one broadleaf crown: whole stands turn together (slow noise), each tree a little its own way,
+  // mostly yellows, ochres and browns with some still green and a few russet reds
+  const AUTUMN = [
+    ['#4a5a22', '#64762c', '#86943c'], // still green, going olive
+    ['#7c6418', '#aa8c26', '#d2b648'], // yellow
+    ['#7a5018', '#a46c24', '#c89236'], // ochre
+    ['#6a4024', '#8e5a30', '#b07a44'], // brown
+    ['#6e2c1a', '#964226', '#bc6236'], // russet
+  ];
+  function autumnCrown(base, x, y, i, amt) {
+    const u = vnoise(x * 0.35, y * 0.35, 70) * 0.7 + h(i, 67) * 0.3;
+    const pal = AUTUMN[u < 0.3 ? 0 : u < 0.5 ? 1 : u < 0.64 ? 2 : u < 0.8 ? 3 : 4];
+    return base.map((c0, k) => {
+      const a = hex(c0), b = hex(pal[k]);
+      return `rgb(${Math.round(mix(a[0], b[0], amt))},${Math.round(mix(a[1], b[1], amt))},${Math.round(mix(a[2], b[2], amt))})`;
+    });
+  }
+  // a broadleaf tree in winter: bare limbs spreading from the trunk, a twiggy haze, snow along the tops of the boughs
+  function drawBareTree(c, cx, cy, rad, i) {
+    c.fillStyle = 'rgba(30,40,55,0.12)';
+    c.beginPath();
+    c.ellipse(cx + rad * 0.35, cy + rad * 0.4, rad * 0.85, rad * 0.7, 0, 0, Math.PI * 2);
+    c.fill();
+    // the fine twigs read as a thin brown haze, in a few uneven clumps rather than one disc
+    c.fillStyle = 'rgba(104,86,72,0.2)';
+    for (let k = 0; k < 4; k++) {
+      const a = h(i, 90 + k) * 6.283, d = rad * 0.3;
+      c.beginPath();
+      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.45 + h(i, 94 + k) * 0.2), 0, Math.PI * 2);
+      c.fill();
+    }
+    // a few crooked limbs of uneven length, each forking once or twice
+    const n = 4 + ((h(i, 71) * 3) | 0), lw = Math.max(0.8, rad * 0.09);
+    c.strokeStyle = '#54453a';
+    c.lineCap = 'round';
+    const snowy = [];
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + (h(i, 72 + k) - 0.5) * 1.1, L = rad * (0.55 + h(i, 80 + k) * 0.45);
+      const f = 0.35 + h(i, 98 + k) * 0.3, bend = (h(i, 102 + k) - 0.5) * 0.6;
+      const mx = cx + Math.cos(a + bend * 0.5) * L * f, my = cy + Math.sin(a + bend * 0.5) * L * f;
+      c.lineWidth = lw;
+      c.beginPath();
+      c.moveTo(cx, cy);
+      c.lineTo(mx, my);
+      c.stroke();
+      c.lineWidth = lw * 0.55;
+      c.beginPath();
+      const forks = h(i, 106 + k) < 0.5 ? [-0.5, 0.35] : [0.1];
+      for (const fo of forks) {
+        const b = a + bend + fo, r2 = L * (1 - f) * (0.8 + h(i, 110 + k) * 0.3), ex = mx + Math.cos(b) * r2, ey = my + Math.sin(b) * r2;
+        c.moveTo(mx, my);
+        c.lineTo(ex, ey);
+        snowy.push([mx, my, ex, ey]);
+      }
+      c.stroke();
+    }
+    if (gs.snow > 0.05) {
+      c.strokeStyle = 'rgba(242,246,250,' + Math.min(1, gs.snow * 1.1).toFixed(2) + ')';
+      c.lineWidth = lw * 0.45;
+      c.beginPath();
+      for (const [mx, my, ex, ey] of snowy) {
+        c.moveTo(mx - lw * 0.25, my - lw * 0.3);
+        c.lineTo(mx + (ex - mx) * 0.6 - lw * 0.25, my + (ey - my) * 0.6 - lw * 0.3);
+      }
+      c.stroke();
+    }
+    c.lineCap = 'butt';
+  }
+
+  function drawBush(c, x, y, i, r, P = TPX) {
+    const cx = (x + 0.5) * P, cy = (y + 0.5) * P, rad = P * 0.3;
     c.fillStyle = 'rgba(10,25,10,0.3)';
     c.beginPath();
-    c.ellipse(cx + 1.5, cy + 2, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
+    c.ellipse(cx + P * 0.125, cy + P * 0.17, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
     c.fill();
+    const bare = gs && gs.bare >= 0.5, fall = gs && !bare && gs.autumn > 0.3;
     for (const [dx, dy, col] of [[-0.35, 0.1, '#355f2c'], [0.35, 0.05, '#355f2c'], [0, -0.25, '#3f6d33'], [0, 0.05, '#4a7a3a']]) {
-      c.fillStyle = col;
+      c.fillStyle = bare ? 'rgba(96,80,66,0.55)' : fall ? (h(i, 9) < 0.5 ? '#8a5a2a' : '#9a7a32') : col;
       c.beginPath();
       c.arc(cx + dx * rad, cy + dy * rad, rad * 0.72, 0, Math.PI * 2);
       c.fill();
     }
+    if (bare && gs.snow > 0.05) {
+      // a cap of snow on the tangle
+      c.globalAlpha = Math.min(1, gs.snow * 1.1);
+      c.fillStyle = '#eef3f8';
+      c.beginPath();
+      c.ellipse(cx - rad * 0.1, cy - rad * 0.2, rad * 0.75, rad * 0.45, 0, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 1;
+    }
+    if (bare) return;
     for (let k = 0; k < r; k++) {
       const a = (k / 5) * Math.PI * 2 + h(i, 8) * 6;
       c.fillStyle = '#d63a48';
       c.beginPath();
-      c.arc(cx + Math.cos(a) * rad * 0.6, cy + Math.sin(a) * rad * 0.6, TPX * 0.07, 0, Math.PI * 2);
+      c.arc(cx + Math.cos(a) * rad * 0.6, cy + Math.sin(a) * rad * 0.6, P * 0.07, 0, Math.PI * 2);
       c.fill();
       c.fillStyle = 'rgba(255,220,220,0.7)';
-      c.fillRect(cx + Math.cos(a) * rad * 0.6 - 0.5, cy + Math.sin(a) * rad * 0.6 - 0.8, 1, 1);
+      c.fillRect(cx + Math.cos(a) * rad * 0.6 - P * 0.04, cy + Math.sin(a) * rad * 0.6 - P * 0.067, P * 0.083, P * 0.083);
     }
   }
-  function drawField(c, x, y, i, r) {
-    const px = x * TPX, py = y * TPX, m = TPX * 0.06;
+  function drawField(c, x, y, i, r, P = TPX) {
+    const px = x * P, py = y * P, m = P * 0.06;
     c.fillStyle = '#6e5538';
-    c.fillRect(px + m, py + m, TPX - 2 * m, TPX - 2 * m);
+    c.fillRect(px + m, py + m, P - 2 * m, P - 2 * m);
     c.fillStyle = '#5c4630';
     const rows = 4;
-    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (TPX - 2 * m)) / rows, TPX - 2 * m, Math.max(1, TPX * 0.07));
+    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (P - 2 * m)) / rows, P - 2 * m, Math.max(1, P * 0.07));
+    if (gs && gs.snow > 0.05) {
+      // snow over the furrows, the ridges showing through as faint lines
+      c.globalAlpha = Math.min(1, gs.snow * 1.15);
+      c.fillStyle = '#e8eef5';
+      c.fillRect(px + m, py + m, P - 2 * m, P - 2 * m);
+      c.fillStyle = 'rgba(150,140,130,0.45)';
+      for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (P - 2 * m)) / rows, P - 2 * m, Math.max(1, P * 0.04));
+      c.globalAlpha = 1;
+      return;
+    }
     if (r > 0) {
       // ripe gold, and grain left standing too long goes dull and grey as it sheds and falls over
       const ripe = r >= 100;
       c.fillStyle = r >= 140 ? '#9c8a58' : ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
-      const hgt = Math.max(1, (Math.min(100, r) / 100) * TPX * 0.22) * (r >= 140 ? 0.8 : 1);
+      const hgt = Math.max(1, (Math.min(100, r) / 100) * P * 0.22) * (r >= 140 ? 0.8 : 1);
       for (let k = 0; k < rows; k++)
         for (let j = 0; j < 5; j++) {
-          const sx2 = px + m + (j + 0.5) * ((TPX - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (TPX - 2 * m)) / rows;
+          const sx2 = px + m + (j + 0.5) * ((P - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (P - 2 * m)) / rows;
           c.beginPath();
           c.arc(sx2, sy2, hgt * 0.6 + 0.4, 0, Math.PI * 2);
           c.fill();
@@ -196,95 +460,264 @@ const TribeMap = (() => {
   }
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
-  function paintRegion(x0, y0, x1, y1) {
-    x0 = Math.max(0, x0);
-    y0 = Math.max(0, y0);
-    x1 = Math.min(world.W - 1, x1);
-    y1 = Math.min(world.H - 1, y1);
-    const wpx = (x1 - x0 + 1) * TPX, hpx = (y1 - y0 + 1) * TPX;
-    const img = tctx.createImageData(wpx, hpx), d = img.data;
+  function groundImage(g, x0, y0, x1, y1, res = TPX) {
+    const wpx = (x1 - x0 + 1) * res, hpx = (y1 - y0 + 1) * res;
+    const img = g.createImageData(wpx, hpx), d = img.data;
     for (let py = 0; py < hpx; py++)
-      for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / TPX, y0 + (py + 0.5) / TPX, d, (py * wpx + px) * 4);
-    tctx.putImageData(img, x0 * TPX, y0 * TPX);
-    tctx.save();
-    tctx.beginPath();
-    tctx.rect(x0 * TPX, y0 * TPX, wpx, hpx);
-    tctx.clip();
-    // fields, then bushes, then trees (whose crowns spill into neighbouring tiles)
+      for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / res, y0 + (py + 0.5) / res, d, (py * wpx + px) * 4);
+    return img;
+  }
+  // fields, then bushes, then trees (whose crowns spill into neighbouring tiles), P pixels a tile, clipped
+  function paintObjects(c, x0, y0, x1, y1, P) {
+    c.save();
+    c.beginPath();
+    c.rect(x0 * P, y0 * P, (x1 - x0 + 1) * P, (y1 - y0 + 1) * P);
+    c.clip();
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
           if (x < 0 || y < 0 || x >= world.W || y >= world.H) continue;
           const i = y * world.W + x;
           if (world.tiles[i] !== kind) continue;
-          if (kind === T.FIELD) drawField(tctx, x, y, i, world.res[i]);
-          else if (kind === T.BUSH) drawBush(tctx, x, y, i, world.res[i]);
-          else drawTree(tctx, x, y, i, world.res[i]);
+          if (kind === T.FIELD) drawField(c, x, y, i, world.res[i], P);
+          else if (kind === T.BUSH) drawBush(c, x, y, i, world.res[i], P);
+          else drawTree(c, x, y, i, world.res[i], P);
         }
-    tctx.restore();
+    c.restore();
+  }
+  function paintRegion(x0, y0, x1, y1) {
+    x0 = Math.max(0, x0);
+    y0 = Math.max(0, y0);
+    x1 = Math.min(world.W - 1, x1);
+    y1 = Math.min(world.H - 1, y1);
+    tctx.putImageData(groundImage(tctx, x0, y0, x1, y1), x0 * TPX, y0 * TPX);
+    paintObjects(tctx, x0, y0, x1, y1, TPX);
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
     paintRegion(x - 1, y - 1, x + 1, y + 1);
+    dirtyDetail(x, y);
   }
   function buildTerrain() {
+    buildShoreRaw();
+    buildShoreUp(0, 0, world.W - 1, world.H - 1);
     terrain = document.createElement('canvas');
     terrain.width = world.W * TPX;
     terrain.height = world.H * TPX;
     tctx = terrain.getContext('2d');
     for (let y = 0; y < world.H; y += 30) paintRegion(0, y, world.W - 1, y + 29);
+    detail.clear();
   }
 
-  // ---------- seasons: overlays painted from the tiles, faded in and out ----------
+  // ---------- close-up detail ----------
+  // The baked map has 12 pixels a tile, which goes soft when the camera comes close. There the land in view is
+  // drawn again in squares of CH tiles at the screen's own sharpness (the ground scaled up smooth, the trees,
+  // bushes and fields drawn afresh at full size), a few squares a frame, and kept until their tiles change.
+  const CH = 12;
+  let gs = null; // the season being painted into a close-up square ({ snow, autumn, bare }), null for the far map
+  const detail = new Map(); // square key -> { c, P, dirty, used }
+  let detailP = 0, detailFrame = 0, groundTmp = null;
+  const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
+  const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
+  function dirtyDetail(x, y) {
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const e = detail.get(Math.floor((y + dy) / CH) * 4096 + Math.floor((x + dx) / CH));
+        if (e) e.dirty = true;
+      }
+  }
+  function paintDetail(cx, cy, P, e) {
+    const x0 = cx * CH, y0 = cy * CH, x1 = Math.min(world.W, x0 + CH) - 1, y1 = Math.min(world.H, y0 + CH) - 1;
+    const nw = x1 - x0 + 1, nh = y1 - y0 + 1;
+    // the ground itself is worked out at up to 20 pixels a tile here (shores, foam and sand rims stay crisp up close)
+    const GR = Math.min(P, 20);
+    if (!groundTmp || groundTmp.width !== CH * GR) {
+      groundTmp = document.createElement('canvas');
+      groundTmp.width = CH * GR;
+      groundTmp.height = CH * GR;
+    }
+    const gt = groundTmp.getContext('2d');
+    gs = detailSeason;
+    gt.putImageData(groundImage(gt, x0, y0, x1, y1, GR), 0, 0);
+    if (!e || e.P !== P) {
+      const c = document.createElement('canvas');
+      c.width = nw * P;
+      c.height = nh * P;
+      e = { c, P, nw, nh };
+    }
+    const g = e.c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.drawImage(groundTmp, 0, 0, nw * GR, nh * GR, 0, 0, nw * P, nh * P);
+    g.save();
+    g.translate(-x0 * P, -y0 * P);
+    paintObjects(g, x0, y0, x1, y1, P);
+    g.restore();
+    gs = null;
+    e.dirty = false;
+    e.sk = detailSK;
+    return e;
+  }
+  // the season the squares are painted in, in steps of a sixth so a slow change repaints only now and then
+  let detailSK = '', detailSeason = null;
+  function seasonForDetail() {
+    if (!snap || snap.season === undefined) {
+      detailSeason = null;
+      detailSK = '';
+      return;
+    }
+    const a = seasonAmounts(), q = (v) => Math.round(Math.max(0, Math.min(1, v)) * 6) / 6;
+    const se = { snow: q(a.snow), bare: q(a.snow * 1.25), autumn: q(a.autumn) };
+    detailSK = se.snow + ':' + se.bare + ':' + se.autumn;
+    detailSeason = se.snow || se.bare || se.autumn ? se : null;
+  }
+  // the sharpness the squares are drawn at for this zoom (0: not needed)
+  function detailWant(s) {
+    const want = s * dpr;
+    if (want < 17) return 0; // further out the baked map is sharp enough
+    // keep the current sharpness while it still suits, so a small zoom doesn't redraw everything
+    return detailP && detailP >= want * 0.85 && detailP <= want * 1.6 ? detailP : DETAIL_P.find((p) => p >= want * 0.85) || DETAIL_P[DETAIL_P.length - 1];
+  }
+  function detailRange(s) {
+    return [
+      Math.max(0, Math.floor((cam.x - W / 2 / s) / CH)), Math.min(Math.ceil(world.W / CH) - 1, Math.floor((cam.x + W / 2 / s) / CH)),
+      Math.max(0, Math.floor((cam.y - H / 2 / s) / CH)), Math.min(Math.ceil(world.H / CH) - 1, Math.floor((cam.y + H / 2 / s) / CH)),
+    ];
+  }
+  // whether sharp squares already cover the whole view (then the big baked map need not be drawn under them)
+  function detailCovers(s) {
+    const P = detailWant(s);
+    if (!P || P !== detailP) return false;
+    const [cx0, cx1, cy0, cy1] = detailRange(s);
+    if (sx(cx0 * CH) > 0 || sy(cy0 * CH) > 0 || sx((cx1 + 1) * CH) < W || sy((cy1 + 1) * CH) < H) return false; // the world's edge shows
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) if (!detail.has(cy * 4096 + cx)) return false;
+    return true;
+  }
+  function drawDetail(s) {
+    const P = detailWant(s);
+    if (!P) return;
+    if (P !== detailP) {
+      detail.clear();
+      detailP = P;
+    }
+    detailFrame++;
+    const [cx0, cx1, cy0, cy1] = detailRange(s);
+    // squares nearest the middle of the view first; at most ~8 ms of painting a frame
+    const todo = [];
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) todo.push([cx, cy, Math.hypot((cx + 0.5) * CH - cam.x, (cy + 0.5) * CH - cam.y)]);
+    todo.sort((a, b) => a[2] - b[2]);
+    let spent = 0; // only the painting counts: the canvas may also be busy with earlier draws
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    for (const [cx, cy] of todo) {
+      const k = cy * 4096 + cx;
+      let e = detail.get(k);
+      if ((!e || e.dirty || e.sk !== detailSK) && spent < 8) {
+        const a = performance.now();
+        e = paintDetail(cx, cy, P, e);
+        spent += performance.now() - a;
+        detail.set(k, e);
+      }
+      if (!e) continue;
+      e.used = detailFrame;
+      // a hair of overlap hides the seams between squares
+      ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
+    }
+    ctx.restore();
+    let bytes = 0;
+    for (const e of detail.values()) bytes += e.c.width * e.c.height * 4;
+    if (bytes > DETAIL_BYTES) {
+      // forget the squares looked at longest ago (never the ones on screen now)
+      const old = [...detail].sort((a, b) => a[1].used - b[1].used);
+      for (const [k, e] of old) {
+        if (bytes <= DETAIL_BYTES || e.used === detailFrame) break;
+        bytes -= e.c.width * e.c.height * 4;
+        detail.delete(k);
+      }
+    }
+  }
+
+  // ---------- seasons: overlays painted from the same smooth fields as the ground, faded in and out ----------
+  // Each overlay pixel is worked out from smooth values (how much water, how much wood, slow noise), never
+  // from one tile or one random pixel, so when it is stretched over the map it stays soft instead of blocky.
+  // Autumn is laid on in the 'color' blend, so the crowns keep their own light and shade and only turn colour.
   const SPX = 4; // overlay pixels per tile
-  let over = null, overAt = 0, overDirty = false;
+  let over = null, overAt = 0, overDirty = false, overTiles = null;
+  const isTree = (x, y) => (tileAt(x, y) === T.TREE ? 1 : 0);
+  // a broadleaf tree (drawTree makes about a third of the trees pines, by the same hash)
+  const isLeafy = (x, y) => (tileAt(x, y) === T.TREE && h(Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x)), 64) >= 0.3 ? 1 : 0);
   function buildOverlays() {
     const w = world.W * SPX, hh = world.H * SPX;
     const mk = () => {
       const c = document.createElement('canvas');
       c.width = w;
       c.height = hh;
-      const g = c.getContext('2d');
-      return { c, g, img: g.createImageData(w, hh) };
+      return { c, g: c.getContext('2d') };
     };
-    const snow = mk(), autumn = mk(), bloom = mk(), dry = mk();
-    const put = (o, k, r, g, b, a) => {
-      o.img.data[k] = r;
-      o.img.data[k + 1] = g;
-      o.img.data[k + 2] = b;
-      o.img.data[k + 3] = a;
-    };
-    for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
-      const tx = (x / SPX) | 0, ty = (y / SPX) | 0, i = ty * world.W + tx, t = world.tiles[i];
-      const k = (y * w + x) * 4;
-      const n = h(x * 7919 + y, 31);
-      const fx = (x % SPX) / SPX - 0.4, fy = (y % SPX) / SPX - 0.4, inCrown = fx * fx + fy * fy < 0.16;
-      if (t === T.WATER) {
-        // ice creeps out from the shore
-        const shore = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => {
-          const j = (ty + b) * world.W + tx + a;
-          return tx + a >= 0 && tx + a < world.W && ty + b >= 0 && ty + b < world.H && world.tiles[j] !== T.WATER;
-        });
-        if (shore) put(snow, k, 215, 232, 245, 150 + n * 60);
-        continue;
-      }
-      if (t === T.TREE) {
-        put(snow, k, 245, 248, 252, n < 0.55 ? 235 : 70);
-        if (inCrown || n < 0.3) {
-          const hue = h(i, 33);
-          const c = hue < 0.4 ? [214, 112, 40] : hue < 0.7 ? [226, 170, 48] : [176, 62, 38];
-          put(autumn, k, c[0], c[1], c[2], 200);
+    over = { snow: mk(), autumn: mk(), bare: mk(), dry: mk() };
+    for (let y = 0; y < world.H; y += 40) paintOver(0, y, world.W - 1, y + 39);
+    overTiles = world.tiles.slice();
+    overAt = performance.now();
+  }
+  // repaint the season overlays for tiles x0..x1, y0..y1 (plus a tile of margin for the blends)
+  function paintOver(x0, y0, x1, y1) {
+    x0 = Math.max(0, x0 - 1);
+    y0 = Math.max(0, y0 - 1);
+    x1 = Math.min(world.W - 1, x1 + 1);
+    y1 = Math.min(world.H - 1, y1 + 1);
+    const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX;
+    const snow = over.snow.g.createImageData(w, hh), autumn = over.autumn.g.createImageData(w, hh), bare = over.bare.g.createImageData(w, hh), dry = over.dry.g.createImageData(w, hh);
+    const S = snow.data, A = autumn.data, B = bare.data, D = dry.data;
+    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+    for (let py = 0; py < hh; py++)
+      for (let px = 0; px < w; px++) {
+        const fx = x0 + (px + 0.5) / SPX, fy = y0 + (py + 0.5) / SPX, k = (py * w + px) * 4;
+        const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52);
+        const sd = shoreAt(fx, fy, n2); // the same shore line as the ground
+        if (sd > 0) {
+          // ice: a rim along the shore, ragged at its edge; small ponds and streams freeze over
+          const ice = ramp((1.1 + (n1 - 0.5) * 0.9 - sd) / 0.25);
+          S[k] = 214; S[k + 1] = 230; S[k + 2] = 242; S[k + 3] = 40 + ice * 190;
+          continue;
         }
-      } else {
-        put(snow, k, 240 + n * 12, 244 + n * 10, 250, 225 + n * 30);
-        put(autumn, k, 176, 140, 64, 46);
-        put(dry, k, 196, 164, 86, t === T.FIELD ? 70 : 110);
-        if (t === T.GRASS && n > 0.985) put(bloom, k, n > 0.993 ? 250 : 240, n > 0.993 ? 250 : 170, n > 0.993 ? 240 : 200, 230);
-        if (t === T.BUSH && n > 0.8) put(bloom, k, 250, 245, 235, 230);
+        const tr = ramp(field(fx, fy, isTree) * 1.25);
+        const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
+        // snow: deep on open ground, in drifts; thin under the trees so the crowns stay dark and dusted
+        const open = 225 + (drift - 0.5) * 50, under = 95 + drift * 40;
+        S[k] = 214 + drift * 38; S[k + 1] = 224 + drift * 28; S[k + 2] = 242 + drift * 10; S[k + 3] = open + (under - open) * tr;
+        // autumn: whole stands of trees turn together, in patches from yellow through orange to red
+        const hue = vnoise(fx * 0.55, fy * 0.55, 70) * 0.65 + vnoise(fx * 1.7, fy * 1.7, 71) * 0.35;
+        // mostly yellows, ochres and browns, some still olive, a few russet (pure reds everywhere looked like sweets)
+        const [ar, ag, ab] = hue < 0.32 ? [150, 150, 62] : hue < 0.48 ? [212, 172, 52] : hue < 0.6 ? [198, 136, 52] : hue < 0.72 ? [150, 104, 62] : [172, 76, 42];
+        // the broadleaf trees turn (pines and firs keep their green); round them, fallen leaves and dry gold
+        const core = ramp((field(fx, fy, isLeafy) * 1.3 - 0.35) / 0.45);
+        A[k] = 176 + (ar - 176) * core; A[k + 1] = 140 + (ag - 140) * core; A[k + 2] = 64 + (ab - 64) * core;
+        A[k + 3] = 40 + 170 * core;
+        // winter: the broadleaf trees stand bare, grey-brown; the pines stay dark green
+        B[k] = 118; B[k + 1] = 104; B[k + 2] = 92; B[k + 3] = 175 * core;
+        // drought: parched grass, a little less under the trees
+        D[k] = 196; D[k + 1] = 164; D[k + 2] = 86; D[k + 3] = 110 - 60 * tr;
       }
+    over.snow.g.putImageData(snow, x0 * SPX, y0 * SPX);
+    over.autumn.g.putImageData(autumn, x0 * SPX, y0 * SPX);
+    over.bare.g.putImageData(bare, x0 * SPX, y0 * SPX);
+    over.dry.g.putImageData(dry, x0 * SPX, y0 * SPX);
+  }
+  // after tiles change (trees felled, fields cleared), repaint only the places that changed
+  function refreshOver() {
+    let x0 = world.W, y0 = world.H, x1 = -1, y1 = -1;
+    const n = world.tiles.length;
+    for (let i = 0; i < n; i++) {
+      if (world.tiles[i] === overTiles[i]) continue;
+      overTiles[i] = world.tiles[i];
+      const x = i % world.W, y = (i / world.W) | 0;
+      // a far-off change starts its own patch, so two corners of the map don't repaint all between them
+      if (x1 >= 0 && (x - x1 > 24 || x0 - x > 24 || y - y1 > 24)) {
+        paintOver(x0, y0, x1, y1);
+        x0 = world.W; y0 = world.H; x1 = -1; y1 = -1;
+      }
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
     }
-    for (const o of [snow, autumn, bloom, dry]) o.g.putImageData(o.img, 0, 0);
-    over = { snow: snow.c, autumn: autumn.c, bloom: bloom.c, dry: dry.c };
+    if (x1 >= 0) paintOver(x0, y0, x1, y1);
     overAt = performance.now();
   }
   function seasonAmounts() {
@@ -299,18 +732,72 @@ const TribeMap = (() => {
   }
   function drawSeason(s) {
     if (snap.season === undefined) return;
-    if (!over || (overDirty && performance.now() - overAt > 15000)) {
+    if (detailCovers(s)) return; // the close-up squares carry the season themselves
+    if (!over) buildOverlays();
+    else if (overDirty && performance.now() - overAt > 4000) {
       overDirty = false;
-      buildOverlays();
+      refreshOver();
     }
     const a = seasonAmounts();
     ctx.save();
     ctx.imageSmoothingEnabled = true;
-    for (const k of ['dry', 'autumn', 'bloom', 'snow']) {
+    a.bare = Math.min(1, a.snow * 1.25);
+    for (const k of ['dry', 'autumn', 'bare', 'snow']) {
       if (a[k] <= 0.01) continue;
-      ctx.globalAlpha = a[k];
-      ctx.drawImage(over[k], sx(0), sy(0), world.W * s, world.H * s);
+      ctx.globalAlpha = Math.min(1, a[k]);
+      ctx.globalCompositeOperation = k === 'autumn' || k === 'bare' ? 'color' : 'source-over';
+      ctx.drawImage(over[k].c, sx(0), sy(0), world.W * s, world.H * s);
     }
+    ctx.restore();
+  }
+  // the edge of the world: the land fades out into open sea over a few tiles, so no straight line shows
+  function drawWorldEdge(s) {
+    const L = sx(0), T0 = sy(0), R = sx(world.W), B = sy(world.H), d = Math.min(14 * s, 160);
+    if (L < -d && T0 < -d && R > W + d && B > H + d) return;
+    ctx.save();
+    const sea = 'rgba(28,74,112,1)', clear = 'rgba(28,74,112,0)';
+    for (const [x0, y0, x1, y1, rx, ry, rw, rh] of [
+      [L, 0, L + d, 0, L, T0, d, B - T0], [R, 0, R - d, 0, R - d, T0, d, B - T0],
+      [0, T0, 0, T0 + d, L, T0, R - L, d], [0, B, 0, B - d, L, B - d, R - L, d],
+    ]) {
+      if (rx > W || ry > H || rx + rw < 0 || ry + rh < 0) continue;
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, sea);
+      g.addColorStop(1, clear);
+      ctx.fillStyle = g;
+      ctx.fillRect(rx, ry, rw, rh);
+    }
+    ctx.restore();
+  }
+  function drawBloom(s) {
+    if (snap.season === undefined) return;
+    const a = seasonAmounts();
+    if (a.bloom > 0.01 && s >= 7) drawBlossom(s, a.bloom * Math.min(1, (s - 7) / 4));
+  }
+  // spring flowers, drawn small and sharp where the camera looks: a scatter in the grass, white on the bushes
+  const BLOOM_COL = ['#f4efe2', '#f2c6d8', '#f6e27a', '#c9b8f0'];
+  function drawBlossom(s, amt) {
+    const tx0 = Math.max(0, Math.floor(cam.x - W / 2 / s)), tx1 = Math.min(world.W - 1, Math.ceil(cam.x + W / 2 / s));
+    const ty0 = Math.max(0, Math.floor(cam.y - H / 2 / s)), ty1 = Math.min(world.H - 1, Math.ceil(cam.y + H / 2 / s));
+    const r = Math.max(0.7, s * 0.045);
+    ctx.save();
+    ctx.globalAlpha = amt;
+    for (let y = ty0; y <= ty1; y++)
+      for (let x = tx0; x <= tx1; x++) {
+        const i = y * world.W + x, t = world.tiles[i];
+        if (t === T.GRASS) {
+          if (h(i, 81) > 0.16) continue;
+          const col = BLOOM_COL[(h(i, 82) * BLOOM_COL.length) | 0], n = 2 + ((h(i, 83) * 4) | 0);
+          ctx.fillStyle = col;
+          for (let k = 0; k < n; k++) ctx.fillRect(sx(x + h(i, 84 + k)) - r, sy(y + h(i, 90 + k)) - r, r * 2, r * 2);
+        } else if (t === T.BUSH) {
+          ctx.fillStyle = '#fbf7ee';
+          for (let k = 0; k < 6; k++) {
+            const an = h(i, 96 + k) * 6.283, d = 0.12 + h(i, 102 + k) * 0.16;
+            ctx.fillRect(sx(x + 0.5 + Math.cos(an) * d) - r, sy(y + 0.5 + Math.sin(an) * d) - r, r * 2, r * 2);
+          }
+        }
+      }
     ctx.restore();
   }
   const flakes = Array.from({ length: 220 }, () => ({ x: Math.random(), y: Math.random(), v: 0.04 + Math.random() * 0.08, w: Math.random() * 6 }));
@@ -339,6 +826,50 @@ const TribeMap = (() => {
     return { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a };
   }
 
+  // ---------- walking: each person's step cycle and the way they face ----------
+  // The step advances with the ground covered, so feet keep pace with the walk at any game speed
+  // (capped, so a fast-forwarded crowd shuffles rather than flickers). Someone standing still keeps
+  // the way they last faced; those by the evening fire turn to face it.
+  const gait = new Map();
+  const STEP = 0.42; // tiles a full step cycle (two strides) covers
+  const STEPS_MAX = 3.2; // most step cycles a second shown
+  function gaitOf(id, x, y, dt, task) {
+    let g = gait.get(id);
+    if (!g) gait.set(id, (g = { ph: h(id, 21), fx: 0, fy: 1, mv: 0, seen: 0 }));
+    g.seen = snapSeq;
+    const c = curPos.get(id), p = prevPos.get(id) || c;
+    const vx = c.x - p.x, vy = c.y - p.y, d = Math.hypot(vx, vy); // tiles since the last picture
+    const moving = d > 0.004 && d < 6;
+    // ease in and out of walking, so a stop is not a freeze mid-stride
+    g.mv += ((moving ? 1 : 0) - g.mv) * Math.min(1, dt * 8);
+    if (moving) {
+      const rate = Math.min(STEPS_MAX, d / 0.25 / STEP);
+      g.ph = (g.ph + rate * dt) % 1;
+      const k = Math.min(1, dt * 10);
+      g.fx += (vx / d - g.fx) * k;
+      g.fy += (vy / d - g.fy) * k;
+    } else {
+      if (task === 'hearth' && fires.length) {
+        // turn to the nearest fire, if it is close by
+        let best = null, bd = 49;
+        for (const f of fires) {
+          const dd = (f.x - x) * (f.x - x) + (f.y - y) * (f.y - y);
+          if (dd < bd) { bd = dd; best = f; }
+        }
+        if (best && bd > 0.04) {
+          const dd = Math.sqrt(bd), k = Math.min(1, dt * 4);
+          g.fx += ((best.x - x) / dd - g.fx) * k;
+          g.fy += ((best.y - y) / dd - g.fy) * k;
+        }
+      }
+      // let the stride settle back to feet together
+      if (g.mv < 0.05) g.ph = g.ph < 0.5 ? g.ph * 0.9 : 1 - (1 - g.ph) * 0.9;
+    }
+    const n = Math.hypot(g.fx, g.fy) || 1;
+    return { ph: g.ph, mv: g.mv, fx: g.fx / n, fy: g.fy / n };
+  }
+  let fires = [], snapSeq = 0;
+
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
   const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a', '#2b2723'];
@@ -358,8 +889,8 @@ const TribeMap = (() => {
   }
 
   const CARRY_COL = { loot: '#e8c048', wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
-  function drawPerson(pr, x, y, s, t) {
-    const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank] = pr;
+  function drawPerson(pr, x, y, s, t, gt) {
+    const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank, starving, fled] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
     const wet = world && world.tiles[Math.floor(y) * world.W + Math.floor(x)] === 2;
@@ -416,57 +947,99 @@ const TribeMap = (() => {
       }
       return;
     }
-    const bob = (task && task !== 'socialize' ? Math.sin(t * 10 + id) : 0) * r * 0.08;
+    // walking: a bob at each footfall and a sway from foot to foot; at work, the old steady bob
+    const mv = gt ? gt.mv : 0, sw = gt ? Math.sin(gt.ph * Math.PI * 2) : 0;
+    const fx = gt ? gt.fx : 0, fy = gt ? gt.fy : 1, lx = -fy, ly = fx; // facing, and to the left of it
+    const work = task && task !== 'socialize' && task !== 'hearth' ? Math.sin(t * 10 + id) * r * 0.08 : 0;
+    const bob = mv > 0.05 ? -Math.abs(Math.cos(gt.ph * Math.PI * 2)) * r * 0.09 * mv : work * (1 - mv);
+    const swayX = lx * sw * r * 0.07 * mv;
     circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
-    circle(px, py + bob, r, cloth);
-    circle(px, py - r * 0.15 + bob, r * 0.55, skin);
+    const limbs = gt && r >= 2.6 && boat !== 1 && boat !== 2;
+    if (limbs) {
+      // feet, one ahead and one behind as they walk, together when they stand
+      const st = r * 0.95 * mv, fr = Math.max(0.9, r * 0.3), shoe = age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
+      for (const side of [1, -1]) {
+        const f = side * sw * st, ox = lx * side * r * 0.36, oy = ly * side * r * 0.36;
+        ctx.fillStyle = shoe;
+        ctx.beginPath();
+        ctx.ellipse(px + ox + fx * f, py + oy + fy * f + r * 0.45, fr * 1.3, fr, Math.atan2(fy, fx), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const bx = px + swayX + (limbs ? fx * r * 0.04 : 0);
+    if (fled) {
+      // lately fled here: a bundle of all they could carry, slung on the back
+      circle(bx - r * 0.55, py - r * 0.55 + bob, r * 0.62, '#7a5e3e');
+      circle(bx - r * 0.65, py - r * 0.68 + bob, r * 0.3, '#9a7c56');
+    }
+    if (limbs) {
+      // arms swing against the legs; hands show at the sides
+      const hr = Math.max(0.7, r * 0.2);
+      for (const side of [1, -1]) {
+        const f = -side * sw * r * 0.42 * mv, ox = lx * side * r * 0.92, oy = ly * side * r * 0.92;
+        circle(bx + ox + fx * f, py + oy + fy * f + bob + r * 0.1, r * 0.3, cloth); // sleeve
+        circle(bx + ox * 1.08 + fx * f * 1.25, py + oy * 1.08 + fy * f * 1.25 + bob + r * 0.22, hr, skin);
+      }
+    }
+    circle(bx, py + bob, r, cloth);
+    if (starving) {
+      // starving: a thin dark rim, and now and then the empty bowl over their head
+      ctx.strokeStyle = 'rgba(40,30,20,0.8)';
+      ctx.lineWidth = Math.max(1, r * 0.14);
+      ctx.beginPath();
+      ctx.arc(bx, py + bob, r * 1.05, 0, Math.PI * 2);
+      ctx.stroke();
+      if (s > 16 && Math.sin(t * 1.7 + id) > 0.2) drawWoeMark('hunger', bx, py - r * 2.2, Math.max(4, r * 0.55), t);
+    }
+    const hx = bx + (limbs ? fx * r * 0.12 : 0), hy = py + (limbs ? fy * r * 0.1 : 0); // the head leans the way they face
+    circle(hx, hy - r * 0.15 + bob, r * 0.55, skin);
     // hair
     ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.3 + bob, r * 0.5, Math.PI, 0);
+    ctx.arc(hx, hy - r * 0.3 + bob, r * 0.5, Math.PI, 0);
     ctx.fill();
     if (sex === 'f' && age >= 12) {
-      ctx.fillRect(px - r * 0.55, py - r * 0.3 + bob, r * 0.18, r * 0.6);
-      ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
+      ctx.fillRect(hx - r * 0.55, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
+      ctx.fillRect(hx + r * 0.37, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
     }
     if (rank === 2) {
       // the ruler wears a gold circlet with three points
       ctx.fillStyle = '#e8c048';
       const cy = py - r * 0.75 + bob, w = r * 0.55;
       ctx.beginPath();
-      ctx.moveTo(px - w, cy + r * 0.12);
-      ctx.lineTo(px - w, cy - r * 0.18);
-      ctx.lineTo(px - w * 0.5, cy);
-      ctx.lineTo(px, cy - r * 0.3);
-      ctx.lineTo(px + w * 0.5, cy);
-      ctx.lineTo(px + w, cy - r * 0.18);
-      ctx.lineTo(px + w, cy + r * 0.12);
+      ctx.moveTo(bx - w, cy + r * 0.12);
+      ctx.lineTo(bx - w, cy - r * 0.18);
+      ctx.lineTo(bx - w * 0.5, cy);
+      ctx.lineTo(bx, cy - r * 0.3);
+      ctx.lineTo(bx + w * 0.5, cy);
+      ctx.lineTo(bx + w, cy - r * 0.18);
+      ctx.lineTo(bx + w, cy + r * 0.12);
       ctx.closePath();
       ctx.fill();
       // and is easy to pick out in a crowd: a crown floats over their head
-      drawCrown(px, py - r * 1.6 + bob, Math.max(4, r * 0.55));
+      drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55));
     } else if (rank === 1) {
       // nobles wear a gold band
       ctx.fillStyle = '#d8b048';
-      ctx.fillRect(px - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
+      ctx.fillRect(bx - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
     }
     if (job === 14 && !carry) {
       // a priest's pale stole
       ctx.fillStyle = '#e8e0c8';
-      ctx.fillRect(px - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
+      ctx.fillRect(bx - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
     }
     if (task === 'pilgrim') {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.16);
       ctx.beginPath();
-      ctx.moveTo(px + r * 1.05, py + r * 1.1 + bob);
-      ctx.lineTo(px + r * 1.05, py - r * 1.7 + bob);
+      ctx.moveTo(bx + r * 1.05, py + r * 1.1 + bob);
+      ctx.lineTo(bx + r * 1.05, py - r * 1.7 + bob);
       ctx.stroke();
-      circle(px + r * 1.05, py - r * 1.05 + bob, Math.max(1, r * 0.22), '#c8a060');
+      circle(bx + r * 1.05, py - r * 1.05 + bob, Math.max(1, r * 0.22), '#c8a060');
       ctx.fillStyle = '#7a5a3a';
       ctx.beginPath();
-      ctx.ellipse(px, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.ellipse(bx, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     if (task === 'raid' || task === 'defend') {
@@ -474,43 +1047,43 @@ const TribeMap = (() => {
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.18);
       ctx.beginPath();
-      ctx.moveTo(px - r * 0.9, py + r * 0.9 + bob);
-      ctx.lineTo(px + r * 1.1, py - r * 1.4 + bob);
+      ctx.moveTo(bx - r * 0.9, py + r * 0.9 + bob);
+      ctx.lineTo(bx + r * 1.1, py - r * 1.4 + bob);
       ctx.stroke();
       ctx.fillStyle = '#c8c4b8';
       ctx.beginPath();
-      ctx.arc(px + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
+      ctx.arc(bx + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = task === 'raid' ? '#c0302a' : '#3a64a8';
-      ctx.fillRect(px - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
+      ctx.fillRect(bx - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
     }
     if (carry) {
       const c = CARRY_COL[carry] || '#d8434e';
       if (job === 13) {
         // a trader's pack: a bigger bundle on the back, tied with a strap
         ctx.fillStyle = '#6a4a2a';
-        ctx.fillRect(px - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
+        ctx.fillRect(bx - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
         ctx.fillStyle = c;
-        ctx.fillRect(px - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
+        ctx.fillRect(bx - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
       } else {
         ctx.fillStyle = c;
-        ctx.fillRect(px + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
+        ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
       }
     }
     if (selected === id) {
       ctx.strokeStyle = '#ffd27a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(px, py, r * 1.6, 0, Math.PI * 2);
+      ctx.arc(bx, py, r * 1.6, 0, Math.PI * 2);
       ctx.stroke();
     }
     if ((s >= 26 && snap.people.length <= 12) || s >= 40 || selected === id) {
       ctx.font = `${selected === id ? '600 ' : ''}11px Segoe UI, sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
-      ctx.fillText(name, px + 1, py - r * 1.5 + 1);
+      ctx.fillText(name, bx + 1, py - r * 1.5 + 1);
       ctx.fillStyle = selected === id ? '#ffd27a' : 'rgba(255,255,255,0.85)';
-      ctx.fillText(name, px, py - r * 1.5);
+      ctx.fillText(name, bx, py - r * 1.5);
     }
   }
 
@@ -530,18 +1103,52 @@ const TribeMap = (() => {
   function drawHome(style, cx, cy, s, id) {
     const r = s * 0.85;
     if (style === 'mud') {
-      const w = r * 1.7;
-      rect(cx - w / 2 + s * 0.2, cy - w / 2 + s * 0.25, w, w + s * 0.2, 'rgba(0,0,0,0.3)');
-      const v = Math.round((h(id, 43) - 0.5) * 24);
+      // a flat-roofed house of mud brick, no two alike: longer or squarer, some with a lean-to at the side,
+      // reed matting on the roof, beam ends through the walls, and a woodpile or pots by the door
+      const v = Math.round((h(id, 43) - 0.5) * 24), w = r * (1.5 + h(id, 47) * 0.35), hh = w * (0.72 + h(id, 48) * 0.28);
+      const wall = `rgb(${150 + v},${112 + v},${72 + v})`, roof = `rgb(${196 + v},${154 + v},${102 + v})`, roof2 = `rgb(${180 + v},${134 + v},${84 + v})`;
+      const side = h(id, 49), lean = side < 0.45 ? (side < 0.22 ? -1 : 1) : 0, lw = w * 0.42, lh = hh * 0.62;
+      const lx = cx + lean * (w / 2 + lw / 2 - s * 0.04), ly = cy + hh / 2 - lh / 2;
+      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.2, 'rgba(0,0,0,0.3)');
+      if (lean) rect(lx - lw / 2 + s * 0.15, ly - lh / 2 + s * 0.2, lw, lh + s * 0.12, 'rgba(0,0,0,0.25)');
       // the sunlit front wall below the roof edge, with a dark doorway
-      rect(cx - w / 2, cy + w / 2 - s * 0.05, w, s * 0.28, `rgb(${150 + v},${112 + v},${72 + v})`);
-      rect(cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4, cy + w / 2, w * 0.2, s * 0.23, '#3a2818');
-      rect(cx - w / 2, cy - w / 2, w, w, `rgb(${196 + v},${154 + v},${102 + v})`);
-      rect(cx - w / 2 + w * 0.1, cy - w / 2 + w * 0.1, w * 0.8, w * 0.8, `rgb(${180 + v},${134 + v},${84 + v})`); // flat roof
+      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.28, wall);
+      const door = cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4;
+      rect(door, cy + hh / 2, w * 0.2, s * 0.23, '#3a2818');
+      rect(cx - w / 2, cy - hh / 2, w, hh, roof);
+      rect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08, w * 0.84, hh - w * 0.16, roof2); // flat roof inside its parapet
+      // reed matting laid across the roof
+      ctx.fillStyle = `rgba(120,86,48,0.22)`;
+      const mats = 3 + ((h(id, 50) * 3) | 0);
+      for (let k = 1; k <= mats; k++) ctx.fillRect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08 + ((hh - w * 0.16) * k) / (mats + 1), w * 0.84, Math.max(1, s * 0.035));
       ctx.strokeStyle = '#8f6a40';
       ctx.lineWidth = Math.max(1, s * 0.05);
-      ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -w * 0.25 : w * 0.08), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
+      ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
+      // beam ends poking out of the front and back walls
+      ctx.fillStyle = '#5e4128';
+      const beams = 3 + ((h(id, 51) * 2) | 0), bz = Math.max(1, s * 0.07);
+      for (let k = 0; k < beams; k++) {
+        const bx = cx - w / 2 + (w * (k + 0.5)) / beams - bz / 2;
+        ctx.fillRect(bx, cy - hh / 2 - bz * 0.8, bz, bz);
+        ctx.fillRect(bx, cy + hh / 2 - bz * 0.2, bz, bz * 0.8);
+      }
+      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -hh * 0.25 : hh * 0.06), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
+      if (lean) {
+        // a lower lean-to for the goats or the stores, roofed with thatch
+        rect(lx - lw / 2, ly + lh / 2 - s * 0.04, lw, s * 0.2, wall);
+        rect(lx - lw / 2, ly - lh / 2, lw, lh, h(id, 52) < 0.5 ? '#a48a52' : '#9a7c48');
+        ctx.fillStyle = 'rgba(80,60,30,0.3)';
+        for (let k = 1; k < 4; k++) ctx.fillRect(lx - lw / 2 + (lw * k) / 4, ly - lh / 2, Math.max(1, s * 0.03), lh);
+      }
+      // by the door: a stack of firewood, or water jars
+      const by = h(id, 53), dx = door + (by < 0.5 ? w * 0.3 : -w * 0.16), dy = cy + hh / 2 + s * 0.3;
+      if (by < 0.35) {
+        ctx.fillStyle = '#6b4a2c';
+        for (let k = 0; k < 3; k++) ctx.fillRect(dx, dy - k * s * 0.07, s * 0.28, Math.max(1, s * 0.06));
+      } else if (by < 0.7) {
+        circle(dx + s * 0.05, dy, Math.max(0.8, s * 0.08), '#b0643a');
+        circle(dx + s * 0.22, dy + s * 0.02, Math.max(0.8, s * 0.07), '#9a5432');
+      }
       return;
     }
     if (style === 'stone') {
@@ -555,22 +1162,35 @@ const TribeMap = (() => {
       rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
       return;
     }
-    circle(cx + s * 0.12, cy + s * 0.15, r, 'rgba(0,0,0,0.3)');
-    circle(cx, cy, r, '#8b6a3e');
+    // a hide tent: each one sewn from different skins, some patched, the poles not quite evenly spaced
+    const tone = Math.round((h(id, 54) - 0.5) * 30), hr = r * (0.9 + h(id, 55) * 0.18);
+    circle(cx + s * 0.12, cy + s * 0.15, hr, 'rgba(0,0,0,0.3)');
+    circle(cx, cy, hr, `rgb(${139 + tone},${106 + tone},${62 + tone * 0.6})`);
+    if (h(id, 56) < 0.6) {
+      // a patch of a paler or darker hide
+      const pa = h(id, 57) * Math.PI * 2;
+      ctx.fillStyle = h(id, 58) < 0.5 ? 'rgba(200,170,120,0.45)' : 'rgba(70,50,30,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, hr, pa, pa + 0.9);
+      ctx.fill();
+    }
     ctx.strokeStyle = '#6e5230';
     ctx.lineWidth = Math.max(1, s * 0.05);
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2;
+    const poles = 7 + ((h(id, 59) * 3) | 0), turn = h(id, 60) * 3;
+    for (let k = 0; k < poles; k++) {
+      const a = (k / poles) * Math.PI * 2 + turn + (h(id, 70 + k) - 0.5) * 0.25;
+      const r = hr;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
       ctx.stroke();
     }
-    circle(cx, cy, r * 0.22, '#5a4228');
+    circle(cx, cy, hr * 0.22, '#5a4228');
     ctx.strokeStyle = '#a3814e';
     ctx.lineWidth = Math.max(1, s * 0.04);
     ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, hr * 0.6, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -1455,6 +2075,9 @@ const TribeMap = (() => {
       for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.1 : 1.0]);
     });
     const P = CROFT_PX;
+    // first decide each free tile's use (one use for a whole small block, so neighbours share it), then draw,
+    // so a garden's rows and a paddock's fence run across the block instead of boxing in every tile
+    const use = new Int8Array(n * n).fill(-1);
     for (let ty = 0; ty < n; ty++)
       for (let tx = 0; tx < n; tx++) {
         const x = x0 + tx, y = y0 + ty;
@@ -1464,30 +2087,54 @@ const TribeMap = (() => {
         const cx = x + 0.5, cy = y + 0.5, d = Math.hypot(cx - st.x, cy - st.y);
         if (d > pl.R + 0.3 || d < pl.sq + 1.2 || taken.has(i)) continue;
         if (segs.some(([ax, ay, bx, by, w]) => segDistXY(cx, cy, ax, ay, bx, by) < w)) continue;
-        // one use for a whole small block, so neighbours share it
         const kind = h(Math.floor(x / 3) * 31 + Math.floor(y / 3), st.id * 7 + 5);
-        const px = tx * P, py = ty * P;
-        if (kind < 0.45) {
-          g.fillStyle = 'rgba(104,82,50,0.55)'; // a kitchen garden in rows
-          g.fillRect(px + 1, py + 1, P - 2, P - 2);
+        use[ty * n + tx] = kind < 0.45 ? 0 : kind < 0.75 ? 1 : 2;
+      }
+    const blk = (tx, ty) => Math.floor((x0 + tx) / 3) * 100003 + Math.floor((y0 + ty) / 3);
+    const same = (tx, ty, ax, ay) => {
+      const bx = tx + ax, by = ty + ay;
+      return bx >= 0 && by >= 0 && bx < n && by < n && use[by * n + bx] === use[ty * n + tx] && blk(bx, by) === blk(tx, ty);
+    };
+    for (let ty = 0; ty < n; ty++)
+      for (let tx = 0; tx < n; tx++) {
+        const u = use[ty * n + tx];
+        if (u < 0) continue;
+        const x = x0 + tx, y = y0 + ty, px = tx * P, py = ty * P;
+        const L = same(tx, ty, -1, 0) ? 0 : 1, R2 = same(tx, ty, 1, 0) ? 0 : 1, U = same(tx, ty, 0, -1) ? 0 : 1, D = same(tx, ty, 0, 1) ? 0 : 1;
+        if (u === 0) {
+          // a kitchen garden: dug earth in rows that carry on into the next tile of the plot
+          g.fillStyle = 'rgba(104,82,50,0.55)';
+          g.fillRect(px + L, py + U, P - L - R2, P - U - D);
           for (let r = 0; r < 3; r++) {
-            g.fillStyle = r % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
-            g.fillRect(px + 2, py + 2 + r * 3.5, P - 4, 2);
+            g.fillStyle = (r + x) % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
+            g.fillRect(px + L + 1, py + 2 + r * 3.5, P - L - R2 - 2 + (R2 ? 0 : 2) + (L ? 0 : 1), 2);
           }
-        } else if (kind < 0.75) {
-          g.fillStyle = 'rgba(92,120,60,0.45)'; // an orchard: trees in a row
+        } else if (u === 1) {
+          // an orchard: trees in rows, a little off true
+          g.fillStyle = 'rgba(92,120,60,0.4)';
           g.fillRect(px, py, P, P);
-          g.fillStyle = 'rgba(52,92,44,0.95)';
+          g.fillStyle = 'rgba(30,50,25,0.3)';
           g.beginPath();
-          g.arc(px + P * 0.3, py + P * 0.35, P * 0.22, 0, Math.PI * 2);
-          g.arc(px + P * 0.72, py + P * 0.68, P * 0.22, 0, Math.PI * 2);
+          g.arc(px + P * 0.5 + 1.5, py + P * 0.5 + 2, P * 0.3, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = (x + y) % 3 ? 'rgba(58,98,46,0.95)' : 'rgba(74,112,52,0.95)';
+          g.beginPath();
+          g.arc(px + P * (0.45 + (h(x * 7 + y, 9) - 0.5) * 0.2), py + P * (0.45 + (h(x + y * 5, 9) - 0.5) * 0.2), P * 0.3, 0, Math.PI * 2);
           g.fill();
         } else {
-          g.fillStyle = 'rgba(128,146,84,0.4)'; // a paddock behind a fence
+          // a paddock: grazed grass with a fence round the whole plot, posts at the corners and along it
+          g.fillStyle = 'rgba(128,146,84,0.35)';
           g.fillRect(px, py, P, P);
-          g.strokeStyle = 'rgba(96,72,44,0.7)';
+          g.strokeStyle = 'rgba(96,72,44,0.75)';
           g.lineWidth = 1;
-          g.strokeRect(px + 0.5, py + 0.5, P - 1, P - 1);
+          g.beginPath();
+          if (U) { g.moveTo(px, py + 0.5); g.lineTo(px + P, py + 0.5); }
+          if (D) { g.moveTo(px, py + P - 0.5); g.lineTo(px + P, py + P - 0.5); }
+          if (L) { g.moveTo(px + 0.5, py); g.lineTo(px + 0.5, py + P); }
+          if (R2) { g.moveTo(px + P - 0.5, py); g.lineTo(px + P - 0.5, py + P); }
+          g.stroke();
+          g.fillStyle = 'rgba(80,58,36,0.9)';
+          for (const [on, ax, ay] of [[U && L, 0, 0], [U, P / 2, 0], [D, P / 2, P - 2], [L, 0, P / 2], [R2, P - 2, P / 2], [D && R2, P - 2, P - 2]]) if (on) g.fillRect(px + ax, py + ay, 2, 2);
         }
       }
     const out = { key, c, x0, y0, n };
@@ -1515,8 +2162,8 @@ const TribeMap = (() => {
   function roofSnow(b, cx, cy, s) {
     if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
     ctx.save();
-    ctx.globalAlpha = snowNow * 0.5;
-    ctx.fillStyle = '#f2f5f8';
+    ctx.globalAlpha = Math.min(0.9, snowNow * 1.05);
+    ctx.fillStyle = '#eef2f7';
     const r = s * (b.kind === 'hut' ? 0.6 : b.kind === 'hall' ? 0.9 : 0.65);
     if (b.kind === 'hut' && b.style === 'hide' || b.kind === 'granary' || b.kind === 'kiln') {
       ctx.beginPath();
@@ -1586,10 +2233,14 @@ const TribeMap = (() => {
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();
     if (!close) {
-      for (const [a, b] of snap.raids || []) {
+      for (const [a, b, , kind, cx, cy] of snap.raids || []) {
         const A = byId.get(a), B = byId.get(b);
         if (!A || !B) continue;
-        const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+        // from where the men are now (drawn marching, see drawColumns) to where they are going
+        const w = cx != null && kind !== 2 ? raidWas.get(`${a}|${b}`) : null, rx = w ? w.x : A.x, ry = w ? w.y : A.y;
+        if (w && w.ang != null && Math.cos(w.ang - Math.atan2(B.y - ry, B.x - rx)) < 0) continue; // going home: no arrow
+        const x1 = sx(rx), y1 = sy(ry), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
+        if (l < 40) continue;
         const ux = (x2 - x1) / l, uy = (y2 - y1) / l, ex = x2 - ux * 18, ey = y2 - uy * 18;
         ctx.strokeStyle = 'rgba(220,50,40,0.9)';
         ctx.lineWidth = 3;
@@ -1844,6 +2495,7 @@ const TribeMap = (() => {
       g.imageSmoothingEnabled = true;
       g.filter = 'blur(3px)';
       g.drawImage(low, 0, 0, gw * bs, gh * bs);
+      fog = cloudify(fog);
       return;
     }
     const key = snap.settlements.length + ':' + world.W + ':' + snap.settlements.map((t) => `${t.x},${t.y}`).join(';');
@@ -1868,6 +2520,36 @@ const TribeMap = (() => {
       f.fillStyle = g;
       f.fillRect(st.x - 34, st.y - 34, 68, 68);
     }
+    fog = cloudify(fog);
+  }
+  // Unknown land under cloud: the soft mask of what is known, given a billowing edge and a cloud texture
+  // (pale tops, grey-blue hollows), two pixels a tile, so it reads as mist over the map and not as a stain.
+  function cloudify(mask) {
+    const mw = mask.width, mh = mask.height, a = mask.getContext('2d').getImageData(0, 0, mw, mh).data;
+    const K = 2, cw = mw * K, chh = mh * K;
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = chh;
+    const g = c.getContext('2d'), img = g.createImageData(cw, chh), d = img.data;
+    for (let y = 0; y < chh; y++)
+      for (let x = 0; x < cw; x++) {
+        const fx = (x + 0.5) / K, fy = (y + 0.5) / K;
+        // the known-world mask, read smoothly between its pixels
+        const gx = Math.max(0, Math.min(mw - 1.001, fx - 0.5)), gy = Math.max(0, Math.min(mh - 1.001, fy - 0.5)), x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0;
+        const at = (xx, yy) => a[(yy * mw + xx) * 4 + 3] / 255;
+        const m = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+        if (m < 0.02) continue;
+        const n = vnoise(fx * 0.08, fy * 0.08, 131) * 0.55 + vnoise(fx * 0.19, fy * 0.19, 132) * 0.3 + vnoise(fx * 0.41, fy * 0.41, 133) * 0.15;
+        const al = Math.max(0, Math.min(1, (m - 0.25 + (n - 0.5) * 0.7) / 0.4));
+        if (al <= 0) continue;
+        const lit = Math.max(0, Math.min(1, (n - 0.35) / 0.4)), k = (y * cw + x) * 4;
+        d[k] = 92 + lit * 118;
+        d[k + 1] = 100 + lit * 114;
+        d[k + 2] = 116 + lit * 108;
+        d[k + 3] = al * 255;
+      }
+    g.putImageData(img, 0, 0);
+    return c;
   }
 
   const clanColor = (id) => (snap.clans[id - 1] || {}).color || '#f0a63a';
@@ -2217,6 +2899,7 @@ const TribeMap = (() => {
   // bare, trodden earth around each lived-in place, growing with its people
   function drawGround(s) {
     ctx.save();
+    ctx.globalAlpha = 1 - Math.min(1, snowNow * 1.1); // trodden earth lies under the snow in winter
     for (const st of snap.settlements) {
       if (!st.pop || st.nomad) continue;
       const r = (3 + Math.sqrt(st.pop) * 1.3) * s, x = sx(st.x), y = sy(st.y);
@@ -2338,52 +3021,124 @@ const TribeMap = (() => {
     }
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;
+    erodeList = list;
   }
+  let erodeList = [];
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
   const LODE_COL = { copper: ['#4f9a7a', '#7cc2a0'], tin: ['#b9bcc2', '#e2e4e8'], iron: ['#8a4a2e', '#b8683e'], salt: ['#e8e6de', '#cfcbbd'], amber: ['#d99a2b', '#f2c25a'], dye: ['#7a2e6e', '#b0407a'] };
   // stands of wild wheat and barley: pale gold ears nodding in the grass
   function drawGrain(s) {
     if (!world.grain || !world.grain.length || s < 2.5) return;
+    const snow = snowNow, se = snap.season === undefined ? 1 : snap.season, sp = snap.seasonP || 0;
+    if (snow > 0.9) return;
+    // green in spring, ripening to gold over summer, dry straw in autumn; gone under the snow
+    const ripe = se === 0 ? sp * 0.3 : se === 1 ? 0.3 + sp * 0.7 : se === 2 ? 1 : 1;
+    const dry = se === 2 ? sp : se === 3 ? 1 : 0;
+    const stalk = `rgb(${Math.round(mix(mix(104, 176, ripe), 150, dry))},${Math.round(mix(mix(138, 146, ripe), 128, dry))},${Math.round(mix(mix(60, 70, ripe), 82, dry))})`;
+    const ear = `rgb(${Math.round(mix(mix(132, 222, ripe), 176, dry))},${Math.round(mix(mix(162, 186, ripe), 150, dry))},${Math.round(mix(mix(70, 96, ripe), 96, dry))})`;
     ctx.save();
-    ctx.lineWidth = Math.max(1, s * 0.07);
+    ctx.globalAlpha = 1 - snow;
+    ctx.lineWidth = Math.max(0.7, s * 0.025);
+    ctx.lineCap = 'round';
     for (const g of world.grain) {
       for (let y = Math.floor(g.y - g.r); y <= g.y + g.r; y++)
         for (let x = Math.floor(g.x - g.r); x <= g.x + g.r; x++) {
           if (x < 0 || y < 0 || x >= world.W || y >= world.H || world.tiles[y * world.W + x] !== T.GRASS) continue;
           const d = Math.hypot(x - g.x, y - g.y) / g.r;
-          if (d > 1 || h(x * 3, y * 5) > 0.75 - d * 0.55) continue;
-          const px = sx(x + h(x, y * 7)), py = sy(y + h(x * 11, y));
-          if (px < -10 || py < -10 || px > W + 10 || py > H + 10) continue;
-          for (let k = 0; k < 3; k++) {
-            const ox = (k - 1) * s * 0.14, top = py - s * (0.32 + 0.1 * h(k + x, y));
-            ctx.strokeStyle = 'rgba(200,170,90,0.75)';
+          // stands in patches with open grass between them, thinning out towards the edge
+          const dense = vnoise(x * 0.45, y * 0.45, 140) - d * 0.55;
+          if (d > 1 || dense < 0.12) continue;
+          const px = sx(x + 0.5), py = sy(y + 0.5);
+          if (px < -s || py < -s || px > W + s || py > H + s) continue;
+          if (s < 14) {
+            // from further off, a soft wash of colour over the grass
+            ctx.fillStyle = ear;
+            ctx.globalAlpha = (1 - snow) * Math.min(0.16, dense * 0.35);
             ctx.beginPath();
-            ctx.moveTo(px + ox, py);
-            ctx.lineTo(px + ox + s * 0.05, top);
-            ctx.stroke();
-            ctx.fillStyle = 'rgba(226,196,110,0.9)';
-            ctx.beginPath();
-            ctx.ellipse(px + ox + s * 0.05, top, s * 0.045, s * 0.11, 0.2, 0, Math.PI * 2);
+            ctx.arc(px, py, s * 0.95, 0, Math.PI * 2);
             ctx.fill();
+            continue;
           }
+          ctx.globalAlpha = 1 - snow;
+          // seen from above, a tussock: stalks splaying out from one root, leaning a little with the wind, an ear at each tip
+          const n = 2 + ((Math.min(1, dense * 2) * 3) | 0), lean = (vnoise(x * 0.2, y * 0.2, 141) - 0.5) * 0.8;
+          const tops = [];
+          ctx.strokeStyle = stalk;
+          ctx.beginPath();
+          for (let k = 0; k < n; k++) {
+            const bx = px + (h((y * world.W + x) * 8 + k, 142) - 0.5) * s * 0.75, by = py + (h((y * world.W + x) * 8 + k, 143) - 0.5) * s * 0.75;
+            const m = 5 + (k % 3);
+            for (let q = 0; q < m; q++) {
+              const an = (q / m) * Math.PI * 2 + h(k * 7 + q, x + y) * 0.8, L = s * (0.09 + h((y * world.W + x) * 8 + k, 144 + q) * 0.07);
+              const tx = bx + Math.cos(an) * L + lean * L * 0.8, ty = by + Math.sin(an) * L * 0.8 - L * 0.25;
+              ctx.moveTo(bx, by);
+              ctx.lineTo(tx, ty);
+              tops.push(tx, ty, an);
+            }
+          }
+          ctx.stroke();
+          ctx.fillStyle = ear;
+          ctx.beginPath();
+          for (let k = 0; k < tops.length; k += 3) {
+            ctx.moveTo(tops[k] + s * 0.03, tops[k + 1]);
+            ctx.ellipse(tops[k], tops[k + 1], s * 0.03, s * 0.055, tops[k + 2] + Math.PI / 2, 0, Math.PI * 2);
+          }
+          ctx.fill();
         }
     }
     ctx.restore();
   }
+
   function drawLodes(s) {
     if (!world.lodes || !world.lodes.length || s < 3) return;
     ctx.save();
     for (const [x, y, kind] of world.lodes) {
-      const px = sx(x + 0.5), py = sy(y + 0.5), col = LODE_COL[kind];
+      const px = sx(x + 0.5), py = sy(y + 0.5), col = LODE_COL[kind], id = y * world.W + x;
       if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
-      circle(px, py, s * 1.3, 'rgba(90,80,70,0.35)');
-      for (let k = 0; k < 7; k++) {
-        const a = h(x * 7 + k, y) * Math.PI * 2, d = h(k, x + y) * s * 1.1;
-        circle(px + Math.cos(a) * d, py + Math.sin(a) * d, s * (0.22 + 0.12 * h(k, x)), col[k % 2]);
+      if (s < 9) {
+        // from afar, a fleck of the ore's colour on grey rock
+        circle(px, py, Math.max(1.5, s * 0.7), 'rgba(110,104,96,0.55)');
+        circle(px, py, Math.max(1, s * 0.4), col[0]);
+        continue;
+      }
+      // an outcrop: a ragged patch of broken stony ground, a few angular boulders, the ore showing in their faces
+      ctx.fillStyle = 'rgba(118,108,94,0.4)';
+      ctx.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 10) * Math.PI * 2, r = s * (0.85 + h(id, 170 + k) * 0.45);
+        ctx.lineTo(px + Math.cos(a) * r, py + Math.sin(a) * r * 0.85);
+      }
+      ctx.fill();
+      for (let k = 0; k < 6; k++) {
+        const a = h(id, 180 + k) * Math.PI * 2, d = (k ? 0.35 + h(id, 186 + k) * 0.55 : 0) * s, r = s * (k ? 0.2 + h(id, 192 + k) * 0.14 : 0.38);
+        const bx = px + Math.cos(a) * d, by = py + Math.sin(a) * d * 0.8, sides = 5 + (k % 2);
+        const pt = (m, rr) => {
+          const an = (m / sides) * Math.PI * 2 + h(id, 198 + k) * 2;
+          return [bx + Math.cos(an) * rr * (0.75 + h(id * 7 + m, 200 + k) * 0.4), by + Math.sin(an) * rr * (0.75 + h(id * 7 + m, 210 + k) * 0.4)];
+        };
+        ctx.fillStyle = 'rgba(30,26,22,0.3)';
+        ctx.beginPath();
+        ctx.ellipse(bx + r * 0.3, by + r * 0.35, r * 1.05, r * 0.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7c776e';
+        ctx.beginPath();
+        for (let m = 0; m < sides; m++) ctx.lineTo(...pt(m, r));
+        ctx.fill();
+        // the lit upper face, and the ore in it
+        ctx.fillStyle = '#9d988c';
+        ctx.beginPath();
+        for (let m = 0; m < sides; m++) ctx.lineTo(...pt(m, r * 0.6).map((v, q) => v - r * 0.15));
+        ctx.fill();
+        ctx.fillStyle = col[k % 2];
+        for (let q = 0; q < 3; q++) {
+          const qa = h(id * 3 + q, 220 + k) * 6.283, qd = h(id * 5 + q, 230 + k) * r * 0.6;
+          ctx.fillRect(bx + Math.cos(qa) * qd - r * 0.14, by + Math.sin(qa) * qd - r * 0.1, r * 0.28, r * 0.2);
+        }
       }
     }
     ctx.restore();
   }
+
   // charcoal clamps in the woods near a working forge: earth-covered mounds, smouldering for days
   function drawClamps(s, t) {
     if (s < 3 || !snap || !snap.settlements) return;
@@ -2679,12 +3434,612 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
+  // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
+  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.45, 0.62, 0.8];
   function drawErosion(s) {
     if (!erodeCanvas) return;
+    const near = Math.max(0, Math.min(1, (s - 9) / 4));
+    const under = snap.season === undefined ? 1 : 1 - seasonAmounts().snow * 0.85; // snow lies over it
     ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
+    if (near < 1) {
+      ctx.globalAlpha = (1 - near) * under;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
+    }
+    if (near > 0) {
+      // up close, worn land is a flat patch with a ragged edge: neighbouring worn tiles share their corner points,
+      // so they join into one patch. Washed-out soil is cut by little gullies; salted land is a crazed white crust.
+      const x0 = cam.x - W / 2 / s - 1, x1 = cam.x + W / 2 / s + 1, y0 = cam.y - H / 2 / s - 1, y1 = cam.y + H / 2 / s + 1;
+      const VW = world.W * 2 + 1;
+      const vx = (gx, gy) => sx(gx / 2 + (h(gy * VW + gx, 150) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
+      const vy = (gx, gy) => sy(gy / 2 + (h(gy * VW + gx, 151) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
+      const RING = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
+      const patch = [null, new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const marks = new Path2D(), cracks = new Path2D(), seen = [];
+      for (let k = 0; k < erodeList.length; k += 2) {
+        const i = erodeList[k], l = erodeList[k + 1], x = i % world.W, y = (i / world.W) | 0;
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        seen.push(i, l);
+        const p = patch[l];
+        RING.forEach(([a, b], n) => (n ? p.lineTo : p.moveTo).call(p, vx(x * 2 + a, y * 2 + b), vy(x * 2 + a, y * 2 + b)));
+        p.closePath();
+        if (l >= 4) {
+          // the crust dries into plates: a few cracks meeting at odd angles
+          const cxp = sx(x + 0.3 + h(i, 152) * 0.4), cyp = sy(y + 0.3 + h(i, 153) * 0.4);
+          for (let c = 0; c < 3; c++) {
+            const an = h(i, 154 + c) * 6.283 + c * 2.1, L = s * (0.3 + h(i, 157 + c) * 0.25);
+            cracks.moveTo(cxp, cyp);
+            const mx = cxp + Math.cos(an) * L * 0.5 + (h(i, 160 + c) - 0.5) * s * 0.1, my = cyp + Math.sin(an) * L * 0.5;
+            cracks.lineTo(mx, my);
+            cracks.lineTo(cxp + Math.cos(an + 0.3) * L, cyp + Math.sin(an + 0.3) * L);
+          }
+        } else {
+          // rain has run off it in little gullies, all one way down the slope
+          const an = vnoise(x * 0.12, y * 0.12, 162) * 6.283, ca = Math.cos(an), sa = Math.sin(an);
+          for (let c = 0; c < l; c++) {
+            const off = (c - (l - 1) / 2) * 0.3 + (h(i, 163 + c) - 0.5) * 0.15, bx = x + 0.5 - sa * off, by = y + 0.5 + ca * off;
+            const L = 0.35 + h(i, 166 + c) * 0.2, bend = (h(i, 169 + c) - 0.5) * 0.3;
+            marks.moveTo(sx(bx - ca * L), sy(by - sa * L));
+            marks.quadraticCurveTo(sx(bx - sa * bend), sy(by + ca * bend), sx(bx + ca * L), sy(by + sa * L));
+          }
+        }
+      }
+      if (seen.length) {
+        const SUB = ['', '#a47450', '#9a6844', '#8e5c3a'];
+        for (let l = 1; l <= 6; l++) {
+          ctx.globalAlpha = near * under * ERODE_A[l];
+          ctx.fillStyle = l >= 4 ? '#e2ded0' : SUB[l];
+          ctx.fill(patch[l]);
+        }
+        ctx.globalAlpha = near * under;
+        ctx.lineWidth = Math.max(0.8, s * 0.03);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(112,78,52,0.4)';
+        ctx.stroke(marks);
+        ctx.lineWidth = Math.max(0.8, s * 0.03);
+        ctx.strokeStyle = 'rgba(150,144,128,0.8)';
+        ctx.stroke(cracks);
+      }
+    }
     ctx.restore();
+  }
+
+  // ---- traffic: what already moves in the world, drawn moving ----
+  // Trade caravans follow a real way over the land (roads and worn tracks first, round woods and
+  // across fords and bridges), and take to the water in boats where the way runs over it. The routes
+  // are worked out here, only for the map: the simulation never sees them.
+  const DAYT = 480; // ticks a day, as in the simulation
+  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30' };
+  let gtPrev = 0; // the game tick of the snapshot before this one, to move things smoothly between them
+  const gameNow = (a) => (snap ? gtPrev + (snap.tick - gtPrev) * a : 0);
+  let techSets = null, techSnap = null;
+  function knows(clan, id) {
+    if (techSnap !== snap) {
+      techSnap = snap;
+      techSets = new Map((snap.tech || []).map((v) => [v.clan, new Set(v.known)]));
+    }
+    const k = techSets.get(clan);
+    return !!(k && k.has(id));
+  }
+  // what a people moves its goods in: 0 on foot, 1 pack beasts, 2 ox carts; on the water 0 raft, 1 dugout, 2 sailing ship
+  const landKind = (clan) => (knows(clan, 'carts') || knows(clan, 'wheel') ? 2 : knows(clan, 'husbandry') ? 1 : 0);
+  const waterKind = (clan) => (knows(clan, 'sailing') ? 2 : knows(clan, 'canoes') ? 1 : 0);
+
+  let routeCost = null, routeCostAt = -1e9;
+  const routes = new Map();
+  function buildRouteCost() {
+    const WW = world.W, n = WW * world.H, c = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = world.tiles[i];
+      c[i] = v === T.WATER ? -1 : v === T.TREE ? 2.6 : v === T.BUSH ? 1.7 : 1;
+      if (c[i] > 0 && wearLvl && wearLvl[i]) c[i] = Math.min(c[i], 1 - 0.12 * wearLvl[i]);
+    }
+    for (const i of world.fords || []) c[i] = 0.9;
+    for (const [x, y] of snap.bridges || []) c[y * WW + x] = 0.6;
+    for (const st of snap.settlements) {
+      const r = st.road;
+      if (!r || !r.pts || !r.f) continue;
+      let d = 0;
+      for (let k = 0; k + 1 < r.pts.length; k++) {
+        const [x1, y1] = r.pts[k], [x2, y2] = r.pts[k + 1], l = Math.hypot(x2 - x1, y2 - y1), m = Math.max(1, Math.ceil(l * 2));
+        for (let j = 0; j <= m; j++) {
+          const f = (d + (l * j) / m) / (r.len || 1);
+          if (f > r.f) break;
+          const x = Math.floor(x1 + ((x2 - x1) * j) / m), y = Math.floor(y1 + ((y2 - y1) * j) / m), i = y * WW + x;
+          if (c[i] > 0) c[i] = Math.min(c[i], f <= r.p ? 0.4 : 0.55);
+        }
+        d += l;
+      }
+    }
+    routeCost = c;
+    routeCostAt = snap.tick;
+  }
+  // A* over the tiles, eight ways. Water costs what the people's boats make it cost: for a people
+  // with dugouts or sails it is cheaper than the land, as it always was, but loading and unloading at
+  // the shore costs something, so goods only take to the water where it saves a good stretch of road
+  let heapI = new Int32Array(1 << 14), heapF = new Float32Array(1 << 14);
+  function findRoute(ax, ay, bx, by, wc) {
+    const WW = world.W, HH = world.H, n = WW * HH, c = routeCost;
+    const g = new Float32Array(n).fill(Infinity), came = new Int32Array(n).fill(-1), shut = new Uint8Array(n);
+    const s0 = ay * WW + ax, goal = by * WW + bx;
+    let hn = 0;
+    const push = (i, f) => {
+      if (hn >= heapI.length) {
+        const a = new Int32Array(heapI.length * 2), b = new Float32Array(heapI.length * 2);
+        a.set(heapI);
+        b.set(heapF);
+        heapI = a;
+        heapF = b;
+      }
+      let k = hn++;
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (heapF[p] <= f) break;
+        heapI[k] = heapI[p];
+        heapF[k] = heapF[p];
+        k = p;
+      }
+      heapI[k] = i;
+      heapF[k] = f;
+    };
+    const pop = () => {
+      const top = heapI[0], li = heapI[--hn], lf = heapF[hn];
+      let k = 0;
+      for (;;) {
+        let ch = k * 2 + 1;
+        if (ch >= hn) break;
+        if (ch + 1 < hn && heapF[ch + 1] < heapF[ch]) ch++;
+        if (heapF[ch] >= lf) break;
+        heapI[k] = heapI[ch];
+        heapF[k] = heapF[ch];
+        k = ch;
+      }
+      heapI[k] = li;
+      heapF[k] = lf;
+      return top;
+    };
+    const hcost = (i) => Math.hypot((i % WW) - bx, ((i / WW) | 0) - by) * 0.45;
+    g[s0] = 0;
+    push(s0, hcost(s0));
+    let steps = 0;
+    while (hn) {
+      const i = pop();
+      if (shut[i]) continue;
+      shut[i] = 1;
+      if (i === goal) break;
+      if (++steps > 140000) return null;
+      const x = i % WW, y = (i / WW) | 0, wetHere = c[i] < 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= WW || ny >= HH) continue;
+        const j = ny * WW + nx;
+        if (shut[j]) continue;
+        const wet = c[j] < 0;
+        if (dx && dy && (c[y * WW + nx] < 0) !== (c[ny * WW + x] < 0)) continue; // no cutting a corner of the shore
+        let step = (wet ? wc : c[j]) * (dx && dy ? 1.414 : 1);
+        if (wet !== wetHere && j !== goal && i !== s0) step += 8;
+        const ng = g[i] + step;
+        if (ng < g[j]) {
+          g[j] = ng;
+          came[j] = i;
+          push(j, ng + hcost(j));
+        }
+      }
+    }
+    if (came[goal] < 0 && goal !== s0) return null;
+    const tiles = [];
+    for (let i = goal; i >= 0; i = i === s0 ? -1 : came[i]) tiles.push(i);
+    tiles.reverse();
+    let pts = tiles.map((i) => [(i % WW) + 0.5, ((i / WW) | 0) + 0.5, c[i] < 0 ? 1 : 0]);
+    // smooth the steps into a way that bends, keeping each point on its own side of the shore
+    for (let it = 0; it < 3; it++) pts = pts.map((p, k) => (k === 0 || k === pts.length - 1 ? p : [(pts[k - 1][0] + p[0] * 2 + pts[k + 1][0]) / 4, (pts[k - 1][1] + p[1] * 2 + pts[k + 1][1]) / 4, p[2]]));
+    const cum = [0];
+    for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    return { pts, cum, len: cum[cum.length - 1] || 0.01 };
+  }
+  // a point a distance d along a route, which way it faces there, and whether it is on the water
+  function onRoute(r, d) {
+    const { pts, cum } = r;
+    d = Math.max(0, Math.min(r.len, d));
+    let lo = 0, hi = pts.length - 1;
+    while (hi - lo > 1) {
+      const m = (lo + hi) >> 1;
+      if (cum[m] <= d) lo = m;
+      else hi = m;
+    }
+    const l = cum[hi] - cum[lo] || 1, u = (d - cum[lo]) / l, A = pts[lo], B = pts[hi];
+    return [A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, Math.atan2(B[1] - A[1], B[0] - A[0]), u < 0.5 ? A[2] : B[2]];
+  }
+  let routeBudget = 0;
+  function routeFor(A, B) {
+    const wc = [6, 0.7, 0.35][Math.max(waterKind(A.clan), waterKind(B.clan))];
+    const key = `${A.id}|${B.id}|${wc}`;
+    const old = routes.get(key);
+    if (old && (snap.tick - old.at < DAYT * 6 || routeBudget <= 0)) return old.r;
+    if (routeBudget <= 0) return null;
+    routeBudget--;
+    if (!routeCost || snap.tick - routeCostAt > DAYT * 2 || snap.tick < routeCostAt) buildRouteCost();
+    const W2 = world.W, H2 = world.H, cl = (v, m) => Math.max(0, Math.min(m - 1, Math.floor(v)));
+    const r = findRoute(cl(A.x, W2), cl(A.y, H2), cl(B.x, W2), cl(B.y, H2), wc);
+    routes.set(key, { r, at: snap.tick });
+    if (routes.size > 400) routes.delete(routes.keys().next().value);
+    return r;
+  }
+  // when each pair last traded, held steady between snapshots (the snapshot rounds the age)
+  const tradeT0 = new Map();
+  function noteTrades(sn) {
+    const keep = new Set();
+    for (const [a, b, , , age] of sn.trades || []) {
+      const k = `${a}|${b}`, t0 = sn.tick - Math.round(age * DAYT), was = tradeT0.get(k);
+      if (was === undefined || Math.abs(was - t0) > 8) tradeT0.set(k, t0);
+      keep.add(k);
+    }
+    for (const k of tradeT0.keys()) if (!keep.has(k)) tradeT0.delete(k);
+  }
+
+  // one vehicle with its load, at screen px,py facing ang; L is pixels per tile
+  function drawVehicle(px, py, ang, L, kind, wet, good, t, k, night, simple) {
+    const col = GOOD_COL[good] || '#d6b25e';
+    if (!L) {
+      // from far off: a speck of the load's colour on a dark rim
+      circle(px, py, 3, wet ? '#123048' : '#2a1c0c');
+      circle(px, py, 2, col);
+      return;
+    }
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(ang);
+    const bob = Math.sin(t * 6 + k) * L * 0.02;
+    if (!wet) {
+      // a soft shadow, so the train stands off the ground at every zoom
+      const [c, n] = good === 'horses' ? [-0.4, 1.1] : kind === 2 ? [0.15, 0.8] : kind === 1 ? [-0.1, 0.8] : [-0.45, 0.65];
+      ctx.fillStyle = simple ? 'rgba(20,12,4,0.45)' : 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.ellipse(L * (c + 0.05), L * 0.06, L * n, L * 0.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (wet) {
+      // a wake on the water behind
+      ctx.strokeStyle = 'rgba(235,245,255,0.45)';
+      ctx.lineWidth = Math.max(1, L * 0.06);
+      ctx.beginPath();
+      ctx.moveTo(-L * 0.5, -L * 0.12);
+      ctx.lineTo(-L * 1.4, -L * 0.42);
+      ctx.moveTo(-L * 0.5, L * 0.12);
+      ctx.lineTo(-L * 1.4, L * 0.42);
+      ctx.stroke();
+      if (kind === 2) {
+        // a broad-bellied trading ship under one square sail
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.beginPath();
+        ctx.ellipse(L * 0.08, L * 0.1, L * 0.95, L * 0.34, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#6a4626';
+        ctx.beginPath();
+        ctx.moveTo(L * 0.95, 0);
+        ctx.quadraticCurveTo(L * 0.5, -L * 0.36, -L * 0.75, -L * 0.28);
+        ctx.lineTo(-L * 0.75, L * 0.28);
+        ctx.quadraticCurveTo(L * 0.5, L * 0.36, L * 0.95, 0);
+        ctx.fill();
+        ctx.fillStyle = '#8a6036';
+        ctx.fillRect(-L * 0.6, -L * 0.18, L * 1.2, L * 0.36);
+        // the cargo amidships
+        ctx.fillStyle = col;
+        for (let j = 0; j < 3; j++) ctx.fillRect(-L * 0.5 + j * L * 0.26, -L * 0.13, L * 0.2, L * 0.26);
+        // the sail, bellied out across the ship
+        ctx.fillStyle = '#efe6cf';
+        ctx.beginPath();
+        ctx.moveTo(L * 0.2, -L * 0.62);
+        ctx.quadraticCurveTo(L * 0.48, 0, L * 0.2, L * 0.62);
+        ctx.lineTo(L * 0.1, L * 0.62);
+        ctx.quadraticCurveTo(L * 0.36, 0, L * 0.1, -L * 0.62);
+        ctx.fill();
+        ctx.strokeStyle = '#4a3420';
+        ctx.lineWidth = Math.max(1, L * 0.05);
+        ctx.beginPath();
+        ctx.moveTo(L * 0.12, -L * 0.66);
+        ctx.lineTo(L * 0.12, L * 0.66);
+        ctx.stroke();
+      } else if (kind === 1) {
+        // a dugout, two paddling, the bundles between them
+        ctx.fillStyle = '#5e3e20';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, L * 0.85, L * 0.18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = col;
+        ctx.fillRect(-L * 0.25, -L * 0.1, L * 0.5, L * 0.2);
+        const st = Math.sin(t * 5 + k) * L * 0.12;
+        for (const x of [-L * 0.55, L * 0.5]) {
+          circle(x, 0, L * 0.13, '#7a5a3a');
+          ctx.strokeStyle = '#3a2814';
+          ctx.lineWidth = Math.max(1, L * 0.05);
+          ctx.beginPath();
+          ctx.moveTo(x + st, -L * 0.36);
+          ctx.lineTo(x - st, L * 0.36);
+          ctx.stroke();
+        }
+      } else {
+        // a raft of lashed logs, poled along
+        ctx.fillStyle = '#7a5a34';
+        ctx.fillRect(-L * 0.45, -L * 0.32, L * 0.9, L * 0.64);
+        ctx.strokeStyle = '#5a3e22';
+        ctx.lineWidth = Math.max(1, L * 0.04);
+        for (let j = 1; j < 4; j++) {
+          ctx.beginPath();
+          ctx.moveTo(-L * 0.45, -L * 0.32 + j * L * 0.16);
+          ctx.lineTo(L * 0.45, -L * 0.32 + j * L * 0.16);
+          ctx.stroke();
+        }
+        ctx.fillStyle = col;
+        ctx.fillRect(-L * 0.25, -L * 0.2, L * 0.4, L * 0.4);
+        circle(L * 0.3, 0, L * 0.13, '#7a5a3a');
+      }
+      ctx.restore();
+      return;
+    }
+    if (good === 'horses') {
+      // a string of horses led on a rope
+      for (let j = 0; j < 3; j++) {
+        const x = -j * L * 0.75, sw = Math.sin(t * 7 + j + k) * L * 0.03;
+        ctx.fillStyle = j === 1 ? '#8a6a46' : '#5a3a22';
+        ctx.beginPath();
+        ctx.ellipse(x, sw, L * 0.34, L * 0.13, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + L * 0.36, sw, L * 0.08, ctx.fillStyle);
+      }
+      circle(L * 0.55, 0, L * 0.12, '#8a5a3a');
+      ctx.restore();
+      return;
+    }
+    if (kind === 2) {
+      // an ox in the shafts, and the cart behind with its load heaped on it
+      const sw = Math.sin(t * 5 + k) * L * 0.03;
+      ctx.fillStyle = '#7a5a3a';
+      ctx.beginPath();
+      ctx.ellipse(L * 0.5, sw, L * 0.3, L * 0.15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      circle(L * 0.8, sw, L * 0.09, '#5a3e28');
+      ctx.fillStyle = '#2e2216'; // wheels, seen edge on from above
+      ctx.fillRect(-L * 0.3, -L * 0.3, L * 0.34, L * 0.07);
+      ctx.fillRect(-L * 0.3, L * 0.23, L * 0.34, L * 0.07);
+      ctx.fillStyle = '#8a6438';
+      ctx.fillRect(-L * 0.55, -L * 0.23, L * 0.75, L * 0.46);
+      ctx.fillStyle = col;
+      if (simple) ctx.fillRect(-L * 0.48, -L * 0.17, L * 0.6, L * 0.34);
+      else loadHeap(good, -L * 0.18, 0, L, col);
+      if (!simple) {
+        ctx.strokeStyle = '#5a4228';
+        ctx.lineWidth = Math.max(1, L * 0.04);
+        ctx.beginPath();
+        ctx.moveTo(L * 0.2, -L * 0.1);
+        ctx.lineTo(L * 0.4, -L * 0.05);
+        ctx.moveTo(L * 0.2, L * 0.1);
+        ctx.lineTo(L * 0.4, L * 0.05);
+        ctx.stroke();
+        walker(L * 0.45, L * 0.32 + bob, L, k); // the drover walks at the ox's head
+      }
+    } else if (kind === 1) {
+      // pack beasts in file, a pannier hanging each side, and the drover ahead
+      for (let j = 0; j < 2; j++) {
+        const x = -j * L * 0.7, sw = Math.sin(t * 6 + j * 2 + k) * L * 0.03;
+        ctx.fillStyle = col;
+        ctx.fillRect(x - L * 0.16, -L * 0.24 + sw, L * 0.3, L * 0.13);
+        ctx.fillRect(x - L * 0.16, L * 0.11 + sw, L * 0.3, L * 0.13);
+        ctx.fillStyle = '#7a6a5a';
+        ctx.beginPath();
+        ctx.ellipse(x, sw, L * 0.28, L * 0.12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + L * 0.3, sw, L * 0.07, '#5a4c40');
+      }
+      if (!simple) walker(L * 0.6, 0, L, k);
+    } else {
+      // carriers in file, each bent under a load on the back
+      for (let j = 0; j < 3; j++) {
+        const x = -j * L * 0.45, b = Math.sin(t * 9 + j * 2 + k) * L * 0.03;
+        ctx.fillStyle = col;
+        ctx.fillRect(x - L * 0.22, -L * 0.12 + b, L * 0.2, L * 0.24);
+        walker(x, b, L, k + j);
+      }
+    }
+    if (night && !simple) {
+      circle(L * 0.85, 0, L * 0.35, 'rgba(255,190,90,0.18)');
+      circle(L * 0.85, 0, L * 0.07, '#ffd890');
+    }
+    ctx.restore();
+  }
+  function walker(x, y, L, k) {
+    circle(x, y, L * 0.12, CLOTH[k % CLOTH.length]);
+    circle(x, y, L * 0.065, SKIN[k % SKIN.length]);
+  }
+  // the load heaped on a cart, so the goods can be told apart up close
+  function loadHeap(good, x, y, L, col) {
+    ctx.fillStyle = col;
+    if (good === 'wood') {
+      ctx.strokeStyle = '#5a3a1a';
+      ctx.lineWidth = Math.max(1, L * 0.09);
+      ctx.lineCap = 'round';
+      for (let j = 0; j < 3; j++) {
+        ctx.strokeStyle = j % 2 ? '#8a5a2b' : '#6e4520';
+        ctx.beginPath();
+        ctx.moveTo(x - L * 0.32, y - L * 0.12 + j * L * 0.12);
+        ctx.lineTo(x + L * 0.3, y - L * 0.12 + j * L * 0.12);
+        ctx.stroke();
+      }
+    } else if (good === 'stone' || good === 'ore' || good === 'tin') {
+      for (let j = 0; j < 4; j++) {
+        ctx.fillStyle = j % 2 ? col : '#8a8478';
+        ctx.fillRect(x - L * 0.3 + (j % 2) * L * 0.3, y - L * 0.16 + (j >> 1) * L * 0.17, L * 0.27, L * 0.15);
+      }
+    } else if (good === 'pots' || good === 'salt' || good === 'amber') {
+      for (let j = 0; j < 6; j++) circle(x - L * 0.22 + (j % 3) * L * 0.22, y - L * 0.08 + (j >> 1 & 1) * L * 0.16, L * 0.09, col);
+    } else if (good === 'clothes' || good === 'dye' || good === 'hides') {
+      for (let j = 0; j < 3; j++) {
+        ctx.fillStyle = j === 1 ? '#e8dcc0' : col;
+        ctx.fillRect(x - L * 0.32, y - L * 0.16 + j * L * 0.11, L * 0.64, L * 0.09);
+      }
+    } else {
+      // sacks: grain, meal, dried meat and fish
+      for (let j = 0; j < 4; j++) {
+        ctx.fillStyle = j % 2 ? col : '#c8a860';
+        ctx.beginPath();
+        ctx.ellipse(x - L * 0.18 + (j % 2) * L * 0.34, y - L * 0.09 + (j >> 1) * L * 0.18, L * 0.15, L * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  let seenTrains = [];
+  // the caravans themselves: each trade sends one train each way, setting out when the deal was struck
+  function drawCaravans(s, t, a) {
+    if (!snap.trades || !snap.trades.length) return;
+    const now = gameNow(a), byId = new Map(snap.settlements.map((st) => [st.id, st]));
+    const pad = 60, simple = s < CLOSE * 0.6;
+    // drawn larger than life, like the people, so a cart reads as a cart: from the world view only a speck
+    const L = !simple ? s * 1.7 : s >= midAt() * 0.85 ? Math.max(16, s * 2.2) : 0;
+    seenTrains = [];
+    ctx.save();
+    for (const [ia, ib, ga, gb] of snap.trades) {
+      const A = byId.get(ia), B = byId.get(ib);
+      if (!A || !B || !A.pop || !B.pop) continue;
+      const r = routeFor(A, B);
+      if (!r) continue;
+      const t0 = tradeT0.get(`${ia}|${ib}`);
+      if (t0 === undefined) continue;
+      const dur = Math.min(DAYT * 1.6, Math.max(DAYT * 0.3, r.len / 0.16));
+      for (let dir = 0; dir < 2; dir++) {
+        const from = dir ? B : A, good = dir ? gb : ga;
+        const n = 1 + (from.pop >= 80 ? 1 : 0) + (from.pop >= 250 ? 1 : 0);
+        for (let k = 0; k < n; k++) {
+          const u = (now - t0) / dur - (k * 2.4) / r.len;
+          if (u < 0 || u > 1) continue;
+          const [x, y, ang, wet] = onRoute(r, dir ? (1 - u) * r.len : u * r.len);
+          seenTrains.push([+x.toFixed(1), +y.toFixed(1), wet, good]);
+          const px = sx(x), py = sy(y);
+          if (px < -pad || py < -pad || px > W + pad || py > H + pad) continue;
+          // out of the gate and in at the other end: fade in and out over the last tile or two
+          const end = Math.min(u * r.len, (1 - u) * r.len);
+          ctx.globalAlpha = Math.max(0, Math.min(1, (end - 0.5) / 1.5));
+          if (ctx.globalAlpha <= 0) continue;
+          drawVehicle(px, py, dir ? ang + Math.PI : ang, L * (wet ? 1.15 : 1), wet ? waterKind(from.clan) : landKind(from.clan), !!wet, good, t, ia * 7 + ib * 3 + dir * 11 + k, snap.night, simple);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // an army or a war band on the march, seen from afar: ranks of spears behind a banner in the
+  // people's colour, the dust it raises, and where it is going
+  const raidWas = new Map();
+  function noteRaids(sn) {
+    const keep = new Set();
+    for (const r of sn.raids || []) {
+      if (r[4] == null) continue;
+      const k = `${r[0]}|${r[1]}`, was = raidWas.get(k);
+      keep.add(k);
+      if (!was) raidWas.set(k, { x: r[4], y: r[5], px: r[4], py: r[5], ang: null });
+      else if (Math.hypot(r[4] - was.x, r[5] - was.y) > 0.02) raidWas.set(k, { x: r[4], y: r[5], px: was.x, py: was.y, ang: Math.atan2(r[5] - was.y, r[4] - was.x) });
+    }
+    for (const k of raidWas.keys()) if (!keep.has(k)) raidWas.delete(k);
+  }
+  function drawColumns(s, t, a) {
+    if (!snap.raids || !snap.raids.length) return;
+    const byId = new Map(snap.settlements.map((st) => [st.id, st])), colOf = new Map((snap.clans || []).map((c) => [c.id, c.color]));
+    ctx.save();
+    for (const r of snap.raids) {
+      const [ia, ib, , kind, cx, cy, n, clan] = r;
+      if (cx == null || !n || kind === 2) continue; // at a siege the camp round the walls shows them
+      const B = byId.get(ib), w = raidWas.get(`${ia}|${ib}`);
+      if (!B) continue;
+      const x = w ? w.px + (w.x - w.px) * a : cx, y = w ? w.py + (w.y - w.py) * a : cy;
+      const ang = w && w.ang != null ? w.ang : Math.atan2(B.y - y, B.x - x);
+      const px = sx(x), py = sy(y);
+      if (px < -80 || py < -80 || px > W + 80 || py > H + 80) continue;
+      const army = kind === 1, men = Math.min(army ? 36 : 12, n), wide = army ? (men > 18 ? 4 : 3) : 2;
+      const sp = Math.max(4.6, s * 0.55), rows = Math.ceil(men / wide);
+      ctx.translate(px, py);
+      ctx.rotate(ang);
+      // dust raised on the march
+      for (let j = 0; j < 4; j++) circle(-rows * sp - j * sp * 1.3 + Math.sin(t + j) * sp * 0.3, (h(j, ia) - 0.5) * wide * sp, sp * (1.6 + j * 0.5), `rgba(190,170,135,${0.16 - j * 0.03})`);
+      for (let m = 0; m < men; m++) {
+        const row = Math.floor(m / wide), file = m % wide, step = Math.sin(t * 8 + row * 1.7) * sp * 0.12;
+        const fx = -row * sp + step, fy = (file - (wide - 1) / 2) * sp;
+        circle(fx, fy, sp * 0.42, '#2a2018');
+        circle(fx, fy, sp * 0.3, army ? '#7a6a56' : '#6a5240');
+        if (sp >= 3.4) {
+          ctx.strokeStyle = '#c8c4b8'; // spear points glint ahead of each rank
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(fx + sp * 0.2, fy - sp * 0.1);
+          ctx.lineTo(fx + sp * 0.75, fy - sp * 0.1);
+          ctx.stroke();
+        }
+      }
+      // the banner at the head
+      const col = colOf.get(clan) || '#c0302a', bh = Math.max(15, sp * 3);
+      ctx.rotate(-ang);
+      const hx = Math.cos(ang) * sp * 1.1, hy = Math.sin(ang) * sp * 1.1;
+      ctx.strokeStyle = '#3a2a1a';
+      ctx.lineWidth = Math.max(1.2, sp * 0.16);
+      ctx.beginPath();
+      ctx.moveTo(hx, hy);
+      ctx.lineTo(hx, hy - bh);
+      ctx.stroke();
+      if (army) {
+        const fl = Math.sin(t * 4 + ia) * bh * 0.08;
+        ctx.fillStyle = col;
+        ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy - bh);
+        ctx.lineTo(hx + bh * 0.7, hy - bh * 0.85 + fl);
+        ctx.lineTo(hx + bh * 0.55, hy - bh * 0.62 + fl * 0.5);
+        ctx.lineTo(hx + bh * 0.7, hy - bh * 0.42 + fl);
+        ctx.lineTo(hx, hy - bh * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        circle(hx, hy - bh, Math.max(2, sp * 0.4), col); // a war band's horsetail standard
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (army && s < CLOSE * 0.6) {
+        ctx.font = '600 10px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        const lab = `${n} men`;
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(lab, px + 1, py + wide * sp * 0.5 + 13);
+        ctx.fillStyle = '#f4d0c0';
+        ctx.fillText(lab, px, py + wide * sp * 0.5 + 12);
+      }
+    }
+    ctx.restore();
+  }
+
+  // herds on the move: when a place's flocks go up to the summer pasture or come down again (or
+  // move to fresh grass) they are driven along in a straggling line, not moved in a blink
+  const pastureWas = new Map(), drives = new Map();
+  function noteDrives(sn) {
+    for (const st of sn.settlements) {
+      if (!st.pop || !st.herd || !st.pasture) {
+        pastureWas.delete(st.id);
+        continue;
+      }
+      const was = pastureWas.get(st.id), x = st.pasture.x, y = st.pasture.y;
+      if (was && Math.hypot(x - was.x, y - was.y) >= 3) {
+        const prev = drives.get(st.id), d = Math.hypot(x - was.x, y - was.y);
+        // if the herd was still on the road, it goes on from where it had got to
+        let fx = was.x, fy = was.y;
+        if (prev && sn.tick - prev.t0 < prev.dur) {
+          const p = (sn.tick - prev.t0) / prev.dur;
+          fx = prev.fx + (prev.tx - prev.fx) * p;
+          fy = prev.fy + (prev.ty - prev.fy) * p;
+        }
+        drives.set(st.id, { fx, fy, tx: x, ty: y, t0: sn.tick, dur: Math.max(60, Math.min(DAYT * 0.6, d / 0.07)) });
+      }
+      pastureWas.set(st.id, { x, y });
+    }
+    for (const [id, d] of drives) if (sn.tick - d.t0 > d.dur) drives.delete(id);
   }
 
   // trade between tribe groups: a dashed caravan route between the two places that traded,
@@ -2697,6 +4052,36 @@ const TribeMap = (() => {
       const A = byId.get(a), B = byId.get(b);
       if (!A || !B || !A.pop || !B.pop) continue;
       const fade = alpha * Math.max(0.25, 1 - age / 2);
+      const r = routeFor(A, B);
+      if (r) {
+        // the way the caravans really go: along the roads and tracks, and over the water where it must
+        ctx.globalAlpha = fade * 0.8;
+        ctx.lineJoin = 'round';
+        for (const [w, col] of [[4, 'rgba(30,20,0,0.45)'], [2, null]]) {
+          ctx.lineWidth = w;
+          ctx.setLineDash(col ? [] : [6, 5]);
+          ctx.lineDashOffset = -t * 6;
+          let run = -1;
+          for (let k = 0; k < r.pts.length; k++) {
+            const [x, y, wet] = r.pts[k];
+            if (wet !== run) {
+              if (run >= 0) {
+                ctx.lineTo(sx(x), sy(y));
+                ctx.stroke();
+              }
+              ctx.strokeStyle = col || (wet ? 'rgba(190,225,255,0.9)' : 'rgba(250,210,100,0.95)');
+              ctx.beginPath();
+              ctx.moveTo(sx(x), sy(y));
+              run = wet;
+            } else ctx.lineTo(sx(x), sy(y));
+          }
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        const [lx, ly] = onRoute(r, r.len / 2);
+        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([`${ga} ⇄ ${gb}`, sx(lx), sy(ly), alpha]);
+        continue;
+      }
       const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, len = Math.hypot(x2 - x1, y2 - y1) || 1;
       const cx = mx - ((y2 - y1) / len) * len * 0.18, cy = my + ((x2 - x1) / len) * len * 0.18; // a gentle bow
@@ -2724,15 +4109,10 @@ const TribeMap = (() => {
         circle(px, py, 3.2, '#3a2a10');
         circle(px, py, 2.2, k ? '#f6d27a' : '#e8a850');
       }
+      // what goes each way: written after the place names, and only where it has room (see drawTradeLabels)
       if (len > 90) {
         const [lx, ly] = at(0.5);
-        ctx.font = '600 11px Segoe UI, sans-serif';
-        ctx.textAlign = 'center';
-        const txt = `${ga} ⇄ ${gb}`;
-        ctx.fillStyle = 'rgba(0,0,0,0.65)';
-        ctx.fillText(txt, lx + 1, ly - 5);
-        ctx.fillStyle = '#f6d27a';
-        ctx.fillText(txt, lx, ly - 6);
+        tradeLabels.push([`${ga} ⇄ ${gb}`, lx, ly, alpha]);
       }
     }
     ctx.restore();
@@ -2748,15 +4128,17 @@ const TribeMap = (() => {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     const min = 1.2 / s; // never thinner than a pixel or so on screen
-    ctx.fillStyle = `rgba(132,108,72,${0.34 * fade})`;
+    // in snow the tracks are trodden slush, grey-brown, and the trampled patches are packed snow
+    const w = Math.min(1, snowNow * 1.2), col = (a, b) => a.map((v, k) => Math.round(mix(v, b[k], w))).join(',');
+    ctx.fillStyle = `rgba(${col([132, 108, 72], [196, 196, 196])},${0.34 * fade})`;
     ctx.fill(wearPads);
     for (let l = 1; l <= 4; l++) {
-      ctx.strokeStyle = `rgba(104,82,52,${WEAR_A[l] * 0.6 * fade})`;
+      ctx.strokeStyle = `rgba(${col([104, 82, 52], [150, 146, 140])},${WEAR_A[l] * 0.6 * fade})`;
       ctx.lineWidth = Math.max(min, WEAR_W[l] * 1.35);
       ctx.stroke(wearPaths[l]);
     }
     for (let l = 1; l <= 4; l++) {
-      ctx.strokeStyle = `rgba(168,140,98,${WEAR_A[l] * fade})`;
+      ctx.strokeStyle = `rgba(${col([168, 140, 98], [176, 170, 160])},${WEAR_A[l] * fade})`;
       ctx.lineWidth = Math.max(min * 0.7, WEAR_W[l]);
       ctx.stroke(wearPaths[l]);
     }
@@ -2768,19 +4150,60 @@ const TribeMap = (() => {
     if (far >= 1) return;
     for (const st of snap.settlements) {
       if ((!st.herd && !st.herdIll) || !st.pasture || !st.pop) continue;
-      const px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
-      if (sx(px) < -s * 6 || sy(py) < -s * 6 || sx(px) > W + s * 6 || sy(py) > H + s * 6) continue;
+      let px = st.pasture.x + 0.5, py = st.pasture.y + 0.5;
+      // on the drove road: the flock strung out behind the herder, and spreading out again at the end
+      const dv = drives.get(st.id), now = gameNow(Math.min(1, (performance.now() - snapAt) / 250));
+      let mv = 0, dx = 0, dy = 0, ln = 0;
+      if (dv && now - dv.t0 < dv.dur) {
+        const p = Math.max(0, (now - dv.t0) / dv.dur), e = p * p * (3 - 2 * p);
+        px = dv.fx + 0.5 + (dv.tx - dv.fx) * e;
+        py = dv.fy + 0.5 + (dv.ty - dv.fy) * e;
+        ln = Math.hypot(dv.tx - dv.fx, dv.ty - dv.fy) || 1;
+        dx = (dv.tx - dv.fx) / ln;
+        dy = (dv.ty - dv.fy) / ln;
+        mv = Math.min(1, p * 8, (1 - p) * 8);
+      }
+      if (sx(px) < -s * 12 || sy(py) < -s * 12 || sx(px) > W + s * 12 || sy(py) > H + s * 12) continue;
+      if (mv > 0) {
+        // the herder ahead with a staff, and the dog working the back of the flock
+        const hx = sx(px + dx * 1.2), hy = sy(py + dy * 1.2), tail = Math.min(12, 2 + st.herd * 0.12);
+        if (s >= CLOSE * 0.6) {
+          circle(hx, hy, s * 0.36, '#c9a640');
+          circle(hx, hy - s * 0.05, s * 0.2, SKIN[st.id % SKIN.length]);
+          ctx.strokeStyle = '#6e5236';
+          ctx.lineWidth = Math.max(1, s * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(hx + s * 0.4, hy + s * 0.4);
+          ctx.lineTo(hx + s * 0.4, hy - s * 0.7);
+          ctx.stroke();
+          const dgx = sx(px - dx * tail + Math.sin(t * 3) * 0.8 * -dy), dgy = sy(py - dy * tail + Math.sin(t * 3) * 0.8 * dx);
+          ctx.fillStyle = '#3a3028';
+          ctx.beginPath();
+          ctx.ellipse(dgx, dgy, s * 0.28, s * 0.12, Math.atan2(dy, dx), 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#c9a640';
+          ctx.fillRect(hx - 1.5, hy - 1.5, 3, 3);
+        }
+      }
       for (let k = 0; k < st.herd; k++) {
         const ang = h(st.id * 97 + k, 81) * Math.PI * 2 + t * 0.03 * (h(k, 82) - 0.5);
         const rad = 0.6 + h(st.id * 97 + k, 83) * 2.6;
-        const x = sx(px + Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15), y = sy(py + Math.sin(ang) * rad * 0.8);
+        let ox = Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15, oy = Math.sin(ang) * rad * 0.8;
+        if (mv > 0) {
+          // strung out along the way: each beast its own distance back, wandering a little either side
+          const back = h(st.id * 97 + k, 84) * Math.min(12, 2 + st.herd * 0.12), side = (h(st.id * 97 + k, 85) - 0.5) * 2.2 + Math.sin(t * 1.3 + k) * 0.15;
+          ox += (-dx * back - dy * side - ox) * mv;
+          oy += (-dy * back + dx * side - oy) * mv;
+        }
+        const x = sx(px + ox), y = sy(py + oy);
         const cow = st.id % 3 === 0 && k % 3 === 0;
         if (s < CLOSE * 0.6) {
           ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
           ctx.fillRect(x - 1, y - 1, 2, 2);
           continue;
         }
-        const r = s * (cow ? 0.3 : 0.22), dir = Math.cos(ang + 1) > 0 ? 1 : -1;
+        const r = s * (cow ? 0.3 : 0.22), dir = mv > 0.5 ? (dx >= 0 ? 1 : -1) : Math.cos(ang + 1) > 0 ? 1 : -1;
         circle(x + r * 0.3, y + r * 0.4, r * 1.1, 'rgba(0,0,0,0.22)');
         ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
         ctx.beginPath();
@@ -2923,7 +4346,7 @@ const TribeMap = (() => {
     }
     const g = terr.getContext('2d');
     const img = g.createImageData(w, hh), d = img.data;
-    const own = new Int16Array(w * hh).fill(-1);
+    const own = new Int16Array(w * hh).fill(-1), deep = new Float32Array(w * hh);
     for (let k = 0; k < live.length; k++) {
       const { st, r } = live[k];
       const x0 = Math.max(0, Math.floor((st.x - r) * TERR_PX)), x1 = Math.min(w - 1, Math.ceil((st.x + r) * TERR_PX));
@@ -2931,14 +4354,17 @@ const TribeMap = (() => {
       for (let py = y0; py <= y1; py++)
         for (let px = x0; px <= x1; px++) {
           const fx = (px + 0.5) / TERR_PX, fy = (py + 0.5) / TERR_PX;
-          const depth = r - Math.hypot(fx - st.x, fy - st.y);
+          // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
+          const wob = 1 + (vnoise(fx * 0.14, fy * 0.14, 301) - 0.5) * 0.35;
+          const depth = r * wob - Math.hypot(fx - st.x, fy - st.y);
           if (depth <= 0) continue;
           const i = py * w + px, cur = own[i];
           if (cur >= 0) {
             const o = live[cur];
-            if (o.r - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
+            if (o.r * wob - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
           }
           own[i] = k;
+          deep[i] = depth;
         }
     }
     for (let py = 0; py < hh; py++)
@@ -2951,13 +4377,16 @@ const TribeMap = (() => {
           const nx = px + a, ny = py + b;
           const n = nx < 0 || ny < 0 || nx >= w || ny >= hh ? -1 : own[ny * w + nx];
           if (n === k) continue;
-          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.45 : 0.9);
+          // between two places of one people only a faint seam; a hard line only against another people or the wild
+          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.12 : n >= 0 ? 0.85 : 0.6);
         }
         d[i * 4] = c[0];
         d[i * 4 + 1] = c[1];
         d[i * 4 + 2] = c[2];
         const wet = world.tiles[Math.floor(py / TERR_PX) * world.W + Math.floor(px / TERR_PX)] === T.WATER;
-        d[i * 4 + 3] = Math.round(255 * (edge ? edge * (wet ? 0.5 : 1) : wet ? 0.03 : 0.13));
+        // a band of colour inside the border, fading towards the middle, rather than a flat disc
+        const band = 0.04 + 0.14 * Math.max(0, 1 - deep[i] / 2.5);
+        d[i * 4 + 3] = Math.round(255 * Math.max(edge * (wet ? 0.5 : 1), wet ? 0.03 : band));
       }
     g.putImageData(img, 0, 0);
   }
@@ -3038,13 +4467,36 @@ const TribeMap = (() => {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center';
-    for (const st of snap.settlements) {
+    labelBoxes = world ? [legendBox()] : [];
+    // the biggest places are named first; a smaller place whose name would sit on top of one already
+    // written keeps its mark but loses its name (zoom in to read it)
+    const order = snap.settlements.slice().sort((a, b) => (TIER_ICON[b.tier] || 0) - (TIER_ICON[a.tier] || 0) || b.pop - a.pop);
+    for (const st of order) {
       if (world && st.tier === 'camp' && !st.nomad) continue;
       const x = sx(st.x), y = sy(st.y);
       if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
       const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
+      const rich = st.woe && st.woe.rich;
+      if (rich) {
+        // a rich place wears a gold ring; a poor one a broken grey one
+        ctx.save();
+        ctx.strokeStyle = rich > 0 ? '#e8c45a' : 'rgba(150,140,125,0.9)';
+        ctx.lineWidth = rich > 0 ? 2.5 : 1.5;
+        if (rich < 0) ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(x, y, size * 0.7 + 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       drawSettlementIcon(st, x, y, size, clanColor(st.clan));
       ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
+      const tw = ctx.measureText(st.name).width, box = [x - tw / 2 - 2, y - size - 16, x + tw / 2 + 2, y + size];
+      // the marks of what it suffers sit just under its icon, and are never left out
+      const marks = drawWoeRow(st, x, y + size + (world ? 10 : 35), world ? 7.5 : 9, performance.now() / 1000);
+      const named = !labelHit(box);
+      if (named) labelBoxes.push(box);
+      if (marks) labelBoxes.push([x - marks * (world ? 8.6 : 10.4), y + size + 2, x + marks * (world ? 8.6 : 10.4), y + size + (world ? 18 : 44)]);
+      if (!named) continue;
       ctx.fillStyle = 'rgba(0,0,0,0.6)';
       ctx.fillText(st.name, x + 1, y - size - 3);
       ctx.fillStyle = st.pop ? '#fff' : '#a09888';
@@ -3069,40 +4521,766 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  let labelBoxes = [];
+  let tradeLabels = [];
+  function drawTradeLabels() {
+    ctx.save();
+    ctx.font = '600 11px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [txt, lx, ly, a] of tradeLabels) {
+      const w = ctx.measureText(txt).width, b = [lx - w / 2 - 3, ly - 17, lx + w / 2 + 3, ly - 1];
+      if (labelHit(b)) continue;
+      labelBoxes.push(b);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillText(txt, lx + 1, ly - 5);
+      ctx.fillStyle = '#f6d27a';
+      ctx.fillText(txt, lx, ly - 6);
+    }
+    ctx.restore();
+    tradeLabels = [];
+  }
+  // where the world map's legend sits (see drawClanNames), so no name is written under it
+  function legendBox() {
+    const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
+    return [W - 246, 4, W - 4, 36 + rows * 18];
+  }
+  const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+  // each people's name in spaced capitals over its lands, moved off the place names, and left out
+  // (the legend still has it) where there is no room
   function drawClanNames(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.textAlign = 'center';
-    for (const c of snap.clans) {
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 13px Segoe UI, sans-serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
+    ctx.lineJoin = 'round';
+    const list = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    for (const c of list) {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
       if (!sts.length) continue;
-      const x = sts.reduce((n, t) => n + t.x, 0) / sts.length, y = sts.reduce((n, t) => n + t.y, 0) / sts.length;
-      ctx.font = '700 16px Segoe UI, sans-serif';
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillText(c.name.toUpperCase(), sx(x) + 1, sy(y) + 27);
+      const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
+      const name = c.name.toUpperCase(), signs = c.rule ? (c.rule.faith ? 1 : 0) + (c.rule.child ? 1 : 0) + (c.rule.coin && c.rule.coin !== 'good' ? 1 : 0) : 0;
+      const tw = ctx.measureText(name).width + 4 + signs * 15;
+      let spot = null;
+      for (const [dx, dy] of [[0, 26], [0, -34], [0, 44], [0, -50], [tw * 0.6, 8], [-tw * 0.6, 8], [0, 62], [0, -66]]) {
+        const b = [x + dx - tw / 2, y + dy - 9, x + dx + tw / 2, y + dy + 9];
+        if (b[0] > 4 && b[2] < W - 4 && b[1] > 4 && b[3] < H - 4 && !labelHit(b)) {
+          spot = [x + dx, y + dy, b];
+          break;
+        }
+      }
+      if (!spot) continue;
+      labelBoxes.push(spot[2]);
+      const nx = spot[0] - (signs * 15) / 2;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(12,12,10,0.7)';
+      ctx.strokeText(name, nx, spot[1]);
       ctx.fillStyle = c.color;
-      ctx.fillText(c.name.toUpperCase(), sx(x), sy(y) + 26);
+      ctx.fillText(name, nx, spot[1]);
+      // after the name: its faith, a child on the seat, bad coin
+      if (signs) {
+        ctx.save();
+        drawRuleSigns(c.rule, nx + (tw - signs * 15) / 2 + 1, spot[1], 6);
+        ctx.restore();
+      }
     }
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    ctx.textBaseline = 'alphabetic';
     // legend
     const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
     const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
+    ctx.textAlign = 'left';
     ctx.globalAlpha = alpha * 0.92;
     ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 190, 10, 180, 26 + (live.length + (more.length ? 1 : 0)) * 18);
+    ctx.fillRect(W - 240, 10, 230, 26 + (live.length + (more.length ? 1 : 0)) * 18);
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
-    ctx.fillText('TRIBE GROUPS', W - 180, 27);
+    ctx.fillText('TRIBE GROUPS', W - 230, 27);
     live.forEach((c, k) => {
       ctx.fillStyle = c.color;
-      ctx.fillRect(W - 180, 37 + k * 18, 10, 10);
+      ctx.fillRect(W - 230, 37 + k * 18, 10, 10);
       ctx.fillStyle = '#ece4d6';
       ctx.font = '12px Segoe UI, sans-serif';
-      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 164, 46 + k * 18);
+      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 214, 46 + k * 18);
+      if (c.rule) {
+        ctx.save();
+        drawRuleSigns(c.rule, W - 58, 42 + k * 18, 5.5);
+        ctx.restore();
+      }
     });
     if (more.length) {
       ctx.fillStyle = '#9d9282';
-      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 164, 46 + live.length * 18);
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 214, 46 + live.length * 18);
+    }
+    ctx.restore();
+  }
+
+  // ---------- what a place is suffering, made visible (v0.95) ----------
+  // Small round marks beside a place: hunger (an empty bowl, once the stores have run out),
+  // unrest (a raised torch, burning and pulsing in a riot), sickness (spots), refugees taken in (an arrow
+  // home). They show at every zoom: by the name from afar, over the fire up close.
+  function woeMarks(st) {
+    const w = st.woe, out = [];
+    if (w && w.hungry) out.push('hunger'); // (a dearth shows as the parched land round it)
+    if (w && (w.riot || w.unrest >= 45)) out.push(w.riot ? 'riot' : 'unrest');
+    if (st.sick) out.push('sick');
+    if (w && w.took) out.push('refuge');
+    if (w && w.locust) out.push('locust');
+    if (w && w.fest) out.push('feast');
+    return out;
+  }
+  const WOE_COL = { hunger: '#b8742a', dearth: '#a08a4a', unrest: '#b8402e', riot: '#e0502a', sick: '#7f9a3a', refuge: '#4a86b8', locust: '#5e5a2a', feast: '#c89a2a' };
+  function drawWoeMark(kind, x, y, r, t) {
+    ctx.save();
+    if (kind === 'riot') r *= 1 + 0.12 * Math.sin(t * 6);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.12, y + r * 0.15, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = WOE_COL[kind];
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,245,225,0.85)';
+    ctx.fillStyle = '#fff5e1';
+    ctx.lineWidth = Math.max(1, r * 0.16);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (kind === 'hunger' || kind === 'dearth') {
+      // an empty bowl
+      ctx.arc(x, y - r * 0.1, r * 0.5, 0.15, Math.PI - 0.15);
+      ctx.moveTo(x - r * 0.58, y - r * 0.1);
+      ctx.lineTo(x + r * 0.58, y - r * 0.1);
+      ctx.stroke();
+    } else if (kind === 'unrest' || kind === 'riot') {
+      // a torch held up: the handle, and its flame
+      ctx.moveTo(x - r * 0.25, y + r * 0.55);
+      ctx.lineTo(x + r * 0.1, y - r * 0.05);
+      ctx.stroke();
+      ctx.fillStyle = kind === 'riot' ? '#ffd27a' : '#fff5e1';
+      ctx.beginPath();
+      ctx.moveTo(x + r * 0.1, y - r * 0.6);
+      ctx.quadraticCurveTo(x + r * 0.45, y - r * 0.15, x + r * 0.15, y);
+      ctx.quadraticCurveTo(x - r * 0.15, y - r * 0.2, x + r * 0.1, y - r * 0.6);
+      ctx.fill();
+    } else if (kind === 'sick') {
+      // spots
+      for (const [dx, dy, k] of [[-0.25, -0.2, 0.2], [0.25, -0.05, 0.16], [-0.05, 0.3, 0.18]]) {
+        ctx.beginPath();
+        ctx.arc(x + dx * r, y + dy * r, k * r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (kind === 'locust') {
+      // a body and two long legs
+      ctx.ellipse(x, y, r * 0.5, r * 0.2, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x - r * 0.05, y + r * 0.05);
+      ctx.lineTo(x - r * 0.2, y + r * 0.5);
+      ctx.moveTo(x + r * 0.15, y - r * 0.05);
+      ctx.lineTo(x + r * 0.35, y + r * 0.45);
+      ctx.stroke();
+    } else if (kind === 'feast') {
+      // a drinking horn raised
+      ctx.moveTo(x - r * 0.45, y - r * 0.45);
+      ctx.quadraticCurveTo(x - r * 0.2, y + r * 0.5, x + r * 0.45, y + r * 0.3);
+      ctx.lineTo(x + r * 0.15, y - r * 0.05);
+      ctx.closePath();
+      ctx.fill();
+    } else if (kind === 'refuge') {
+      // an arrow coming in to a roof
+      ctx.moveTo(x - r * 0.55, y + r * 0.05);
+      ctx.lineTo(x + r * 0.15, y + r * 0.05);
+      ctx.moveTo(x - r * 0.1, y - r * 0.25);
+      ctx.lineTo(x + r * 0.2, y + r * 0.05);
+      ctx.lineTo(x - r * 0.1, y + r * 0.35);
+      ctx.moveTo(x + r * 0.45, y - r * 0.45);
+      ctx.lineTo(x + r * 0.45, y + r * 0.45);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawWoeRow(st, x, y, r, t) {
+    const m = woeMarks(st);
+    m.forEach((k, i) => drawWoeMark(k, x + (i - (m.length - 1) / 2) * r * 2.3, y, r, t));
+    return m.length;
+  }
+  // a dearth upon the land: a parched brown wash over its country, fading out at the edge. Painted once
+  // (overlay pixels, just the box round the dearths) whenever the dearths or the overlays change.
+  let dearthImg = null, dearthKey = '';
+  function drawDearths(s) {
+    if (!snap.dearths || !snap.dearths.length || !over) return;
+    const key = snap.dearths.map((d) => d.join(',')).join(';') + ':' + overAt;
+    if (key !== dearthKey) {
+      dearthKey = key;
+      let x0 = world.W, y0 = world.H, x1 = 0, y1 = 0;
+      for (const [x, y, r] of snap.dearths) {
+        x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r); x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r);
+      }
+      x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(world.W, Math.ceil(x1)); y1 = Math.min(world.H, Math.ceil(y1));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, (x1 - x0) * SPX);
+      c.height = Math.max(1, (y1 - y0) * SPX);
+      const g = c.getContext('2d');
+      g.drawImage(over.dry.c, x0 * SPX, y0 * SPX, c.width, c.height, 0, 0, c.width, c.height);
+      // keep it only inside the dearths, soft at their edges
+      const m = document.createElement('canvas');
+      m.width = c.width;
+      m.height = c.height;
+      const mg = m.getContext('2d');
+      for (const [x, y, r] of snap.dearths) {
+        const cx = (x - x0) * SPX, cy = (y - y0) * SPX, R = r * SPX, gr = mg.createRadialGradient(cx, cy, R * 0.55, cx, cy, R);
+        gr.addColorStop(0, 'rgba(0,0,0,0.95)');
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        mg.fillStyle = gr;
+        mg.fillRect(cx - R, cy - R, R * 2, R * 2);
+      }
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(m, 0, 0);
+      dearthImg = { c, x0, y0, w: x1 - x0, h: y1 - y0 };
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    // twice over: a dearth is harsher than a dry summer, and should read from across the map
+    for (let k = 0; k < 2; k++) ctx.drawImage(dearthImg.c, sx(dearthImg.x0), sy(dearthImg.y0), dearthImg.w * s, dearthImg.h * s);
+    ctx.restore();
+  }
+  // refugees on the road: a pale blue arrow from the place they fled to the place that took them in
+  function drawFlights(s, alpha) {
+    const byName = new Map(snap.settlements.map((t) => [t.name, t]));
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.strokeStyle = '#8cc4ee';
+    ctx.fillStyle = '#8cc4ee';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 5]);
+    for (const st of snap.settlements) {
+      const w = st.woe;
+      if (!w || !w.took) continue;
+      const from = byName.get(w.took[1]);
+      if (!from || from === st) continue;
+      const ax = sx(from.x), ay = sy(from.y), bx = sx(st.x), by = sy(st.y), L = Math.hypot(bx - ax, by - ay);
+      if (L < 20) continue;
+      // bowed a little, so two flights along one line stay apart
+      const mx = (ax + bx) / 2 - ((by - ay) / L) * L * 0.15, my = (ay + by) / 2 + ((bx - ax) / L) * L * 0.15;
+      const ux = (bx - mx) / Math.hypot(bx - mx, by - my), uy = (by - my) / Math.hypot(bx - mx, by - my);
+      const ex = bx - ux * 14, ey = by - uy * 14;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.quadraticCurveTo(mx, my, ex, ey);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(ex + ux * 6, ey + uy * 6);
+      ctx.lineTo(ex - ux * 4 - uy * 5, ey - uy * 4 + ux * 5);
+      ctx.lineTo(ex - ux * 4 + uy * 5, ey - uy * 4 - ux * 5);
+      ctx.fill();
+      ctx.setLineDash([6, 5]);
+    }
+    ctx.restore();
+  }
+  // up close, on the ground: a smouldering red ring round the square when the people are angry; bedrolls
+  // round the fire for families without a roof; a yellow rag on the doors of a stricken town
+  function drawWoeGround(st, s, t) {
+    const w = st.woe, fx = sx(st.x), fy = sy(st.y);
+    if (w && (w.unrest >= 45 || w.riot)) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(200,60,40,${w.riot ? 0.55 + 0.25 * Math.sin(t * 5) : 0.3})`;
+      ctx.lineWidth = Math.max(1.5, s * 0.12);
+      ctx.setLineDash([s * 0.4, s * 0.25]);
+      ctx.beginPath();
+      ctx.arc(fx, fy, s * 2.6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (w && w.homeless) {
+      const n = Math.min(10, Math.ceil(w.homeless / 2));
+      for (let k = 0; k < n; k++) {
+        const a = h(st.id * 31 + k, 141) * Math.PI * 2, d = s * (1.6 + h(st.id * 31 + k, 142) * 1.2), bx = fx + Math.cos(a) * d, by = fy + Math.sin(a) * d;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(a + 1.3);
+        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillRect(-s * 0.28 + 1, -s * 0.12 + 1, s * 0.56, s * 0.24);
+        ctx.fillStyle = k % 2 ? '#8a7458' : '#6e5a44';
+        ctx.fillRect(-s * 0.28, -s * 0.12, s * 0.56, s * 0.24);
+        ctx.fillStyle = '#b8a07a';
+        ctx.fillRect(s * 0.14, -s * 0.12, s * 0.14, s * 0.24); // the rolled end
+        ctx.restore();
+      }
+    }
+  }
+  function drawSickDoors(s, t) {
+    const sick = new Set(snap.settlements.filter((st) => st.sick).map((st) => st.id));
+    if (!sick.size) return;
+    for (const b of snap.buildings) {
+      if (!b.built || b.kind !== 'hut' || !sick.has(b.settle) || h(b.id, 143) > 0.45) continue;
+      const f = fit.at.get(b.id);
+      const x = sx(f ? f.x : b.x + 0.5), y = sy(f ? f.y : b.y + 0.5), wave = Math.sin(t * 3 + b.id) * s * 0.04;
+      ctx.strokeStyle = '#4a3a26';
+      ctx.lineWidth = Math.max(1, s * 0.05);
+      ctx.beginPath();
+      ctx.moveTo(x + s * 0.55, y + s * 0.2);
+      ctx.lineTo(x + s * 0.55, y - s * 0.55);
+      ctx.stroke();
+      ctx.fillStyle = '#e2c640';
+      ctx.beginPath();
+      ctx.moveTo(x + s * 0.55, y - s * 0.55);
+      ctx.lineTo(x + s * 0.95, y - s * 0.45 + wave);
+      ctx.lineTo(x + s * 0.55, y - s * 0.3);
+      ctx.fill();
+    }
+  }
+  // a riot: torches waving about the square and smoke going up
+  function drawRiot(st, s, t) {
+    const fx = sx(st.x), fy = sy(st.y);
+    ctx.save();
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + t * 0.4 + h(st.id, 150 + k), d = s * (1.4 + 0.5 * Math.sin(t * 1.3 + k));
+      const x = fx + Math.cos(a) * d, y = fy + Math.sin(a) * d * 0.8, fl = 0.8 + 0.3 * Math.sin(t * 13 + k * 2);
+      ctx.shadowColor = '#ff8a2a';
+      ctx.shadowBlur = s * 0.6;
+      circle(x, y - s * 0.3, s * 0.13 * fl, '#ffb040');
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(60,55,50,0.25)';
+      ctx.beginPath();
+      ctx.arc(x + Math.sin(t + k) * s * 0.3, y - s * (0.9 + ((t * 0.7 + k * 0.37) % 1) * 1.4), s * (0.25 + ((t * 0.7 + k * 0.37) % 1) * 0.35), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // ---------- how each people is ruled, and good times and bad (v0.96) ----------
+  // A people's faith as a small badge, the same for every people that keeps it: the old gods each have
+  // their sign (sun, moon, river, horns...), the new faiths of the prophets a star. Its colour is the faith's own.
+  const GOD_SIGN = { 'the Sun Father': 'sun', 'the Sky Mother': 'sky', 'the Old Bear': 'paw', 'the River Woman': 'wave', 'the Horned One': 'horns', 'the Grey Wolf': 'fang', 'the Moon Sisters': 'moon', 'the Thunderer': 'bolt', 'the Green Man': 'leaf', 'the Deep Mother': 'wave', 'the Raven': 'wing', 'the Hearth Keeper': 'flame' };
+  const faithColor = (id) => `hsl(${(id * 137.5) % 360}, 45%, 46%)`;
+  function drawFaith(faith, x, y, r) {
+    const [id, god, , old] = faith, sign = old ? GOD_SIGN[god] || 'star' : 'star';
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.12, y + r * 0.15, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = faithColor(id);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle = '#fff5e1';
+    ctx.lineWidth = Math.max(1, r * 0.17);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (sign === 'sun') {
+      ctx.arc(x, y, r * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        ctx.moveTo(x + Math.cos(a) * r * 0.45, y + Math.sin(a) * r * 0.45);
+        ctx.lineTo(x + Math.cos(a) * r * 0.68, y + Math.sin(a) * r * 0.68);
+      }
+      ctx.stroke();
+    } else if (sign === 'moon') {
+      ctx.arc(x, y, r * 0.55, Math.PI * 0.3, Math.PI * 1.7);
+      ctx.arc(x + r * 0.25, y, r * 0.42, Math.PI * 1.55, Math.PI * 0.45, true);
+      ctx.fill();
+    } else if (sign === 'wave') {
+      for (const dy of [-0.2, 0.22]) {
+        ctx.moveTo(x - r * 0.6, y + dy * r);
+        ctx.quadraticCurveTo(x - r * 0.3, y + (dy - 0.3) * r, x, y + dy * r);
+        ctx.quadraticCurveTo(x + r * 0.3, y + (dy + 0.3) * r, x + r * 0.6, y + dy * r);
+      }
+      ctx.stroke();
+    } else if (sign === 'horns') {
+      ctx.moveTo(x - r * 0.15, y + r * 0.4);
+      ctx.quadraticCurveTo(x - r * 0.7, y + r * 0.1, x - r * 0.45, y - r * 0.55);
+      ctx.moveTo(x + r * 0.15, y + r * 0.4);
+      ctx.quadraticCurveTo(x + r * 0.7, y + r * 0.1, x + r * 0.45, y - r * 0.55);
+      ctx.stroke();
+    } else if (sign === 'flame' || sign === 'leaf') {
+      ctx.moveTo(x, y - r * 0.6);
+      ctx.quadraticCurveTo(x + r * 0.55, y, x, y + r * 0.55);
+      ctx.quadraticCurveTo(x - r * 0.55, y, x, y - r * 0.6);
+      ctx.fill();
+    } else if (sign === 'bolt') {
+      ctx.moveTo(x + r * 0.15, y - r * 0.6);
+      ctx.lineTo(x - r * 0.25, y + r * 0.05);
+      ctx.lineTo(x + r * 0.15, y + r * 0.05);
+      ctx.lineTo(x - r * 0.15, y + r * 0.6);
+      ctx.stroke();
+    } else {
+      // a star (and the signs without one of their own: sky, paw, fang, wing)
+      const n = sign === 'star' ? 5 : sign === 'sky' ? 8 : sign === 'paw' ? 4 : 6;
+      for (let k = 0; k < n * 2; k++) {
+        const a = (k / (n * 2)) * Math.PI * 2 - Math.PI / 2, rr = k % 2 ? r * 0.25 : r * 0.62;
+        ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // a coin: bright and round when good, dull and nicked when clipped or worn
+  function drawCoin(state, x, y, r) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(x + r * 0.12, y + r * 0.15, r, 0, Math.PI * 2);
+    ctx.fill();
+    const good = state === 'good';
+    ctx.fillStyle = good ? '#e2c25a' : '#9c9078';
+    ctx.beginPath();
+    if (good) ctx.arc(x, y, r, 0, Math.PI * 2);
+    else {
+      // clipped round the edge
+      for (let k = 0; k < 10; k++) {
+        const a = (k / 10) * Math.PI * 2, rr = r * (k % 3 === 0 ? 0.72 : 0.95);
+        ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+      }
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.strokeStyle = good ? '#a8862e' : '#6e6450';
+    ctx.lineWidth = Math.max(1, r * 0.15);
+    ctx.beginPath();
+    ctx.arc(x, y, r * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+    if (state === 'clipped') {
+      ctx.strokeStyle = '#c0442e';
+      ctx.lineWidth = Math.max(1, r * 0.2);
+      ctx.beginPath();
+      ctx.moveTo(x - r * 0.6, y + r * 0.6);
+      ctx.lineTo(x + r * 0.6, y - r * 0.6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // a child on the seat: a small crown with a smaller figure under it, the regent's mark
+  function drawChildRuler(x, y, r) {
+    drawCrown(x, y - r * 0.35, r * 0.75);
+    ctx.fillStyle = '#f2e6c8';
+    ctx.beginPath();
+    ctx.arc(x, y + r * 0.35, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // the signs of how a people is ruled, in a row starting at x; returns how wide it was
+  function drawRuleSigns(rule, x, y, r) {
+    if (!rule) return 0;
+    let at = x + r;
+    if (rule.faith) {
+      drawFaith(rule.faith, at, y, r);
+      at += r * 2.3;
+    }
+    if (rule.child) {
+      drawChildRuler(at, y, r);
+      at += r * 2.3;
+    }
+    if (rule.coin && rule.coin !== 'good') {
+      drawCoin(rule.coin, at, y, r);
+      at += r * 2.3;
+    }
+    return at - x - r * 0.3;
+  }
+  // a feast: strings of coloured pennants round the square, and lanterns at dusk
+  const PENNANT = ['#d8443a', '#e8b838', '#4a8ad0', '#f2efe4', '#5aa04a'];
+  function drawFeast(st, s, t) {
+    const fx = sx(st.x), fy = sy(st.y), R = s * 2.2, n = 18;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(70,52,30,0.8)';
+    ctx.lineWidth = Math.max(1, s * 0.03);
+    ctx.beginPath();
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI * 2, sag = k % 3 ? s * 0.12 : 0;
+      ctx.lineTo(fx + Math.cos(a) * R, fy + Math.sin(a) * R + sag);
+    }
+    ctx.stroke();
+    for (let k = 0; k < n * 2; k++) {
+      const a = ((k + 0.5) / (n * 2)) * Math.PI * 2, px = fx + Math.cos(a) * R, py = fy + Math.sin(a) * R + s * 0.08, sw = Math.sin(t * 3 + k) * s * 0.03;
+      ctx.fillStyle = PENNANT[k % PENNANT.length];
+      ctx.beginPath();
+      ctx.moveTo(px - s * 0.08, py);
+      ctx.lineTo(px + s * 0.08, py);
+      ctx.lineTo(px + sw, py + s * 0.22);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  // locusts: a drifting cloud of dark specks over the fields
+  function drawLocusts(st, s, t, far) {
+    const fx = sx(st.x), fy = sy(st.y), R = s * 6, n = far ? 90 : 220;
+    ctx.save();
+    // the shadow of the swarm on the land, then the swarm
+    const g = ctx.createRadialGradient(fx, fy, R * 0.2, fx, fy, R);
+    g.addColorStop(0, 'rgba(40,36,16,0.28)');
+    g.addColorStop(1, 'rgba(40,36,16,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, R, R * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(48,42,20,0.8)';
+    const z = Math.max(1.2, s * (far ? 0.14 : 0.08));
+    for (let k = 0; k < n; k++) {
+      const a = h(st.id * 97 + k, 160) * Math.PI * 2 + t * (0.3 + h(k, 161) * 0.5), d = R * Math.sqrt(h(st.id * 97 + k, 162));
+      const x = fx + Math.cos(a) * d + Math.sin(t * 2.3 + k) * s * 0.4, y = fy + Math.sin(a) * d * 0.7 + Math.cos(t * 1.9 + k) * s * 0.3;
+      ctx.fillRect(x, y, z * 1.6, z);
+    }
+    ctx.restore();
+  }
+
+  // ---------- wild animals ----------
+  // Herds of deer and wild cattle walking between their summer grass and winter woods, the wolf packs
+  // that follow them, ducks on the shallow waters, geese flying over in spring and autumn, and ravens
+  // over a battlefield. Herds and packs come from the simulation; the birds are only drawn.
+  let wildPrev = new Map(), wildCur = new Map();
+  const wildDir = new Map();
+  function wildAt(key, a) {
+    const c = wildCur.get(key), p = wildPrev.get(key) || c;
+    return { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a };
+  }
+  function takeWild(s) {
+    wildPrev = wildCur;
+    wildCur = new Map();
+    for (const [id, x, y] of s.herds || []) wildCur.set('h' + id, { x, y });
+    for (const [id, x, y] of s.packs || []) wildCur.set('w' + id, { x, y });
+    for (const [k, c] of wildCur) {
+      const p = wildPrev.get(k);
+      if (p && Math.hypot(c.x - p.x, c.y - p.y) > 0.002) wildDir.set(k, Math.atan2(c.y - p.y, c.x - p.x));
+    }
+    for (const k of wildDir.keys()) if (!wildCur.has(k)) wildDir.delete(k);
+  }
+  // a deer or a wild bull, side on, its legs going as it walks
+  function drawBeast(x, y, s, face, kind, walk, stag) {
+    const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
+    circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
+    const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
+    // legs
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = Math.max(1, r * (kind ? 0.26 : 0.18));
+    ctx.beginPath();
+    for (let l = 0; l < 4; l++) {
+      const lx = x + (l < 2 ? -0.75 : 0.75) * r + (l % 2) * r * 0.2, sw = walk ? Math.sin(walk * 9 + l * 1.7) * r * 0.35 : 0;
+      ctx.moveTo(lx, y + r * 0.3);
+      ctx.lineTo(lx + sw, y + r * (kind ? 1.05 : 1.25));
+    }
+    ctx.stroke();
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 1.25, r * (kind ? 0.68 : 0.55), 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (!kind) circle(x - dir * r * 1.05, y - r * 0.1, r * 0.3, '#e8dcc4'); // the pale rump
+    // neck and head
+    const hx = x + dir * r * 1.35, hy = y - r * (kind ? 0.35 : 0.75);
+    ctx.strokeStyle = body;
+    ctx.lineWidth = r * (kind ? 0.7 : 0.4);
+    ctx.beginPath();
+    ctx.moveTo(x + dir * r * 0.8, y - r * 0.1);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.ellipse(hx + dir * r * 0.15, hy, r * 0.38, r * 0.26, dir * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.12);
+    if (kind) {
+      // the great pale horns of the wild bull, curving forward
+      ctx.strokeStyle = '#d8cfb8';
+      ctx.beginPath();
+      ctx.moveTo(hx - dir * r * 0.05, hy - r * 0.2);
+      ctx.quadraticCurveTo(hx - dir * r * 0.2, hy - r * 0.85, hx + dir * r * 0.45, hy - r * 0.8);
+      ctx.stroke();
+    } else if (stag) {
+      ctx.strokeStyle = '#c9b48e';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy - r * 0.2);
+      ctx.lineTo(hx - dir * r * 0.2, hy - r * 1.05);
+      ctx.moveTo(hx - dir * r * 0.08, hy - r * 0.6);
+      ctx.lineTo(hx + dir * r * 0.25, hy - r * 0.85);
+      ctx.moveTo(hx - dir * r * 0.15, hy - r * 0.85);
+      ctx.lineTo(hx - dir * r * 0.5, hy - r * 1.05);
+      ctx.stroke();
+    }
+  }
+  function drawWolf(x, y, s, dir) {
+    circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
+    ctx.fillStyle = '#5d5953';
+    ctx.beginPath();
+    ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
+    ctx.fillStyle = '#4a4741'; // pricked ears
+    ctx.beginPath();
+    ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
+    ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
+    ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
+    ctx.fill();
+    ctx.strokeStyle = '#5d5953';
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(x - dir * s * 0.34, y);
+    ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
+    ctx.stroke();
+  }
+  const onScreen = (x, y, m) => x > -m && y > -m && x < W + m && y < H + m;
+  function drawWildLand(s, t, a, far) {
+    if (!snap.herds) return;
+    const near = s >= CLOSE * 0.6;
+    ctx.save();
+    ctx.globalAlpha = 1 - far * 0.45;
+    for (const [id, , , n, kind, moving] of snap.herds) {
+      if (!wildCur.has('h' + id)) continue;
+      const P = wildAt('h' + id, a), dir = wildDir.get('h' + id) || 0;
+      if (!onScreen(sx(P.x), sy(P.y), s * 10 + 10)) continue;
+      const m = Math.min(16, Math.max(3, Math.round(n / (kind ? 2 : 2.5)))), spread = 0.7 + Math.sqrt(n) * 0.33;
+      const ca = Math.cos(dir), sa = Math.sin(dir);
+      for (let k = 0; k < m; k++) {
+        let u = (h(id * 131 + k, 201) - 0.5) * 2, v = (h(id * 131 + k, 202) - 0.5) * 2;
+        // on the move the herd strings out along the way; grazing it scatters loosely
+        if (moving) {
+          u = u * spread * 1.7 + Math.sin(t * 0.9 + k) * 0.08;
+          v *= spread * 0.45;
+        } else {
+          u = u * spread + Math.sin(t * 0.25 + k * 1.7) * 0.25;
+          v = v * spread * 0.8 + Math.cos(t * 0.21 + k * 2.3) * 0.2;
+        }
+        const wx = P.x + u * ca - v * sa, wy = P.y + u * sa + v * ca, x = sx(wx), y = sy(wy);
+        if (!onScreen(x, y, s * 2)) continue;
+        if (!near) {
+          // a small dark-rimmed fleck for each beast, so a herd reads against woods and grass alike
+          const z = Math.max(2.2, s * (kind ? 0.62 : 0.5)), w = z * 1.4, hh = z * 0.85;
+          ctx.fillStyle = 'rgba(20,14,8,0.75)';
+          ctx.fillRect(x - w / 2 - 0.8, y - hh / 2 - 0.8, w + 1.6, hh + 1.6);
+          ctx.fillStyle = kind ? '#4a3a2e' : '#d0a26a';
+          ctx.fillRect(x - w / 2, y - hh / 2, w, hh);
+          continue;
+        }
+        const face = moving ? dir : h(id * 131 + k, 204) < 0.5 ? 0 : Math.PI;
+        const grazing = !moving && Math.sin(t * 0.5 + k * 3.1) > 0.2;
+        drawBeast(x, y + (grazing ? s * 0.05 : 0), s, face, kind, moving ? t : 0, !kind && k % 4 === 0);
+      }
+    }
+    // the packs, a little way off the herds: single file at a trot when they go for a flock
+    for (const [id, , , n, raid] of snap.packs || []) {
+      if (!wildCur.has('w' + id)) continue;
+      const P = wildAt('w' + id, a), dir = wildDir.get('w' + id) || 0;
+      if (!onScreen(sx(P.x), sy(P.y), s * 6 + 10)) continue;
+      const ca = Math.cos(dir), sa = Math.sin(dir);
+      for (let k = 0; k < n; k++) {
+        const u = raid ? -k * 0.9 : (h(id * 71 + k, 211) - 0.5) * 3 + Math.sin(t * 0.3 + k) * 0.3;
+        const v = raid ? Math.sin(k * 2.1) * 0.3 : (h(id * 71 + k, 212) - 0.5) * 2.2;
+        const x = sx(P.x + u * ca - v * sa), y = sy(P.y + u * sa + v * ca);
+        if (!onScreen(x, y, s * 2)) continue;
+        if (!near) {
+          const z = Math.max(2, s * 0.45), w = z * 1.4, hh = z * 0.75;
+          ctx.fillStyle = 'rgba(20,18,16,0.75)';
+          ctx.fillRect(x - w / 2 - 0.8, y - hh / 2 - 0.8, w + 1.6, hh + 1.6);
+          ctx.fillStyle = '#b8b4aa';
+          ctx.fillRect(x - w / 2, y - hh / 2, w, hh);
+        } else drawWolf(x, y, s, Math.cos(raid ? dir : t * 0.2 + k) >= 0 ? 1 : -1);
+      }
+    }
+    ctx.restore();
+    drawDucks(s, t, near);
+  }
+  // ducks on the shallow waters (lake edges, inlets, rivers), gone while the water is frozen
+  let pondSites = null, pondWorld = null;
+  function ponds() {
+    if (pondSites && pondWorld === world) return pondSites;
+    pondWorld = world;
+    pondSites = [];
+    const { W: w, H: hh, tiles } = world;
+    for (let y = 1; y < hh - 1; y++)
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (tiles[i] !== T.WATER || h(i, 301) > 0.05) continue;
+        let land = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (tiles[i + dy * w + dx] !== T.WATER) land++;
+        if (land >= 2 && land <= 5) pondSites.push(i);
+      }
+    return pondSites;
+  }
+  function drawDucks(s, t, near) {
+    if (snap.season === undefined || seasonAmounts().snow > 0.35) return;
+    const list = ponds(), w = world.W;
+    for (const i of list) {
+      const cx = (i % w) + 0.5, cy = ((i / w) | 0) + 0.5;
+      if (!onScreen(sx(cx), sy(cy), s * 2 + 4)) continue;
+      if (world.tiles[i] !== T.WATER) continue;
+      const n = 2 + Math.floor(h(i, 302) * 4);
+      if (!near && h(i, 303) > 0.4) continue;
+      for (let k = 0; k < n; k++) {
+        const ang = t * (0.05 + h(i + k, 304) * 0.08) + h(i, 305 + k) * 6.28, rad = 0.15 + h(i, 310 + k) * 0.45;
+        const x = sx(cx + Math.cos(ang) * rad), y = sy(cy + Math.sin(ang) * rad * 0.7);
+        if (!near) {
+          ctx.fillStyle = 'rgba(60,52,40,0.85)';
+          ctx.fillRect(x - 0.8, y - 0.6, 1.6, 1.2);
+          continue;
+        }
+        const r = s * 0.11, dir = Math.cos(ang + Math.PI / 2) >= 0 ? 1 : -1, bob = Math.sin(t * 2 + k * 1.3) * r * 0.12;
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)'; // a ripple behind it
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(x - dir * r * 1.4, y + r * 0.4, r * 1.2, r * 0.35, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = k % 2 ? '#7a6248' : '#8c7a62';
+        ctx.beginPath();
+        ctx.ellipse(x, y + bob, r * 1.2, r * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + dir * r * 0.95, y - r * 0.45 + bob, r * 0.45, k % 2 ? '#2f5a3a' : '#5e4c38'); // drakes' green heads
+      }
+    }
+  }
+  // the sky: skeins of geese going south in autumn and north in spring, and ravens over a battlefield
+  const battleSeen = new Map();
+  function drawSky(s, t) {
+    if (snap.season === undefined) return;
+    const flap = (x, y, span, ph, col) => {
+      const lift = Math.sin(ph) * span * 0.35;
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(x - span, y - lift);
+      ctx.quadraticCurveTo(x - span * 0.4, y - span * 0.3, x, y);
+      ctx.quadraticCurveTo(x + span * 0.4, y - span * 0.3, x + span, y - lift);
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.lineWidth = Math.max(1, Math.min(2, s * 0.08));
+    const span = Math.max(2.5, Math.min(7, s * 0.3));
+    if (snap.season === 0 || snap.season === 2) {
+      const south = snap.season === 2, CYC = 70;
+      for (let j = 0; j < 3; j++) {
+        const tt = t + j * 23, c = Math.floor(tt / CYC), p = (tt % CYC) / CYC;
+        const x0 = 20 + h(c * 7 + j, 311) * (world.W - 40), drift = (h(c * 7 + j, 312) - 0.5) * 60;
+        const wx = x0 + drift * p, wy = south ? -20 + p * (world.H + 40) : world.H + 20 - p * (world.H + 40);
+        const X = sx(wx), Y = sy(wy);
+        const gap = Math.max(span * 2.2, 6), dx = drift / (world.H + 40), dir = Math.atan2(south ? 1 : -1, dx);
+        const ca = Math.cos(dir), sa = Math.sin(dir);
+        const n = 7 + Math.floor(h(c * 7 + j, 313) * 6);
+        for (let k = 0; k < n; k++) {
+          const row = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
+          const back = -row * gap * 0.9, across = side * row * gap * 0.7;
+          const x = X + back * ca - across * sa, y = Y + back * sa + across * ca;
+          if (!onScreen(x, y, 20)) continue;
+          flap(x, y, span, t * 7 + k * 0.9, 'rgba(36,34,30,0.75)');
+        }
+      }
+    }
+    // ravens gather over a battlefield and stay a while after
+    const now = t;
+    for (const [bx, by] of snap.battles || []) battleSeen.set(`${bx | 0},${by | 0}`, now);
+    for (const [k, at] of battleSeen) {
+      if (now - at > 90) {
+        battleSeen.delete(k);
+        continue;
+      }
+      const [bx, by] = k.split(',').map(Number), X = sx(bx + 0.5), Y = sy(by + 0.5), R = Math.max(14, s * 2.5);
+      if (!onScreen(X, Y, R + 20)) continue;
+      const n = 5 + (h(bx * 31 + by, 321) * 5) | 0;
+      for (let q = 0; q < n; q++) {
+        const ang = t * (0.5 + h(q, 322) * 0.3) * (q % 3 ? 1 : -1) + h(bx + q, 323) * 6.28, rr = R * (0.5 + h(by + q, 324) * 0.6);
+        flap(X + Math.cos(ang) * rr, Y + Math.sin(ang) * rr * 0.6 - R * 0.6, span * 0.8, t * 9 + q, 'rgba(14,14,16,0.85)');
+      }
     }
     ctx.restore();
   }
@@ -3130,18 +5308,29 @@ const TribeMap = (() => {
     buildFog();
     if (follow !== null && curPos.has(follow)) {
       const p = personPos(follow, a);
+      if (zoomAnim) {
+        // flying in to someone: aim at where they are now, not where they were
+        zoomAnim.x = p.x;
+        zoomAnim.y = p.y;
+      }
       cam.x += (p.x - cam.x) * 0.15;
       cam.y += (p.y - cam.y) * 0.15;
     } else if (follow !== null) follow = null;
     const s = cam.s;
+    routeBudget = 1; // ways worked out for new trade routes, at most one a frame
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#1f4c6b';
+    ctx.fillStyle = '#1c4a70';
     ctx.fillRect(0, 0, W, H);
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
-    ctx.imageSmoothingEnabled = true;
+    seasonForDetail();
+    if (!detailCovers(s)) ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
+    // the season over the far map first; the close-up squares, painted in the season, go over it
     drawSeason(s);
+    drawDetail(s);
+    ctx.imageSmoothingEnabled = true;
+    drawBloom(s);
+    drawDearths(s);
     drawErosion(s);
     drawGrain(s);
     drawLodes(s);
@@ -3154,11 +5343,13 @@ const TribeMap = (() => {
     const mid = 1 - close;
 
     if (mid > 0) drawTerritories(s, mid);
+    drawWorldEdge(s);
     if (s >= CLOSE * 0.6) ensureFit();
     drawRoads(s, 1);
     drawBridges(s);
     drawTrails(s);
     drawFlocks(s, t, far);
+    drawWildLand(s, t, a, far);
     drawYurts(s);
     if (s >= CLOSE * 0.6) drawGround(s);
     drawLanes(s, 1 - far * 0.6);
@@ -3182,13 +5373,32 @@ const TribeMap = (() => {
     drawShielings(s, t);
     drawFleets(s, t, a, s >= CLOSE * 0.6);
     drawColonies(s, t);
+    if (s >= CLOSE * 0.6) drawCaravans(s, t, a);
     if (s < CLOSE * 0.6 && far < 1) {
       // people as dots at the middle zoom
       ctx.globalAlpha = 0.9 * (1 - far);
+      const go = [];
       for (const pr of snap.people) {
         const p = curPos.get(pr[0]);
+        if (pr[6] === 'pilgrim' || pr[6] === 'raid') {
+          go.push(pr);
+          continue;
+        }
         ctx.fillStyle = pr[4] < 13 ? '#ffe3a8' : '#fff4dc';
         ctx.fillRect(sx(p.x) - 1, sy(p.y) - 1, 2, 2);
+      }
+      // people on the road stand out: pilgrims in pale robes with a staff, war bands in red
+      for (const pr of go) {
+        const p = personPos(pr[0], a), x = sx(p.x), y = sy(p.y);
+        if (pr[6] === 'pilgrim') {
+          ctx.fillStyle = '#2a1e12';
+          ctx.fillRect(x + 2.2, y - 6, 1.4, 9);
+          circle(x, y, 3, '#2a2018');
+          circle(x, y, 2.2, '#eef0f8');
+        } else {
+          circle(x, y, 3, '#2a1010');
+          circle(x, y, 2.2, '#e05040');
+        }
       }
       ctx.globalAlpha = 1;
     }
@@ -3200,9 +5410,15 @@ const TribeMap = (() => {
         ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
         ctx.restore();
         drawTrade(s, t, 1);
+        drawFlights(s, 1);
+        for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, true);
+        drawCaravans(s, t, a);
         drawLabels(s, 1, far > 0.5);
         drawWar(s, t, false);
+        drawColumns(s, t, a);
+        drawSky(s, t);
         if (far > 0) drawClanNames(s, far);
+        drawTradeLabels();
       };
     } else drawAfter = null;
     if (s < CLOSE * 0.6) {
@@ -3216,11 +5432,9 @@ const TribeMap = (() => {
       const c = deerCur[k], p = deerPrev[k] || c;
       const x = p[0] + (c[0] - p[0]) * a, y = p[1] + (c[1] - p[1]) * a;
       const px = sx(x), py = sy(y);
-      ctx.fillStyle = '#8a6440';
-      ctx.beginPath();
-      ctx.ellipse(px, py, s * 0.35, s * 0.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
+      if (!onScreen(px, py, s * 2)) continue;
+      const mv = Math.hypot(c[0] - p[0], c[1] - p[1]) > 0.01;
+      drawBeast(px, py, s, c[0] - p[0] < 0 ? Math.PI : 0, c[2] || 0, mv ? performance.now() / 1000 : 0, !c[2] && k % 4 === 0);
     }
 
     // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
@@ -3247,7 +5461,7 @@ const TribeMap = (() => {
       ctx.quadraticCurveTo(x - w * 0.6, y - hgt * 0.9, x, y - hgt * 0.95);
       ctx.quadraticCurveTo(x + w * 0.6, y - hgt * 0.9, x + w * 0.5, y - hgt * 0.15);
       ctx.stroke();
-      if (s >= CLOSE * 0.6) {
+      if (s >= 22) {
         ctx.font = '600 10px Segoe UI, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(0,0,0,0.55)';
@@ -3263,31 +5477,19 @@ const TribeMap = (() => {
         const ph = t * 0.6 + k * 2.1 + wx;
         const x = sx(wx + Math.cos(ph) * (0.8 + k * 0.5)), y = sy(wy + Math.sin(ph * 0.8) * (0.6 + k * 0.4));
         if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-        const dir = Math.cos(ph + Math.PI / 2) > 0 ? -1 : 1;
-        circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
-        ctx.fillStyle = '#5d5953';
-        ctx.beginPath();
-        ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
-        ctx.fillStyle = '#4a4741'; // pricked ears
-        ctx.beginPath();
-        ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
-        ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
-        ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
-        ctx.fill();
-        ctx.strokeStyle = '#5d5953';
-        ctx.lineWidth = Math.max(1, s * 0.08);
-        ctx.beginPath();
-        ctx.moveTo(x - dir * s * 0.34, y);
-        ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
-        ctx.stroke();
+        drawWolf(x, y, s, Math.cos(ph + Math.PI / 2) > 0 ? -1 : 1);
       }
     }
 
+    for (const st of snap.settlements) if (st.woe) {
+      drawWoeGround(st, s, t);
+      if (st.woe.fest) drawFeast(st, s, t);
+    }
+    drawSickDoors(s, t);
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
-    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t);
+    const walkers = s >= 7;
+    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
 
     // sparks
     for (const sp of sparks) {
@@ -3298,6 +5500,8 @@ const TribeMap = (() => {
     }
     sparks = sparks.filter((sp) => sp.life < 1);
     for (const b of snap.buildings) if (b.fire) drawBlaze(b, s, t); // flames and smoke rise over everyone
+    for (const st of snap.settlements) if (st.woe && st.woe.riot) drawRiot(st, s, t);
+    for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, false);
 
     drawLight(snap.tod);
     drawNight(snap.tod, s);
@@ -3313,7 +5517,15 @@ const TribeMap = (() => {
     ctx.restore();
     if (mid > 0) drawTrade(s, t, mid);
     if (mid > 0) drawLabels(s, mid, false);
+    else {
+      // what each place is suffering, over its fire
+      const r = Math.max(7, Math.min(12, s * 0.32));
+      for (const st of snap.settlements) if (st.pop) drawWoeRow(st, sx(st.x), sy(st.y) - s * 3.2, r, t);
+    }
+    if (mid > 0) drawTradeLabels();
+    else tradeLabels = [];
     drawWar(s, t, mid < 0.5);
+    drawSky(s, t);
 
     if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
       // falling snow
@@ -3476,7 +5688,11 @@ const TribeMap = (() => {
       if (w.seen) setSeen(w.seen);
       over = null;
       terr = null;
+      routes.clear();
+      routeCost = null;
       prevPos.clear();
+      wildPrev = new Map();
+      wildCur = new Map();
       curPos.clear();
     },
     update(s) {
@@ -3484,38 +5700,70 @@ const TribeMap = (() => {
       if (s.grain) world.grain = s.grain;
       if (s.tileChanges) {
         if (s.tileChanges.length) overDirty = true;
+        const wet = [];
         for (const [i, t, r] of s.tileChanges) {
+          if ((world.tiles[i] === T.WATER) !== (t === T.WATER)) wet.push(i);
           world.tiles[i] = t;
           world.res[i] = r;
           paintTile(i);
+        }
+        if (wet.length) {
+          // land won from the water or lost to it: the shore field changes for a few tiles round
+          buildShoreRaw();
+          detail.clear();
+          for (const i of wet) {
+            const x = i % world.W, y = (i / world.W) | 0;
+            buildShoreUp(x - 9, y - 9, x + 9, y + 9);
+            paintRegion(x - 9, y - 9, x + 9, y + 9);
+          }
         }
       }
       if (s.wear) setWear(s.wear);
       if (s.erode) setErode(s.erode);
       if (s.seen) setSeen(s.seen);
+      gtPrev = snap && s.tick >= snap.tick && s.tick - snap.tick < 400 ? snap.tick : s.tick;
+      noteTrades(s);
+      noteRaids(s);
+      noteDrives(s);
       prevPos = curPos;
       curPos = new Map();
+      snapSeq++;
+      fires = s.settlements.filter((st) => st.pop).map((st) => ({ x: st.x, y: st.y }));
+      if (snapSeq % 40 === 0) for (const [id, g] of gait) if (snapSeq - g.seen > 40) gait.delete(id);
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
+      takeWild(s);
       deerPrev = deerCur;
       deerCur = s.deer;
       if (deerPrev.length !== deerCur.length) deerPrev = deerCur;
       snapAt = performance.now();
       snap = s;
       if (selected !== null && !curPos.has(selected)) {
+        // died, or went over the sea: the card stays open to tell how it ended
         selected = null;
         follow = null;
-        onSelect && onSelect(null);
+        onSelect && onSelect(null, 'gone');
       }
     },
-    follow(id) {
+    follow(id, fly) {
       follow = id;
       selected = id;
+      // from far out, fly in close to them
+      const p = curPos.get(id);
+      if (fly && p && cam) zoomAnim = { x: p.x, y: p.y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
     },
     centre() {
       if (snap && cam) {
         follow = null;
         zoomAnim = { x: snap.settlements[0].x, y: snap.settlements[0].y, s: Math.max(cam.s, ZOOM_TARGETS.people) };
       }
+    },
+    // for checks: the sharp close-up squares held, and how sharp they are
+    _detail() {
+      return { n: detail.size, P: detailP, dpr, s: cam && cam.s };
+    },
+    // for checks: the trade trains on their way (x, y, on the water, what they carry) and the routes worked out
+    _traffic() {
+      return { trains: seenTrains, routes: [...routes.values()].filter((e) => e.r).map((e) => ({ len: e.r.len, wet: e.r.pts.filter((p) => p[2]).length })) };
     },
     // for checks: how many buildings could not be fitted, and how many yards found room
     _fit() {
