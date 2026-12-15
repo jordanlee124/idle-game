@@ -934,6 +934,7 @@ const TribeMap = (() => {
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     const cloth = job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
+    if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
     if (asleep) {
       ctx.fillStyle = cloth;
       ctx.beginPath();

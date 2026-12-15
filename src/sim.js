@@ -17,6 +17,7 @@ const DUSK = 0.64; // fraction of the day when work ends and people come home fo
 const DUSK_REACH = 24; // tiles from home within which people come back at dusk; farther out they camp
 const SUPPER = 75; // at dusk, anyone this hungry or more eats before sitting down
 const TOWN_HEARTH = 40; // in a place this big, families sit by their own doors, not round one fire
+const TOWN_FIRE = 0.15; // of townsfolk sitting out, the share who go to the fire in the square
 // The world's size in tiles, kept in each save. New worlds are 260 x 180; worlds started with v0.92 to
 // v0.97 are 368 x 255 and keep that size. One world is worked on at a time: useWorld sets these from it.
 const OLD_W = 260, OLD_H = 180, NEW_W = 350, NEW_H = 245;
@@ -2079,18 +2080,43 @@ const homeAt = (s, p) => {
   const h = homeSpot(s, p);
   return { tx: h.x, ty: h.y };
 };
-// where someone spends the evening: a ring round the fire in a band or village, or by the door
-// of their own house in a town, where there are too many for one fire
-function eveningSpot(s, p, st) {
-  const h = p.home && st.pop >= TOWN_HEARTH && s.buildings.find((b) => b.id === p.home && b.built);
-  if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 1.4, y: h.y + 1.1 + rnd(s) * 0.4 };
-  const R = 1.1 + Math.sqrt(Math.max(1, st.pop)) * 0.22;
+// A spot on dry ground in a ring of radius r (give or take) round (x, y).
+function ringSpot(s, x, y, r) {
   for (let k = 0; k < 6; k++) {
-    const a = rnd(s) * Math.PI * 2, r = R * (0.75 + rnd(s) * 0.4);
-    const x = st.x + Math.cos(a) * r, y = st.y + Math.sin(a) * r;
-    if (inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER) return { x, y };
+    const a = rnd(s) * Math.PI * 2, d = r * (0.75 + rnd(s) * 0.4);
+    const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d;
+    if (inMap(Math.floor(px), Math.floor(py)) && s.tiles[idx(Math.floor(px), Math.floor(py))] !== T.WATER) return { x: px, y: py };
   }
-  return { x: st.x + 0.8, y: st.y + 0.8 };
+  return { x: x + 0.8, y: y + 0.8 };
+}
+// at someone's door: just outside the house, on the side away from the roof
+const doorOf = (s, b) => ({ x: b.x + 0.5 + (rnd(s) - 0.5) * 1.2, y: b.y + 1.15 + rnd(s) * 0.35 });
+const builtHome = (s, p) => p.home && s.buildings.find((b) => b.id === p.home && b.built);
+// Where someone sits and talks. A band or village has one fire, and folk sit round it in a ring
+// that widens with their number. A town is too big for that: most sit at their own door or a
+// neighbour's, some stand about the streets, and only a few go to the fire in the square.
+function gatherSpot(s, p, st) {
+  const R = 1.1 + Math.sqrt(Math.max(1, st.pop)) * 0.22;
+  if (st.pop < TOWN_HEARTH) return ringSpot(s, st.x, st.y, R);
+  const r = rnd(s);
+  if (r < TOWN_FIRE) return ringSpot(s, st.x, st.y, 1.6 + rnd(s) * 0.6);
+  const h = builtHome(s, p);
+  if (h && r < 0.7) return doorOf(s, h);
+  return ringSpot(s, st.x, st.y, 2.5 + rnd(s) * Math.max(1, ringOf(st) - 2.5)); // out in the streets
+}
+// where someone spends the evening: round the fire in a band or village; in a town at their own
+// door, with a few at the fire in the square
+function eveningSpot(s, p, st) {
+  const h = st.pop >= TOWN_HEARTH && builtHome(s, p);
+  if (h && rnd(s) >= TOWN_FIRE) return doorOf(s, h);
+  return gatherSpot(s, p, st);
+}
+// where someone eats: by the fire, or in a town at home
+function mealSpot(s, p, st) {
+  const h = st.pop >= TOWN_HEARTH && builtHome(s, p);
+  if (h) return doorOf(s, h);
+  const m = ringSpot(s, st.x, st.y, 1.2 + Math.sqrt(Math.max(1, st.pop)) * 0.15);
+  return m;
 }
 
 function homeSpot(s, p) {
@@ -9272,10 +9298,16 @@ function decide(s, p) {
   if (p.hunger < 45) {
     // far out from the camp, the hungry eat what they gather where they find it rather than walk back
     const far = s.rivers && Math.hypot(st.x - p.x, st.y - p.y) > FAR_EAT;
-    if (st.food >= 1 && !far) return { type: 'eat', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
+    if (st.food >= 1 && !far) {
+      const m = mealSpot(s, p, st);
+      return { type: 'eat', tx: m.x, ty: m.y };
+    }
     const f = foodTarget(s, p);
     if (f && f.type === 'forage') return { ...f, selfFeed: true };
-    if (st.food >= 1) return { type: 'eat', tx: st.x + (rnd(s) - 0.5) * 2, ty: st.y + (rnd(s) - 0.5) * 2 };
+    if (st.food >= 1) {
+      const m = mealSpot(s, p, st);
+      return { type: 'eat', tx: m.x, ty: m.y };
+    }
   }
   // the very sick lie abed and work at nothing
   if (p.sick && p.health < 45 && age >= 6) {
@@ -9318,7 +9350,8 @@ function decide(s, p) {
       const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 12);
       if (bush) return { type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i };
     }
-    return { type: 'play', tx: st.x + (rnd(s) - 0.5) * 8, ty: st.y + (rnd(s) - 0.5) * 8, t: 30 };
+    const pl = st.pop >= TOWN_HEARTH ? ringSpot(s, st.x, st.y, 2 + rnd(s) * Math.max(2, ringOf(st))) : { x: st.x + (rnd(s) - 0.5) * 8, y: st.y + (rnd(s) - 0.5) * 8 }; // town children play in the streets
+    return { type: 'play', tx: pl.x, ty: pl.y, t: 30 };
   }
   const pop = Math.max(1, st.pop);
   const foodDays = st.food / Math.max(1, pop * 5);
@@ -9419,7 +9452,8 @@ function decide(s, p) {
   if (reaping && age <= 65) options.push({ w: job === 'farmer' ? 4 : job === 'healer' || job === 'priest' ? 1.5 : 5, type: 'farm', make: () => ripeNear(s, st, p, 25) });
   // elders and the well-fed rest by the fire
   // the old work on as long as they can: most of a day at sixty, little past seventy
-  options.push({ w: age > 72 ? 4 : age > 64 ? 1.5 : age > 55 ? (foodDays > 6 ? 1 : 0.5) : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 4, ty: st.y + (rnd(s) - 0.5) * 4, t: 40 } });
+  const talk = gatherSpot(s, p, st);
+  options.push({ w: age > 72 ? 4 : age > 64 ? 1.5 : age > 55 ? (foodDays > 6 ? 1 : 0.5) : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: talk.x, ty: talk.y, t: 40 } });
   // weighted choice; a search that finds nothing drops out and the choice is made again
   while (options.length) {
     const total = options.reduce((n, o) => n + o.w, 0);
@@ -13680,7 +13714,14 @@ function ruleView(s, c) {
   };
 }
 
+// asleep under their own roof: at home, inside the walls (the house hides them from view)
+function indoors(p, homes) {
+  const b = p.home && homes.get(p.home);
+  return !!b && Math.abs(p.x - (b.x + 0.5)) < 0.8 && Math.abs(p.y - (b.y + 0.5)) < 0.8;
+}
+
 function snapshot(s) {
+  let homesBuilt = null;
   const seats = seatsOf(s);
   const yards = yardsOf(s);
   const holyFameOf = new Map((s.holy || []).map((h) => [h.b, Math.round(h.fame)]));
@@ -13778,9 +13819,13 @@ function snapshot(s) {
     rain: s.rainUntil > s.tick, fertile: s.fertilityUntil > s.tick,
     season: seasonOf(s), seasonName: SEASONS[seasonOf(s)], seasonP: (s.tick % DAY) / DAY, weather: weatherNow(s),
     // compact per-person data for drawing: id, x, y, sex, age, carrying, task, asleep, name
-    // compact per-person data: id, x, y, sex, age, carrying, task, asleep, name, boat (0 none, 1 canoe, 2 sail, 3 ox plough),
+    // compact per-person data: id, x, y, sex, age, carrying, task, asleep (1 in the open, 2 indoors), name, boat (0 none, 1 canoe, 2 sail, 3 ox plough),
     // job, sick, rank, starving, lately fled here as a refugee
     people: s.people.map((p) => {
+      if (!homesBuilt) {
+        homesBuilt = new Map();
+        for (const b of s.buildings) if (b.built) homesBuilt.set(b.id, b);
+      }
       let boat = 0;
       const onWater = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))] === T.WATER;
       if ((p.task && p.task.type === 'fish' && p.task.stage === 'work') || onWater) {
@@ -13788,7 +13833,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
