@@ -825,6 +825,50 @@ const TribeMap = (() => {
     return { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a };
   }
 
+  // ---------- walking: each person's step cycle and the way they face ----------
+  // The step advances with the ground covered, so feet keep pace with the walk at any game speed
+  // (capped, so a fast-forwarded crowd shuffles rather than flickers). Someone standing still keeps
+  // the way they last faced; those by the evening fire turn to face it.
+  const gait = new Map();
+  const STEP = 0.42; // tiles a full step cycle (two strides) covers
+  const STEPS_MAX = 3.2; // most step cycles a second shown
+  function gaitOf(id, x, y, dt, task) {
+    let g = gait.get(id);
+    if (!g) gait.set(id, (g = { ph: h(id, 21), fx: 0, fy: 1, mv: 0, seen: 0 }));
+    g.seen = snapSeq;
+    const c = curPos.get(id), p = prevPos.get(id) || c;
+    const vx = c.x - p.x, vy = c.y - p.y, d = Math.hypot(vx, vy); // tiles since the last picture
+    const moving = d > 0.004 && d < 6;
+    // ease in and out of walking, so a stop is not a freeze mid-stride
+    g.mv += ((moving ? 1 : 0) - g.mv) * Math.min(1, dt * 8);
+    if (moving) {
+      const rate = Math.min(STEPS_MAX, d / 0.25 / STEP);
+      g.ph = (g.ph + rate * dt) % 1;
+      const k = Math.min(1, dt * 10);
+      g.fx += (vx / d - g.fx) * k;
+      g.fy += (vy / d - g.fy) * k;
+    } else {
+      if (task === 'hearth' && fires.length) {
+        // turn to the nearest fire, if it is close by
+        let best = null, bd = 49;
+        for (const f of fires) {
+          const dd = (f.x - x) * (f.x - x) + (f.y - y) * (f.y - y);
+          if (dd < bd) { bd = dd; best = f; }
+        }
+        if (best && bd > 0.04) {
+          const dd = Math.sqrt(bd), k = Math.min(1, dt * 4);
+          g.fx += ((best.x - x) / dd - g.fx) * k;
+          g.fy += ((best.y - y) / dd - g.fy) * k;
+        }
+      }
+      // let the stride settle back to feet together
+      if (g.mv < 0.05) g.ph = g.ph < 0.5 ? g.ph * 0.9 : 1 - (1 - g.ph) * 0.9;
+    }
+    const n = Math.hypot(g.fx, g.fy) || 1;
+    return { ph: g.ph, mv: g.mv, fx: g.fx / n, fy: g.fy / n };
+  }
+  let fires = [], snapSeq = 0;
+
   const SKIN = ['#f1c9a5', '#d9a77c', '#b07a52', '#8a5a3a', '#e8b98f'];
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
   const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a', '#2b2723'];
@@ -844,7 +888,7 @@ const TribeMap = (() => {
   }
 
   const CARRY_COL = { loot: '#e8c048', wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
-  function drawPerson(pr, x, y, s, t) {
+  function drawPerson(pr, x, y, s, t, gt) {
     const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank, starving, fled] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
     const r = size * s;
@@ -902,71 +946,99 @@ const TribeMap = (() => {
       }
       return;
     }
-    const bob = (task && task !== 'socialize' ? Math.sin(t * 10 + id) : 0) * r * 0.08;
+    // walking: a bob at each footfall and a sway from foot to foot; at work, the old steady bob
+    const mv = gt ? gt.mv : 0, sw = gt ? Math.sin(gt.ph * Math.PI * 2) : 0;
+    const fx = gt ? gt.fx : 0, fy = gt ? gt.fy : 1, lx = -fy, ly = fx; // facing, and to the left of it
+    const work = task && task !== 'socialize' && task !== 'hearth' ? Math.sin(t * 10 + id) * r * 0.08 : 0;
+    const bob = mv > 0.05 ? -Math.abs(Math.cos(gt.ph * Math.PI * 2)) * r * 0.09 * mv : work * (1 - mv);
+    const swayX = lx * sw * r * 0.07 * mv;
     circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
+    const limbs = gt && r >= 2.6 && boat !== 1 && boat !== 2;
+    if (limbs) {
+      // feet, one ahead and one behind as they walk, together when they stand
+      const st = r * 0.95 * mv, fr = Math.max(0.9, r * 0.3), shoe = age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
+      for (const side of [1, -1]) {
+        const f = side * sw * st, ox = lx * side * r * 0.36, oy = ly * side * r * 0.36;
+        ctx.fillStyle = shoe;
+        ctx.beginPath();
+        ctx.ellipse(px + ox + fx * f, py + oy + fy * f + r * 0.45, fr * 1.3, fr, Math.atan2(fy, fx), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const bx = px + swayX + (limbs ? fx * r * 0.04 : 0);
     if (fled) {
       // lately fled here: a bundle of all they could carry, slung on the back
-      circle(px - r * 0.55, py - r * 0.55 + bob, r * 0.62, '#7a5e3e');
-      circle(px - r * 0.65, py - r * 0.68 + bob, r * 0.3, '#9a7c56');
+      circle(bx - r * 0.55, py - r * 0.55 + bob, r * 0.62, '#7a5e3e');
+      circle(bx - r * 0.65, py - r * 0.68 + bob, r * 0.3, '#9a7c56');
     }
-    circle(px, py + bob, r, cloth);
+    if (limbs) {
+      // arms swing against the legs; hands show at the sides
+      const hr = Math.max(0.7, r * 0.2);
+      for (const side of [1, -1]) {
+        const f = -side * sw * r * 0.42 * mv, ox = lx * side * r * 0.92, oy = ly * side * r * 0.92;
+        circle(bx + ox + fx * f, py + oy + fy * f + bob + r * 0.1, r * 0.3, cloth); // sleeve
+        circle(bx + ox * 1.08 + fx * f * 1.25, py + oy * 1.08 + fy * f * 1.25 + bob + r * 0.22, hr, skin);
+      }
+    }
+    circle(bx, py + bob, r, cloth);
     if (starving) {
       // starving: a thin dark rim, and now and then the empty bowl over their head
       ctx.strokeStyle = 'rgba(40,30,20,0.8)';
       ctx.lineWidth = Math.max(1, r * 0.14);
       ctx.beginPath();
-      ctx.arc(px, py + bob, r * 1.05, 0, Math.PI * 2);
+      ctx.arc(bx, py + bob, r * 1.05, 0, Math.PI * 2);
       ctx.stroke();
-      if (s > 16 && Math.sin(t * 1.7 + id) > 0.2) drawWoeMark('hunger', px, py - r * 2.2, Math.max(4, r * 0.55), t);
+      if (s > 16 && Math.sin(t * 1.7 + id) > 0.2) drawWoeMark('hunger', bx, py - r * 2.2, Math.max(4, r * 0.55), t);
     }
-    circle(px, py - r * 0.15 + bob, r * 0.55, skin);
+    const hx = bx + (limbs ? fx * r * 0.12 : 0), hy = py + (limbs ? fy * r * 0.1 : 0); // the head leans the way they face
+    circle(hx, hy - r * 0.15 + bob, r * 0.55, skin);
     // hair
     ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
     ctx.beginPath();
-    ctx.arc(px, py - r * 0.3 + bob, r * 0.5, Math.PI, 0);
+    ctx.arc(hx, hy - r * 0.3 + bob, r * 0.5, Math.PI, 0);
     ctx.fill();
     if (sex === 'f' && age >= 12) {
-      ctx.fillRect(px - r * 0.55, py - r * 0.3 + bob, r * 0.18, r * 0.6);
-      ctx.fillRect(px + r * 0.37, py - r * 0.3 + bob, r * 0.18, r * 0.6);
+      ctx.fillRect(hx - r * 0.55, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
+      ctx.fillRect(hx + r * 0.37, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
     }
     if (rank === 2) {
       // the ruler wears a gold circlet with three points
       ctx.fillStyle = '#e8c048';
       const cy = py - r * 0.75 + bob, w = r * 0.55;
       ctx.beginPath();
-      ctx.moveTo(px - w, cy + r * 0.12);
-      ctx.lineTo(px - w, cy - r * 0.18);
-      ctx.lineTo(px - w * 0.5, cy);
-      ctx.lineTo(px, cy - r * 0.3);
-      ctx.lineTo(px + w * 0.5, cy);
-      ctx.lineTo(px + w, cy - r * 0.18);
-      ctx.lineTo(px + w, cy + r * 0.12);
+      ctx.moveTo(bx - w, cy + r * 0.12);
+      ctx.lineTo(bx - w, cy - r * 0.18);
+      ctx.lineTo(bx - w * 0.5, cy);
+      ctx.lineTo(bx, cy - r * 0.3);
+      ctx.lineTo(bx + w * 0.5, cy);
+      ctx.lineTo(bx + w, cy - r * 0.18);
+      ctx.lineTo(bx + w, cy + r * 0.12);
       ctx.closePath();
       ctx.fill();
       // and is easy to pick out in a crowd: a crown floats over their head
-      drawCrown(px, py - r * 1.6 + bob, Math.max(4, r * 0.55));
+      drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55));
     } else if (rank === 1) {
       // nobles wear a gold band
       ctx.fillStyle = '#d8b048';
-      ctx.fillRect(px - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
+      ctx.fillRect(bx - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
     }
     if (job === 14 && !carry) {
       // a priest's pale stole
       ctx.fillStyle = '#e8e0c8';
-      ctx.fillRect(px - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
+      ctx.fillRect(bx - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
     }
     if (task === 'pilgrim') {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.16);
       ctx.beginPath();
-      ctx.moveTo(px + r * 1.05, py + r * 1.1 + bob);
-      ctx.lineTo(px + r * 1.05, py - r * 1.7 + bob);
+      ctx.moveTo(bx + r * 1.05, py + r * 1.1 + bob);
+      ctx.lineTo(bx + r * 1.05, py - r * 1.7 + bob);
       ctx.stroke();
-      circle(px + r * 1.05, py - r * 1.05 + bob, Math.max(1, r * 0.22), '#c8a060');
+      circle(bx + r * 1.05, py - r * 1.05 + bob, Math.max(1, r * 0.22), '#c8a060');
       ctx.fillStyle = '#7a5a3a';
       ctx.beginPath();
-      ctx.ellipse(px, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.ellipse(bx, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     if (task === 'raid' || task === 'defend') {
@@ -974,43 +1046,43 @@ const TribeMap = (() => {
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.18);
       ctx.beginPath();
-      ctx.moveTo(px - r * 0.9, py + r * 0.9 + bob);
-      ctx.lineTo(px + r * 1.1, py - r * 1.4 + bob);
+      ctx.moveTo(bx - r * 0.9, py + r * 0.9 + bob);
+      ctx.lineTo(bx + r * 1.1, py - r * 1.4 + bob);
       ctx.stroke();
       ctx.fillStyle = '#c8c4b8';
       ctx.beginPath();
-      ctx.arc(px + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
+      ctx.arc(bx + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = task === 'raid' ? '#c0302a' : '#3a64a8';
-      ctx.fillRect(px - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
+      ctx.fillRect(bx - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
     }
     if (carry) {
       const c = CARRY_COL[carry] || '#d8434e';
       if (job === 13) {
         // a trader's pack: a bigger bundle on the back, tied with a strap
         ctx.fillStyle = '#6a4a2a';
-        ctx.fillRect(px - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
+        ctx.fillRect(bx - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
         ctx.fillStyle = c;
-        ctx.fillRect(px - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
+        ctx.fillRect(bx - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
       } else {
         ctx.fillStyle = c;
-        ctx.fillRect(px + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
+        ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
       }
     }
     if (selected === id) {
       ctx.strokeStyle = '#ffd27a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(px, py, r * 1.6, 0, Math.PI * 2);
+      ctx.arc(bx, py, r * 1.6, 0, Math.PI * 2);
       ctx.stroke();
     }
     if ((s >= 26 && snap.people.length <= 12) || s >= 40 || selected === id) {
       ctx.font = `${selected === id ? '600 ' : ''}11px Segoe UI, sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
-      ctx.fillText(name, px + 1, py - r * 1.5 + 1);
+      ctx.fillText(name, bx + 1, py - r * 1.5 + 1);
       ctx.fillStyle = selected === id ? '#ffd27a' : 'rgba(255,255,255,0.85)';
-      ctx.fillText(name, px, py - r * 1.5);
+      ctx.fillText(name, bx, py - r * 1.5);
     }
   }
 
@@ -5415,7 +5487,8 @@ const TribeMap = (() => {
     drawSickDoors(s, t);
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
-    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t);
+    const walkers = s >= 7;
+    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
 
     // sparks
     for (const sp of sparks) {
@@ -5653,6 +5726,9 @@ const TribeMap = (() => {
       noteDrives(s);
       prevPos = curPos;
       curPos = new Map();
+      snapSeq++;
+      fires = s.settlements.filter((st) => st.pop).map((st) => ({ x: st.x, y: st.y }));
+      if (snapSeq % 40 === 0) for (const [id, g] of gait) if (snapSeq - g.seen > 40) gait.delete(id);
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
       takeWild(s);
       deerPrev = deerCur;

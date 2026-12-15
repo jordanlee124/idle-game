@@ -13,6 +13,10 @@ const GROW = [1.35, 1.2, 0.75, 0]; // how fast plants and crops grow in each sea
 const seasonOf = (s) => Math.floor((s.tick % YEAR) / DAY);
 const weatherNow = (s) => (s.weather && s.weather.until > s.tick ? s.weather.kind : '');
 const NIGHT_START = 0.76; // fraction of the day when people go to sleep
+const DUSK = 0.64; // fraction of the day when work ends and people come home for supper and the fire
+const DUSK_REACH = 24; // tiles from home within which people come back at dusk; farther out they camp
+const SUPPER = 75; // at dusk, anyone this hungry or more eats before sitting down
+const TOWN_HEARTH = 40; // in a place this big, families sit by their own doors, not round one fire
 // The world's size in tiles, kept in each save. New worlds are 260 x 180; worlds started with v0.92 to
 // v0.97 are 368 x 255 and keep that size. One world is worked on at a time: useWorld sets these from it.
 const OLD_W = 260, OLD_H = 180, NEW_W = 350, NEW_H = 245;
@@ -2072,6 +2076,20 @@ const homeAt = (s, p) => {
   const h = homeSpot(s, p);
   return { tx: h.x, ty: h.y };
 };
+// where someone spends the evening: a ring round the fire in a band or village, or by the door
+// of their own house in a town, where there are too many for one fire
+function eveningSpot(s, p, st) {
+  const h = p.home && st.pop >= TOWN_HEARTH && s.buildings.find((b) => b.id === p.home && b.built);
+  if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 1.4, y: h.y + 1.1 + rnd(s) * 0.4 };
+  const R = 1.1 + Math.sqrt(Math.max(1, st.pop)) * 0.22;
+  for (let k = 0; k < 6; k++) {
+    const a = rnd(s) * Math.PI * 2, r = R * (0.75 + rnd(s) * 0.4);
+    const x = st.x + Math.cos(a) * r, y = st.y + Math.sin(a) * r;
+    if (inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER) return { x, y };
+  }
+  return { x: st.x + 0.8, y: st.y + 0.8 };
+}
+
 function homeSpot(s, p) {
   const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
   if (h) return { x: h.x + 0.5 + (rnd(s) - 0.5) * 0.6, y: h.y + 0.5 + (rnd(s) - 0.5) * 0.6 };
@@ -9270,6 +9288,14 @@ function decide(s, p) {
   }
   // at harvest time children of eight and up go out to the fields with everyone else
   const reaping = st.reapCall > s.tick && !st.nomad;
+  // dusk: the day's work is done. Those near home come in for supper and sit by the fire (in a
+  // town, by their own door) until it is time to sleep; reapers work on while the light lasts,
+  // and those far afield camp where they are
+  if (timeOfDay(s) >= DUSK && !reaping && !(p.job === 'herder' && summerOn(s, st)) && Math.hypot(st.x - p.x, st.y - p.y) < DUSK_REACH) {
+    const ev = eveningSpot(s, p, st);
+    if (p.hunger < SUPPER && st.food >= 1) return { type: 'eat', tx: ev.x, ty: ev.y, supper: true };
+    return { type: 'socialize', tx: ev.x, ty: ev.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), hearth: true };
+  }
   if (age < 13 && age >= 8 && reaping && rnd(s) < 0.7) {
     const f = ripeNear(s, st, p, 16);
     if (f) return { ...f, child: true };
@@ -13585,7 +13611,7 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
@@ -13760,7 +13786,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
