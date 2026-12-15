@@ -99,6 +99,23 @@ test('upgrades cost faith, level up, get pricier and cap out', () => {
   assert.strictEqual(S.buyUpgrade(s, 'fertile'), false);
 });
 
+test('blessings help only the spirit\'s own people', () => {
+  const s = S.newTribe(T0, 5);
+  s.upgrades = { backs: 3, health: 2, rains: 1 };
+  const mine = s.clans.find((c) => !c.stranger), other = s.clans.find((c) => c.stranger);
+  assert.ok(mine && other, 'a new world has the first family and bands of strangers');
+  assert.strictEqual(S._blessed(s, mine, 'backs'), 3);
+  assert.strictEqual(S._blessed(s, mine, 'health'), 2);
+  assert.strictEqual(S._blessed(s, other, 'backs'), 0);
+  assert.strictEqual(S._blessed(s, other, 'health'), 0);
+  // a great blessing opens by the age of the spirit's own people, not the most advanced people anywhere
+  s.upgrades = {};
+  for (const c of s.clans) if (c.stranger) for (const t of S.TECHS) c.techs[t.id] = true;
+  assert.strictEqual(S._upgradeOpen(s, 'waters'), false);
+  s.upgrades = { waters: 1 };
+  assert.strictEqual(S._upgradeOpen(s, 'waters'), true, 'one already given stays open');
+});
+
 test('devotion raises faith income', () => {
   const a = S.newTribe(T0, 6), b = S.newTribe(T0, 6);
   b.upgrades = { devotion: 4 };
