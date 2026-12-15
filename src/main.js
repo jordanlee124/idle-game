@@ -368,8 +368,9 @@ function wireIpc() {
   ipcMain.handle('game:landMap', (_e, clan) => sim.landMap(state, clan));
   ipcMain.handle('game:person', (_e, id) => {
     const p = state.people.find((q) => q.id === id);
-    return p ? sim.personView(state, p) : null;
+    return p ? sim.personView(state, p) : sim.graveView(state, id);
   });
+  ipcMain.handle('game:pickLife', (_e, after) => sim.pickLife(state, after));
   ipcMain.on('widget:open', showMain);
   ipcMain.handle('update:get', () => ({ ...updateState, current: app.getVersion(), packaged: app.isPackaged }));
   ipcMain.handle('update:check', () => {

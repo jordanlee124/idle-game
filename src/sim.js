@@ -1031,7 +1031,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -1075,6 +1075,7 @@ function addPerson(s, sex, bornTick, mother, father, settle) {
       if (hs.length) p.name = hs[Math.floor(hash(p.id, 4, 4251) * hs.length)].name;
     }
   }
+  lifeBorn(s, p, mother, father, st);
   s.people.push(p);
   peopleIndex.delete(s.people);
   s.peak = Math.max(s.peak, s.peopled ? s.minePop || 0 : s.people.length);
@@ -1715,6 +1716,7 @@ function wound(s, p, k, years, forLife) {
   const kx = kp(s, p), heal = fxOf(kx).heal || 1, here = s.people.some((q) => q.job === 'healer' && q.settle === p.settle);
   if (rnd(s) < forLife * (here ? 0.7 : 1)) p.hurt = { k, until: -1 };
   else p.hurt = { k, until: s.tick + Math.round((years * YEAR) / Math.sqrt(heal) / (here ? 1.3 : 1)) };
+  lifeAdd(s, p, 'hurt', `${cap1(k)}${p.hurt.until < 0 ? `, and lame for the rest of ${hisHer(p)} life` : ''}.`);
   return p.hurt.until < 0;
 }
 const hurtNow = (s, p) => !!p.hurt && (p.hurt.until < 0 || p.hurt.until > s.tick);
@@ -4726,6 +4728,7 @@ function emigrate(s, p) {
     b.owner = heir ? heir.id : null;
   }
   inheritLand(s, p);
+  lifeDeath(s, p, null, Math.floor(ageYears(s, p)), `Sailed away over the sea to settle a far land, aged ${Math.floor(ageYears(s, p))}.`);
   unwed(s, p, false);
   s.emigrated = (s.emigrated || 0) + 1;
 }
@@ -5120,6 +5123,7 @@ const TALL_TALE = {
 function credit(s, p, n, kind, at) {
   if (!p || p.unfree) return;
   p.deeds = (p.deeds || 0) + n;
+  lifeDeed(s, p, n, kind, at);
   if (!p.deedKind || n >= 3 || kind === 'conqueror') {
     p.deedKind = kind;
     p.deedAt = at;
@@ -12290,6 +12294,7 @@ function die(s, p, cause, quiet) {
     }
   }
   maybeLegend(s, p, c, a, home);
+  lifeDeath(s, p, cause, a);
   // the house passes to the partner, or else the eldest child living in it
   for (const b of s.buildings) {
     if (b.owner !== p.id) continue;
@@ -12332,6 +12337,7 @@ function birth(s, mother) {
     }
     s.generation = Math.max(s.generation, c.gen);
     log(s, `${c.name} was born to ${mother.name}${father ? ` and ${father.name}` : ''}.`, 'birth');
+    lifeBirth(s, c, mother, father, twins > 1);
     tallyBirth(s, kx);
   }
   if (rnd(s) < birthRisk(kx, s.people.some((p) => p.job === 'healer' && p.settle === mother.settle))) die(s, mother, 'childbirth');
@@ -12966,6 +12972,7 @@ function step(s) {
     dailyEvents(s);
     histDay(s);
     milesDay(s);
+    lifeDay(s);
   }
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
   if (s.tick % 20 === 0) {
@@ -13185,6 +13192,139 @@ function newPair(s) {
   return true;
 }
 
+// ---- a life told ----
+// Anyone can be followed from birth to grave. Each person keeps a short story of their own life: born
+// where and to whom, married, the children who came and the ones who died, wounds, sicknesses lived
+// through, fights, trades taken up, rank won and lost, the family name, captivity, outlawry, and how
+// it ended. Most of it is noticed once a day by comparing someone with how they were the day before
+// (lifeDay), so no system has to remember to tell it; births, deaths, wounds and deeds are written
+// where they happen. Nothing here touches the dice, so a world runs the same with or without it.
+// p.life is a list of [tick, kind, text]; the dead are kept a while (graves) so a followed life
+// can be read to its end and handed on to a child.
+const LIFE_MAX = 48;
+const lifeSeen = new WeakMap(); // person -> how they were yesterday (not saved: a loaded world starts afresh)
+const graves = new Map(); // id -> the dead (or departed) person, for a while
+const GRAVES_MAX = 400;
+let lifeOn = true;
+function lifeAdd(s, p, kind, text) {
+  if (!lifeOn || !p) return;
+  const L = p.life || (p.life = []);
+  L.push([s.tick, kind, text]);
+  if (L.length > LIFE_MAX) L.splice(3, 1); // keep the start of the story
+}
+const heShe = (p) => (p.sex === 'f' ? 'she' : 'he');
+const hisHer = (p) => (p.sex === 'f' ? 'her' : 'his');
+const kidWord = (p) => (p.sex === 'f' ? 'daughter' : 'son');
+function rankOf(s, p, c) {
+  if (c.ruler === p.id && c.techs.chiefdom) return `${c.rulerTitle || 'Chief'} of the ${c.name}`;
+  if (c.ruler === p.id) return `Elder of the ${c.name}`;
+  if (c.regent === p.id) return `Regent of the ${c.name}`;
+  if (p.estate && s.settlements[p.estate - 1] && s.settlements[p.estate - 1].holder === p.id) return `Lord of ${s.settlements[p.estate - 1].name}`;
+  if ((c.nobles || []).includes(p.id)) return `one of the house of ${c.house || c.name}`;
+  return null;
+}
+function lifeBorn(s, p, mother, father, st) {
+  if (mother) lifeAdd(s, p, 'born', `Born in ${st.name} to ${fullName(s, mother)}${father ? ` and ${fullName(s, father)}` : ''}.`);
+}
+function lifeBirth(s, child, mother, father, twins) {
+  const t = `${twins ? 'Twins: a' : 'A'} ${kidWord(child)}, ${child.name}, was born.`;
+  lifeAdd(s, mother, 'child', t);
+  if (father) lifeAdd(s, father, 'child', t);
+}
+// how a death reads in the story of the one who died, and of those left
+const deathText = (cause) => (/^was /.test(cause) ? cause.replace(/^was /, 'Was ') : /^drowned/.test(cause) ? cap1(cause) : /^(storming|defending|fighting)/.test(cause) ? `Died ${cause}` : `Died of ${cause}`);
+function lifeDeath(s, p, cause, a, gone) {
+  if (!lifeOn) return;
+  const L = s.legends && s.legends.length && s.legends[s.legends.length - 1];
+  if (L && L.id === p.id && L.tick === s.tick) lifeAdd(s, p, 'legend', `Remembered as ${L.name} ${L.ep}, and a stone was raised over the grave.`);
+  lifeAdd(s, p, gone ? 'left' : 'died', gone ? gone : `${deathText(cause)}, aged ${a}.`);
+  // those left behind
+  const short = /^was /.test(cause) ? cause.replace(/^was /, '') : cause;
+  const q = byId(s, p.partner);
+  if (q && !gone) lifeAdd(s, q, 'loss', `${cap1(hisHer(q))} ${p.sex === 'f' ? 'wife' : 'husband'} ${p.name} died (${short}).`);
+  else if (q && gone) lifeAdd(s, q, 'loss', `${cap1(hisHer(q))} ${p.sex === 'f' ? 'wife' : 'husband'} ${p.name} ${gone.replace(/^[A-Z]/, (m) => m.toLowerCase()).replace(/\.$/, '')}.`);
+  for (const id of [p.mother, p.father]) {
+    const par = byId(s, id);
+    if (par) lifeAdd(s, par, 'loss', gone ? `${cap1(hisHer(par))} ${kidWord(p)} ${p.name} went away over the sea.` : `Lost ${hisHer(par)} ${kidWord(p)} ${p.name}${a < 1 ? ' as a baby' : a < 16 ? `, aged ${a}` : ''} (${short}).`);
+  }
+  if (!gone && a >= 16) for (const k of s.people) if (k.mother === p.id || k.father === p.id) lifeAdd(s, k, 'loss', `${cap1(hisHer(k))} ${p.sex === 'f' ? 'mother' : 'father'} ${p.name} died (${short}).`);
+  graves.set(p.id, { p, at: s.tick, age: a, cause: gone ? null : cause, gone: !!gone });
+  if (graves.size > GRAVES_MAX) graves.delete(graves.keys().next().value);
+}
+function lifeDeed(s, p, n, kind, at) {
+  if (!lifeOn) return;
+  const L = p.life && p.life[p.life.length - 1];
+  if (L && L[1] === 'deed' && L[0] === s.tick) {
+    // the one who stood out in the same fight
+    if (!/bravely/.test(L[2])) L[2] += ` Men spoke of how bravely ${heShe(p)} fought.`;
+    return;
+  }
+  const t = kind === 'conqueror' ? `Led the ${kp(s, p).name} to take ${at}.` : kind === 'defender' ? `Stood with those who held ${at} against raiders.` : n >= 2 ? `Fought in the war and came home from ${at}.` : `Came home from a raid on ${at}.`;
+  lifeAdd(s, p, 'deed', t);
+}
+// once a day: what changed in each life since yesterday
+function lifeDay(s) {
+  if (!lifeOn) return;
+  const feudLines = new Map();
+  for (const f of s.feuds || []) {
+    feudLines.set(f.a, f);
+    feudLines.set(f.b, f);
+  }
+  for (const p of s.people) {
+    const c = kp(s, p);
+    const age = ageYears(s, p);
+    const now = {
+      partner: p.partner, settle: p.settle, clan: c.id, job: p.job, master: (p.xp || 0) > 60, rank: rankOf(s, p, c), surname: p.surname || null,
+      sick: p.sick ? p.sick.k : null, unfree: !!p.unfree, outlaw: !!p.outlaw, reads: !!p.reads, feud: feudLines.has(lineOf(p)) ? feudLines.get(lineOf(p)).since : null,
+      jobAt: s.tick, told: null,
+    };
+    const was = lifeSeen.get(p);
+    lifeSeen.set(p, now);
+    if (!was) {
+      now.told = p.job;
+      if (!p.life || (p.life[0][1] !== 'born' && p.life[0][1] !== 'start')) {
+        lifeAdd(s, p, 'start', `Already living in ${stOf(s, p).name} among the ${c.name}, aged ${Math.floor(age)}, when this story begins.`);
+        p.life.unshift(p.life.pop());
+      }
+      continue;
+    }
+    // a trade counts once it is kept for a year (people move between trades as work comes and goes)
+    now.told = was.told;
+    now.jobAt = p.job === was.job ? was.jobAt : s.tick;
+    if (p.job && p.job !== was.told && s.tick - now.jobAt >= YEAR && age >= 14) {
+      now.told = p.job;
+      lifeAdd(s, p, 'job', `Became a ${jobName(p.job, c).toLowerCase()}.`);
+    }
+    if (now.master && !was.master && p.job) lifeAdd(s, p, 'job', `Known now as a master ${jobName(p.job, c).toLowerCase()}.`);
+    if (p.partner && p.partner !== was.partner) {
+      const q = byId(s, p.partner);
+      if (q) lifeAdd(s, p, 'wed', `Married ${fullName(s, q)}${q.settle !== p.settle || stOf(s, q).name !== stOf(s, p).name ? '' : ` in ${stOf(s, p).name}`}.`);
+    }
+    if (p.settle !== was.settle) {
+      const st = stOf(s, p);
+      lifeAdd(s, p, 'move', now.clan !== was.clan ? `Went to live in ${st.name}, among the ${c.name}.` : st.founded > s.tick - DAY * 2 ? `Went with the settlers who founded ${st.name}.` : `Moved to ${st.name}.`);
+    } else if (now.clan !== was.clan) lifeAdd(s, p, 'move', `${stOf(s, p).name} passed to the ${c.name}.`);
+    if (now.rank !== was.rank) {
+      if (now.rank) lifeAdd(s, p, 'rank', `Became ${now.rank}.`);
+      else lifeAdd(s, p, 'rank', `No longer ${was.rank}.`);
+    }
+    if (now.surname && now.surname !== was.surname && age >= 1) lifeAdd(s, p, 'name', `Took the family name ${now.surname}, and was known as ${fullName(s, p)}.`);
+    if (was.sick && !now.sick) {
+      const d = DISEASES[was.sick];
+      if (d) lifeAdd(s, p, 'sick', `Lived through ${d.name}.`);
+    }
+    if (now.unfree && !was.unfree) lifeAdd(s, p, 'captive', `Taken captive and made to work for strangers in ${stOf(s, p).name}.`);
+    else if (!now.unfree && was.unfree) lifeAdd(s, p, 'free', 'Freed from bondage.');
+    if (now.outlaw && !was.outlaw) lifeAdd(s, p, 'outlaw', 'Fled to the woods and lived as an outlaw.');
+    else if (!now.outlaw && was.outlaw) lifeAdd(s, p, 'outlaw', 'Came back from the outlaws.');
+    if (now.reads && !was.reads) lifeAdd(s, p, 'read', 'Learned to read and write.');
+    if (now.feud && now.feud !== was.feud) {
+      const f = feudLines.get(lineOf(p));
+      lifeAdd(s, p, 'feud', `${cap1(hisHer(p))} family was drawn into a blood feud after ${f.a === lineOf(p) ? f.aName : f.bName} was killed.`);
+    }
+  }
+}
+
 // ---------- views ----------
 const TASK_LABEL = {
   dues: 'Carrying grain to town',
@@ -13358,6 +13498,89 @@ function economyView(s, clanId) {
   };
 }
 
+// a life as the person card tells it: their own story, with the great events of their home woven in
+// (lines of the chronicle that name the place they lived in, while they lived there)
+const LIFE_MARKS = new Set(['war', 'plague', 'famine', 'rule', 'legend', 'found', 'land', 'unrest', 'build', 'move']);
+function lifeView(s, p, endTick) {
+  const out = [];
+  const yr = (t) => Math.floor(t / YEAR) + 1, ageAt = (t) => Math.max(0, Math.floor((t - p.born) / YEAR));
+  const L = p.life || [];
+  for (const [t, kind, text] of L) out.push({ t, year: yr(t), age: ageAt(t), kind, text });
+  if (p.born >= 0 && (!L.length || L[0][1] !== 'born')) out.unshift({ t: p.born, year: yr(p.born), age: 0, kind: 'born', text: `Born in year ${yr(p.born)}.` });
+  // the places they lived, from the story (moves), and since when
+  const homes = [];
+  let at = L.length && L[0][1] === 'born' ? /^Born in (.+?) to /.exec(L[0][2]) : null;
+  homes.push({ name: at ? at[1] : null, from: p.born });
+  for (const [t, kind, text] of L) if (kind === 'move') {
+    const m = /(?:to live in|founded|Moved to) ([^,.]+)/.exec(text);
+    if (m) homes.push({ name: m[1], from: t });
+  }
+  if (!homes[0].name) homes[0].name = homes.length > 1 ? null : (s.settlements[(p.settle || 1) - 1] || {}).name;
+  const marks = histOf(s).marks;
+  const end = endTick ?? s.tick;
+  let n = 0;
+  for (let i = marks.length - 1; i >= 0 && n < 12; i--) {
+    const [, kind, text, t] = marks[i];
+    if (t == null || t < p.born || t > end || !LIFE_MARKS.has(kind) || typeof text !== 'string') continue;
+    let home = null;
+    for (const h of homes) if (h.from <= t) home = h.name;
+    if (!home || !text.includes(home)) continue;
+    out.push({ t, year: yr(t), age: ageAt(t), kind: 'world', text: `${text}.`.replace(/\.\.$/, '.') });
+    n++;
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out.map(({ t, ...e }) => e);
+}
+// who to follow next when a life ends: the children first (eldest first), then the partner, then
+// brothers and sisters, then grandchildren
+function heirsOf(s, p) {
+  const out = [], seen = new Set();
+  const add = (q, rel) => {
+    if (q && !seen.has(q.id) && q.id !== p.id) {
+      seen.add(q.id);
+      out.push({ id: q.id, name: fullName(s, q), rel, age: Math.floor(ageYears(s, q)) });
+    }
+  };
+  const kids = s.people.filter((q) => q.mother === p.id || q.father === p.id).sort((a, b) => a.born - b.born);
+  for (const q of kids) add(q, q.sex === 'f' ? 'daughter' : 'son');
+  add(byId(s, p.partner), p.sex === 'f' ? 'husband' : 'wife');
+  if (p.mother || p.father) for (const q of s.people) if ((p.mother && q.mother === p.mother) || (p.father && q.father === p.father)) add(q, q.sex === 'f' ? 'sister' : 'brother');
+  const kidIds = new Set(kids.map((q) => q.id));
+  for (const q of s.people) if (kidIds.has(q.mother) || kidIds.has(q.father)) add(q, q.sex === 'f' ? 'granddaughter' : 'grandson');
+  // a whole line can die out while grandchildren of a dead child live on: look one step further back
+  if (!out.length) {
+    const deadKids = [...graves.values()].filter((g) => g.p.mother === p.id || g.p.father === p.id).map((g) => g.p.id);
+    const dk = new Set(deadKids);
+    for (const q of s.people) if (dk.has(q.mother) || dk.has(q.father)) add(q, q.sex === 'f' ? 'granddaughter' : 'grandson');
+  }
+  return out.slice(0, 6);
+}
+// the card for someone who has died, or gone over the sea
+function graveView(s, id) {
+  const g = graves.get(id);
+  if (!g) return null;
+  const p = g.p;
+  return {
+    id: p.id, dead: true, gone: g.gone, name: fullName(s, p), sex: p.sex, age: g.age, cause: g.cause, how: g.cause ? `${deathText(g.cause)}.` : null, children: p.children,
+    year: Math.floor(g.at / YEAR) + 1, born: Math.floor(Math.max(0, p.born) / YEAR) + 1,
+    life: lifeView(s, p, g.at), heirs: heirsOf(s, p),
+  };
+}
+// someone worth following: a ruler, a regent, a lord, a fighter, or whoever has lived the fullest life
+function pickLife(s, after) {
+  const mine = s.peopled ? s.people.filter((p) => isMine(kp(s, p))) : s.people;
+  const pool = mine.length ? mine : s.people;
+  const score = (p) => {
+    const c = kp(s, p), a = ageYears(s, p);
+    if (a < 14) return -1;
+    return (c.ruler === p.id ? 40 : 0) + (c.regent === p.id ? 25 : 0) + ((c.nobles || []).includes(p.id) ? 8 : 0) + (p.deeds || 0) * 2 + (p.life ? p.life.length : 0) + (p.partner ? 2 : 0) + Math.min(10, p.children || 0) + (p.prophet ? 20 : 0) + (p.outlaw ? 6 : 0);
+  };
+  const ranked = pool.map((p) => [p, score(p)]).filter(([, v]) => v >= 0).sort((a, b) => b[1] - a[1] || a[0].id - b[0].id).slice(0, 12).map(([p]) => p.id);
+  if (!ranked.length) return null;
+  const i = ranked.indexOf(after);
+  return ranked[(i + 1) % ranked.length];
+}
+
 function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
@@ -13390,6 +13613,7 @@ function personView(s, p) {
       return null;
     })(),
     piety: p.piety == null ? null : p.piety >= 70 ? 'devout' : p.piety >= 45 ? 'faithful' : p.piety >= 25 ? 'lukewarm' : 'doubting',
+    life: lifeView(s, p),
   };
 }
 
@@ -13484,7 +13708,24 @@ function snapshot(s) {
     places: ownPlaces.filter((t) => t.pop).length,
     others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
     settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
-    raids: (s.raids || []).filter((r) => !r.done).map((r) => [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0]),
+    // raids under way: from, to, fighting, kind (0 war band, 1 army, 2 siege), where the men are now (their middle), how many, whose
+    raids: (() => {
+      const live = (s.raids || []).filter((r) => !r.done);
+      if (!live.length) return [];
+      const at = new Map();
+      for (const p of s.people) if (p.task && p.task.type === 'raid') at.set(p.id, p);
+      return live.map((r) => {
+        let x = 0, y = 0, n = 0;
+        for (const id of r.party || []) {
+          const p = at.get(id);
+          if (!p) continue;
+          x += p.x;
+          y += p.y;
+          n++;
+        }
+        return [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0, n ? +(x / n).toFixed(1) : null, n ? +(y / n).toFixed(1) : null, n, r.clan];
+      });
+    })(),
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1]; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day]; }),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
@@ -13619,7 +13860,7 @@ const withWorld = (f) => function (s, ...rest) {
 const api = {
   TICK_MS, DAY, YEAR, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
-  newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, ageYears,
+  newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, graveView, pickLife, ageYears,
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
