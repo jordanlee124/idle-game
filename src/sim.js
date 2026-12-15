@@ -41,6 +41,9 @@ const MAX_LOG = 200;
 
 const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5, BRIDGE: 6, FORD: 7, FERRY: 8 }; // a bridge is water with a way over it; a ford, shallows one can wade; a ferry, a crossing where a boat takes people over
 const FISH_MAX = 10; // fish stock of one water tile (kept in res)
+// the map greys water with fewer fish than this; more looks the same, so the map is not told of it (since the
+// v0.110 worlds are mostly open sea, every fish born out there used to repaint the map and slowed the game)
+const FISH_SHOWN = 5;
 
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
 
@@ -430,7 +433,7 @@ function growFish(s, i, K = 1) {
   if (f >= 1) {
     if (hash(i, s.tick, 5) < 0.02 * K * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4 * (1 + 0.3 * lvl(s, 'waters'))) {
       s.res[i] = f + 1;
-      s.dirty.push(i);
+      if (f + 1 <= FISH_SHOWN) s.dirty.push(i); // above that the water already looks full: no repaint
     }
     return;
   }
