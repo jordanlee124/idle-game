@@ -4344,6 +4344,262 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // ---------- wild animals ----------
+  // Herds of deer and wild cattle walking between their summer grass and winter woods, the wolf packs
+  // that follow them, ducks on the shallow waters, geese flying over in spring and autumn, and ravens
+  // over a battlefield. Herds and packs come from the simulation; the birds are only drawn.
+  let wildPrev = new Map(), wildCur = new Map();
+  const wildDir = new Map();
+  function wildAt(key, a) {
+    const c = wildCur.get(key), p = wildPrev.get(key) || c;
+    return { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a };
+  }
+  function takeWild(s) {
+    wildPrev = wildCur;
+    wildCur = new Map();
+    for (const [id, x, y] of s.herds || []) wildCur.set('h' + id, { x, y });
+    for (const [id, x, y] of s.packs || []) wildCur.set('w' + id, { x, y });
+    for (const [k, c] of wildCur) {
+      const p = wildPrev.get(k);
+      if (p && Math.hypot(c.x - p.x, c.y - p.y) > 0.002) wildDir.set(k, Math.atan2(c.y - p.y, c.x - p.x));
+    }
+    for (const k of wildDir.keys()) if (!wildCur.has(k)) wildDir.delete(k);
+  }
+  // a deer or a wild bull, side on, its legs going as it walks
+  function drawBeast(x, y, s, face, kind, walk, stag) {
+    const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
+    circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
+    const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
+    // legs
+    ctx.strokeStyle = dark;
+    ctx.lineWidth = Math.max(1, r * (kind ? 0.26 : 0.18));
+    ctx.beginPath();
+    for (let l = 0; l < 4; l++) {
+      const lx = x + (l < 2 ? -0.75 : 0.75) * r + (l % 2) * r * 0.2, sw = walk ? Math.sin(walk * 9 + l * 1.7) * r * 0.35 : 0;
+      ctx.moveTo(lx, y + r * 0.3);
+      ctx.lineTo(lx + sw, y + r * (kind ? 1.05 : 1.25));
+    }
+    ctx.stroke();
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r * 1.25, r * (kind ? 0.68 : 0.55), 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (!kind) circle(x - dir * r * 1.05, y - r * 0.1, r * 0.3, '#e8dcc4'); // the pale rump
+    // neck and head
+    const hx = x + dir * r * 1.35, hy = y - r * (kind ? 0.35 : 0.75);
+    ctx.strokeStyle = body;
+    ctx.lineWidth = r * (kind ? 0.7 : 0.4);
+    ctx.beginPath();
+    ctx.moveTo(x + dir * r * 0.8, y - r * 0.1);
+    ctx.lineTo(hx, hy);
+    ctx.stroke();
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.ellipse(hx + dir * r * 0.15, hy, r * 0.38, r * 0.26, dir * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, r * 0.12);
+    if (kind) {
+      // the great pale horns of the wild bull, curving forward
+      ctx.strokeStyle = '#d8cfb8';
+      ctx.beginPath();
+      ctx.moveTo(hx - dir * r * 0.05, hy - r * 0.2);
+      ctx.quadraticCurveTo(hx - dir * r * 0.2, hy - r * 0.85, hx + dir * r * 0.45, hy - r * 0.8);
+      ctx.stroke();
+    } else if (stag) {
+      ctx.strokeStyle = '#c9b48e';
+      ctx.beginPath();
+      ctx.moveTo(hx, hy - r * 0.2);
+      ctx.lineTo(hx - dir * r * 0.2, hy - r * 1.05);
+      ctx.moveTo(hx - dir * r * 0.08, hy - r * 0.6);
+      ctx.lineTo(hx + dir * r * 0.25, hy - r * 0.85);
+      ctx.moveTo(hx - dir * r * 0.15, hy - r * 0.85);
+      ctx.lineTo(hx - dir * r * 0.5, hy - r * 1.05);
+      ctx.stroke();
+    }
+  }
+  function drawWolf(x, y, s, dir) {
+    circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
+    ctx.fillStyle = '#5d5953';
+    ctx.beginPath();
+    ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
+    ctx.fillStyle = '#4a4741'; // pricked ears
+    ctx.beginPath();
+    ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
+    ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
+    ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
+    ctx.fill();
+    ctx.strokeStyle = '#5d5953';
+    ctx.lineWidth = Math.max(1, s * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(x - dir * s * 0.34, y);
+    ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
+    ctx.stroke();
+  }
+  const onScreen = (x, y, m) => x > -m && y > -m && x < W + m && y < H + m;
+  function drawWildLand(s, t, a, far) {
+    if (!snap.herds) return;
+    const near = s >= CLOSE * 0.6;
+    ctx.save();
+    ctx.globalAlpha = 1 - far * 0.45;
+    for (const [id, , , n, kind, moving] of snap.herds) {
+      if (!wildCur.has('h' + id)) continue;
+      const P = wildAt('h' + id, a), dir = wildDir.get('h' + id) || 0;
+      if (!onScreen(sx(P.x), sy(P.y), s * 10 + 10)) continue;
+      const m = Math.min(16, Math.max(3, Math.round(n / (kind ? 2 : 2.5)))), spread = 0.7 + Math.sqrt(n) * 0.33;
+      const ca = Math.cos(dir), sa = Math.sin(dir);
+      for (let k = 0; k < m; k++) {
+        let u = (h(id * 131 + k, 201) - 0.5) * 2, v = (h(id * 131 + k, 202) - 0.5) * 2;
+        // on the move the herd strings out along the way; grazing it scatters loosely
+        if (moving) {
+          u = u * spread * 1.7 + Math.sin(t * 0.9 + k) * 0.08;
+          v *= spread * 0.45;
+        } else {
+          u = u * spread + Math.sin(t * 0.25 + k * 1.7) * 0.25;
+          v = v * spread * 0.8 + Math.cos(t * 0.21 + k * 2.3) * 0.2;
+        }
+        const wx = P.x + u * ca - v * sa, wy = P.y + u * sa + v * ca, x = sx(wx), y = sy(wy);
+        if (!onScreen(x, y, s * 2)) continue;
+        if (!near) {
+          // a small dark-rimmed fleck for each beast, so a herd reads against woods and grass alike
+          const z = Math.max(2.2, s * (kind ? 0.62 : 0.5)), w = z * 1.4, hh = z * 0.85;
+          ctx.fillStyle = 'rgba(20,14,8,0.75)';
+          ctx.fillRect(x - w / 2 - 0.8, y - hh / 2 - 0.8, w + 1.6, hh + 1.6);
+          ctx.fillStyle = kind ? '#4a3a2e' : '#d0a26a';
+          ctx.fillRect(x - w / 2, y - hh / 2, w, hh);
+          continue;
+        }
+        const face = moving ? dir : h(id * 131 + k, 204) < 0.5 ? 0 : Math.PI;
+        const grazing = !moving && Math.sin(t * 0.5 + k * 3.1) > 0.2;
+        drawBeast(x, y + (grazing ? s * 0.05 : 0), s, face, kind, moving ? t : 0, !kind && k % 4 === 0);
+      }
+    }
+    // the packs, a little way off the herds: single file at a trot when they go for a flock
+    for (const [id, , , n, raid] of snap.packs || []) {
+      if (!wildCur.has('w' + id)) continue;
+      const P = wildAt('w' + id, a), dir = wildDir.get('w' + id) || 0;
+      if (!onScreen(sx(P.x), sy(P.y), s * 6 + 10)) continue;
+      const ca = Math.cos(dir), sa = Math.sin(dir);
+      for (let k = 0; k < n; k++) {
+        const u = raid ? -k * 0.9 : (h(id * 71 + k, 211) - 0.5) * 3 + Math.sin(t * 0.3 + k) * 0.3;
+        const v = raid ? Math.sin(k * 2.1) * 0.3 : (h(id * 71 + k, 212) - 0.5) * 2.2;
+        const x = sx(P.x + u * ca - v * sa), y = sy(P.y + u * sa + v * ca);
+        if (!onScreen(x, y, s * 2)) continue;
+        if (!near) {
+          const z = Math.max(2, s * 0.45), w = z * 1.4, hh = z * 0.75;
+          ctx.fillStyle = 'rgba(20,18,16,0.75)';
+          ctx.fillRect(x - w / 2 - 0.8, y - hh / 2 - 0.8, w + 1.6, hh + 1.6);
+          ctx.fillStyle = '#b8b4aa';
+          ctx.fillRect(x - w / 2, y - hh / 2, w, hh);
+        } else drawWolf(x, y, s, Math.cos(raid ? dir : t * 0.2 + k) >= 0 ? 1 : -1);
+      }
+    }
+    ctx.restore();
+    drawDucks(s, t, near);
+  }
+  // ducks on the shallow waters (lake edges, inlets, rivers), gone while the water is frozen
+  let pondSites = null, pondWorld = null;
+  function ponds() {
+    if (pondSites && pondWorld === world) return pondSites;
+    pondWorld = world;
+    pondSites = [];
+    const { W: w, H: hh, tiles } = world;
+    for (let y = 1; y < hh - 1; y++)
+      for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x;
+        if (tiles[i] !== T.WATER || h(i, 301) > 0.05) continue;
+        let land = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (tiles[i + dy * w + dx] !== T.WATER) land++;
+        if (land >= 2 && land <= 5) pondSites.push(i);
+      }
+    return pondSites;
+  }
+  function drawDucks(s, t, near) {
+    if (snap.season === undefined || seasonAmounts().snow > 0.35) return;
+    const list = ponds(), w = world.W;
+    for (const i of list) {
+      const cx = (i % w) + 0.5, cy = ((i / w) | 0) + 0.5;
+      if (!onScreen(sx(cx), sy(cy), s * 2 + 4)) continue;
+      if (world.tiles[i] !== T.WATER) continue;
+      const n = 2 + Math.floor(h(i, 302) * 4);
+      if (!near && h(i, 303) > 0.4) continue;
+      for (let k = 0; k < n; k++) {
+        const ang = t * (0.05 + h(i + k, 304) * 0.08) + h(i, 305 + k) * 6.28, rad = 0.15 + h(i, 310 + k) * 0.45;
+        const x = sx(cx + Math.cos(ang) * rad), y = sy(cy + Math.sin(ang) * rad * 0.7);
+        if (!near) {
+          ctx.fillStyle = 'rgba(60,52,40,0.85)';
+          ctx.fillRect(x - 0.8, y - 0.6, 1.6, 1.2);
+          continue;
+        }
+        const r = s * 0.11, dir = Math.cos(ang + Math.PI / 2) >= 0 ? 1 : -1, bob = Math.sin(t * 2 + k * 1.3) * r * 0.12;
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)'; // a ripple behind it
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(x - dir * r * 1.4, y + r * 0.4, r * 1.2, r * 0.35, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = k % 2 ? '#7a6248' : '#8c7a62';
+        ctx.beginPath();
+        ctx.ellipse(x, y + bob, r * 1.2, r * 0.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        circle(x + dir * r * 0.95, y - r * 0.45 + bob, r * 0.45, k % 2 ? '#2f5a3a' : '#5e4c38'); // drakes' green heads
+      }
+    }
+  }
+  // the sky: skeins of geese going south in autumn and north in spring, and ravens over a battlefield
+  const battleSeen = new Map();
+  function drawSky(s, t) {
+    if (snap.season === undefined) return;
+    const flap = (x, y, span, ph, col) => {
+      const lift = Math.sin(ph) * span * 0.35;
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(x - span, y - lift);
+      ctx.quadraticCurveTo(x - span * 0.4, y - span * 0.3, x, y);
+      ctx.quadraticCurveTo(x + span * 0.4, y - span * 0.3, x + span, y - lift);
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.lineWidth = Math.max(1, Math.min(2, s * 0.08));
+    const span = Math.max(2.5, Math.min(7, s * 0.3));
+    if (snap.season === 0 || snap.season === 2) {
+      const south = snap.season === 2, CYC = 70;
+      for (let j = 0; j < 3; j++) {
+        const tt = t + j * 23, c = Math.floor(tt / CYC), p = (tt % CYC) / CYC;
+        const x0 = 20 + h(c * 7 + j, 311) * (world.W - 40), drift = (h(c * 7 + j, 312) - 0.5) * 60;
+        const wx = x0 + drift * p, wy = south ? -20 + p * (world.H + 40) : world.H + 20 - p * (world.H + 40);
+        const X = sx(wx), Y = sy(wy);
+        const gap = Math.max(span * 2.2, 6), dx = drift / (world.H + 40), dir = Math.atan2(south ? 1 : -1, dx);
+        const ca = Math.cos(dir), sa = Math.sin(dir);
+        const n = 7 + Math.floor(h(c * 7 + j, 313) * 6);
+        for (let k = 0; k < n; k++) {
+          const row = Math.ceil(k / 2), side = k % 2 ? 1 : -1;
+          const back = -row * gap * 0.9, across = side * row * gap * 0.7;
+          const x = X + back * ca - across * sa, y = Y + back * sa + across * ca;
+          if (!onScreen(x, y, 20)) continue;
+          flap(x, y, span, t * 7 + k * 0.9, 'rgba(36,34,30,0.75)');
+        }
+      }
+    }
+    // ravens gather over a battlefield and stay a while after
+    const now = t;
+    for (const [bx, by] of snap.battles || []) battleSeen.set(`${bx | 0},${by | 0}`, now);
+    for (const [k, at] of battleSeen) {
+      if (now - at > 90) {
+        battleSeen.delete(k);
+        continue;
+      }
+      const [bx, by] = k.split(',').map(Number), X = sx(bx + 0.5), Y = sy(by + 0.5), R = Math.max(14, s * 2.5);
+      if (!onScreen(X, Y, R + 20)) continue;
+      const n = 5 + (h(bx * 31 + by, 321) * 5) | 0;
+      for (let q = 0; q < n; q++) {
+        const ang = t * (0.5 + h(q, 322) * 0.3) * (q % 3 ? 1 : -1) + h(bx + q, 323) * 6.28, rr = R * (0.5 + h(by + q, 324) * 0.6);
+        flap(X + Math.cos(ang) * rr, Y + Math.sin(ang) * rr * 0.6 - R * 0.6, span * 0.8, t * 9 + q, 'rgba(14,14,16,0.85)');
+      }
+    }
+    ctx.restore();
+  }
+
   // ---------- frame ----------
   function frame(now) {
     requestAnimationFrame(frame);
@@ -4402,6 +4658,7 @@ const TribeMap = (() => {
     drawBridges(s);
     drawTrails(s);
     drawFlocks(s, t, far);
+    drawWildLand(s, t, a, far);
     drawYurts(s);
     if (s >= CLOSE * 0.6) drawGround(s);
     drawLanes(s, 1 - far * 0.6);
@@ -4447,6 +4704,7 @@ const TribeMap = (() => {
         for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, true);
         drawLabels(s, 1, far > 0.5);
         drawWar(s, t, false);
+        drawSky(s, t);
         if (far > 0) drawClanNames(s, far);
         drawTradeLabels();
       };
@@ -4462,11 +4720,9 @@ const TribeMap = (() => {
       const c = deerCur[k], p = deerPrev[k] || c;
       const x = p[0] + (c[0] - p[0]) * a, y = p[1] + (c[1] - p[1]) * a;
       const px = sx(x), py = sy(y);
-      ctx.fillStyle = '#8a6440';
-      ctx.beginPath();
-      ctx.ellipse(px, py, s * 0.35, s * 0.2, 0, 0, Math.PI * 2);
-      ctx.fill();
-      circle(px + s * 0.32, py - s * 0.08, s * 0.12, '#7a5636');
+      if (!onScreen(px, py, s * 2)) continue;
+      const mv = Math.hypot(c[0] - p[0], c[1] - p[1]) > 0.01;
+      drawBeast(px, py, s, c[0] - p[0] < 0 ? Math.PI : 0, c[2] || 0, mv ? performance.now() / 1000 : 0, !c[2] && k % 4 === 0);
     }
 
     // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
@@ -4509,25 +4765,7 @@ const TribeMap = (() => {
         const ph = t * 0.6 + k * 2.1 + wx;
         const x = sx(wx + Math.cos(ph) * (0.8 + k * 0.5)), y = sy(wy + Math.sin(ph * 0.8) * (0.6 + k * 0.4));
         if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-        const dir = Math.cos(ph + Math.PI / 2) > 0 ? -1 : 1;
-        circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
-        ctx.fillStyle = '#5d5953';
-        ctx.beginPath();
-        ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
-        ctx.fillStyle = '#4a4741'; // pricked ears
-        ctx.beginPath();
-        ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
-        ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
-        ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
-        ctx.fill();
-        ctx.strokeStyle = '#5d5953';
-        ctx.lineWidth = Math.max(1, s * 0.08);
-        ctx.beginPath();
-        ctx.moveTo(x - dir * s * 0.34, y);
-        ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
-        ctx.stroke();
+        drawWolf(x, y, s, Math.cos(ph + Math.PI / 2) > 0 ? -1 : 1);
       }
     }
 
@@ -4574,6 +4812,7 @@ const TribeMap = (() => {
     if (mid > 0) drawTradeLabels();
     else tradeLabels = [];
     drawWar(s, t, mid < 0.5);
+    drawSky(s, t);
 
     if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
       // falling snow
@@ -4737,6 +4976,8 @@ const TribeMap = (() => {
       over = null;
       terr = null;
       prevPos.clear();
+      wildPrev = new Map();
+      wildCur = new Map();
       curPos.clear();
     },
     update(s) {
@@ -4768,6 +5009,7 @@ const TribeMap = (() => {
       prevPos = curPos;
       curPos = new Map();
       for (const pr of s.people) curPos.set(pr[0], { x: pr[1], y: pr[2] });
+      takeWild(s);
       deerPrev = deerCur;
       deerCur = s.deer;
       if (deerPrev.length !== deerCur.length) deerPrev = deerCur;

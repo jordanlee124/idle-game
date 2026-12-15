@@ -341,7 +341,7 @@ function push(during) {
     }
     mainWin.webContents.send('state', snap);
   }
-  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, tileChanges: null, wear: null, erode: null, seen: null });
+  if (widgetWin && widgetWin.isVisible()) widgetWin.webContents.send('state', { ...snap, people: null, deer: null, herds: null, packs: null, tileChanges: null, wear: null, erode: null, seen: null });
   return snap;
 }
 

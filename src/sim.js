@@ -4012,6 +4012,7 @@ function readDay(s) {
 // home. As the woods are cleared and the deer hunted out the wolves go too, and a people with chiefs
 // puts a price on wolf heads once they have cost it dear.
 const WOLF_RAID = 0.6; // chance a day of wolves at a flock where the land is as wild as it gets
+const WOLF_PACK = 1.25, WOLF_STRAY = 0.45; // raids where a pack is near, and where none is
 function wolvesAt(s, x, y) {
   const g = gameOf(s);
   let w = 0, n = 0;
@@ -4033,8 +4034,11 @@ function wolfDay(s) {
     const w = wolvesAt(s, at.x, at.y) * (st.bounty ? 0.4 : 1);
     st.wolves = +w.toFixed(2);
     const care = st.care || 0;
-    const q = WOLF_RAID * w * w * (sn === 3 ? (harsh ? 3 : 2) : sn === 2 ? 1.2 : 0.6) * (1 - 0.7 * care);
+    // the raids come from a pack out in the wild country near: with none near, only a stray wolf or two
+    const pack = packNear(s, at.x, at.y);
+    const q = WOLF_RAID * w * w * (sn === 3 ? (harsh ? 3 : 2) : sn === 2 ? 1.2 : 0.6) * (1 - 0.7 * care) * (process.env.W_OFF || process.env.W_NOPACK ? 1 : pack ? WOLF_PACK : WOLF_STRAY);
     if (rnd(s) >= q) continue;
+    if (pack) pack.raid = { x: at.x + 0.5, y: at.y + 0.5, until: s.tick + Math.floor(DAY * 0.5) };
     // a raid on the flock: the fewer watching, the more are killed
     const f = Math.min(0.4, 0.04 + 0.2 * rnd(s) * (1.3 - care));
     const n = Math.max(1, Math.round(st.herd * f));
@@ -4058,6 +4062,286 @@ function wolfDay(s) {
       st.bounty = true;
       log(s, `The ${c.name} put a price on wolf heads, and the hunters of ${st.name} go out after them. The wolves will be fewer round ${st.name} now.`, 'info');
     }
+  }
+}
+// ---- wild herds ----
+// The game on the land moves in herds, and the herds keep to the wild, away from people. Each herd has
+// a summer ground on open grass and a winter ground in the shelter of the woods, and walks between them
+// in spring and autumn. A herd is as big as the game left on the land round it, so a hunted-out country
+// has small herds or none. A new place pushes the herds' grounds further off; a wildfire scatters them,
+// and the green grass on burnt ground draws them back the next summer. When a herd passes near a
+// hunting people its hunters have a good season. Wild cattle (the aurochs) keep to open country and are
+// dangerous to hunt, and once the last of them is killed they never come back.
+// Wolf packs follow the herds. A raid on a flock comes from a pack that is near, and a people with a
+// price on wolf heads runs the packs round it down.
+const HERD_MAX = 22; // herds in a world of the old size, when the land is wild everywhere
+const HERD_WALK = 0.05; // tiles a tick on the move: a season's walk is about 24 tiles
+const HERD_NEAR = 30; // how near a herd must pass for a people's hunters to go after it
+const PACK_NEAR = 45; // how near a pack must be to the flock for a raid to come from it
+// what share of each 8x8 block is woods and what share open grass, worked out once a day
+const mixCache = new WeakMap();
+function landMix(s) {
+  const day = dayOf(s);
+  let c = mixCache.get(s);
+  if (c && c.day === day) return c;
+  const tree = new Float32Array(CW * CH), open = new Float32Array(CW * CH);
+  for (let b = 0; b < tree.length; b++) {
+    const bx = (b % CW) * CHB, by = Math.floor(b / CW) * CHB;
+    let n = 0, tr = 0, op = 0;
+    for (let y = by; y < Math.min(H, by + CHB); y++)
+      for (let x = bx; x < Math.min(W, bx + CHB); x++) {
+        const t = s.tiles[y * W + x];
+        n++;
+        if (t === T.TREE) tr++;
+        else if (t === T.GRASS || t === T.BUSH) op++;
+      }
+    tree[b] = n ? tr / n : 0;
+    open[b] = n ? op / n : 0;
+  }
+  c = { day, tree, open, fear: null };
+  mixCache.set(s, c);
+  return c;
+}
+// how much people frighten the game off each block (as in gameDay)
+function wildFear(s) {
+  const m = landMix(s);
+  if (m.fear) return m.fear;
+  const fear = new Float32Array(CW * CH);
+  for (const st of s.settlements) {
+    if (!st.pop) continue;
+    const r = 6 + Math.sqrt(st.pop) * 2 + 8; // herds keep a little further off than the deer that stray near
+    for (let by = Math.max(0, Math.floor((st.y - r) / CHB)); by <= Math.min(CH - 1, Math.floor((st.y + r) / CHB)); by++)
+      for (let bx = Math.max(0, Math.floor((st.x - r) / CHB)); bx <= Math.min(CW - 1, Math.floor((st.x + r) / CHB)); bx++) {
+        const d = Math.hypot(bx * CHB + 4 - st.x, by * CHB + 4 - st.y);
+        if (d < r) fear[by * CW + bx] = Math.min(1, fear[by * CW + bx] + (1 - d / r) * Math.min(1, 0.3 + st.pop / 25));
+      }
+  }
+  m.fear = fear;
+  return fear;
+}
+const blockAt = (s, bx, by) => (bx < 0 || by < 0 || bx >= CW || by >= CH ? -1 : by * CW + bx);
+// the mean game on the 5x5 blocks round a point
+function gameRound(s, x, y) {
+  const g = gameOf(s), bx0 = Math.floor(x / CHB), by0 = Math.floor(y / CHB);
+  let sum = 0, n = 0;
+  for (let by = by0 - 2; by <= by0 + 2; by++)
+    for (let bx = bx0 - 2; bx <= bx0 + 2; bx++) {
+      const b = blockAt(s, bx, by);
+      if (b < 0) continue;
+      sum += g[b];
+      n++;
+    }
+  return n ? sum / n : 0;
+}
+// the best ground for a herd in summer (open grass, the fresh green of burnt land) or winter (woods)
+function herdGround(s, h, winter, from) {
+  const g = gameOf(s), mix = landMix(s), fear = wildFear(s), reg = regionAt(s, from.x, from.y);
+  const burnt = new Set();
+  if (!winter) for (const [i, at, stump] of s.burnScars || []) if (!stump && s.tick - at < YEAR * 2) burnt.add(blockOf(i % W, (i / W) | 0));
+  const fx = Math.floor(from.x / CHB), fy = Math.floor(from.y / CHB);
+  let best = null;
+  for (let by = fy - 5; by <= fy + 5; by++)
+    for (let bx = fx - 5; bx <= fx + 5; bx++) {
+      const b = blockAt(s, bx, by), d = Math.hypot(bx - fx, by - fy);
+      if (b < 0 || d < 2 || d > 5.2) continue;
+      if (fear[b] > 0.25 || g[b] < 1.5) continue;
+      const x = bx * CHB + 4, y = by * CHB + 4;
+      if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER || regionAt(s, x, y) !== reg) continue;
+      const kind = h.k === 'aurochs' ? mix.open[b] * 1.4 : winter ? mix.tree[b] : mix.open[b] * 0.8 + mix.tree[b] * 0.3;
+      const v = g[b] * (0.3 + kind) * (1 - fear[b]) * (1 - fear[b]) * (burnt.has(b) ? 1.6 : 1) * (0.85 + 0.3 * hash(bx, by, h.id));
+      if (!best || v > best.v) best = { x, y, v };
+    }
+  return best ? { x: best.x, y: best.y } : null;
+}
+// a few steps from a ground, on land
+function grazeSpot(s, at, r) {
+  for (let k = 0; k < 8; k++) {
+    const x = Math.floor(at.x + (rnd(s) - 0.5) * 2 * r), y = Math.floor(at.y + (rnd(s) - 0.5) * 2 * r);
+    if (inMap(x, y) && s.tiles[idx(x, y)] !== T.WATER && s.tiles[idx(x, y)] !== T.FIELD) return { x: x + 0.5, y: y + 0.5 };
+  }
+  return { x: at.x, y: at.y };
+}
+function newHerd(s, x, y) {
+  const mix = landMix(s), b = blockOf(x, y);
+  const k = !s.aurochsGone && mix.open[b] > 0.4 && rnd(s) < 0.45 ? 'aurochs' : 'deer';
+  const h = { id: (s.herdId = (s.herdId || 0) + 1), k, x: x + 0.5, y: y + 0.5, tx: x + 0.5, ty: y + 0.5, n: 0, taken: 0 };
+  h.sum = herdGround(s, h, false, h) || { x: x + 0.5, y: y + 0.5 };
+  h.win = herdGround(s, h, true, h.sum) || { x: x + 0.5, y: y + 0.5 };
+  if (Math.hypot(h.sum.x - h.win.x, h.sum.y - h.win.y) < 8) return null; // nowhere to move between: no herd
+  h.n = Math.round(gameRound(s, x, y) * (k === 'aurochs' ? 2.2 : 3.5));
+  return h.n >= 6 ? h : null;
+}
+function herdDay(s) {
+  const herds = (s.herds = s.herds || []), packs = (s.packs = s.packs || []);
+  const g = gameOf(s), fear = wildFear(s), sn = seasonOf(s);
+  // each herd is as big as the game the land round it still holds
+  for (const h of herds) h.n = Math.round(gameRound(s, h.x, h.y) * (h.k === 'aurochs' ? 2.2 : 3.5));
+  s.herds = herds.filter((h) => {
+    if (h.n >= 4) return true;
+    if (h.k === 'aurochs' && !herds.some((o) => o !== h && o.k === 'aurochs' && o.n >= 4) && !s.aurochsGone) {
+      s.aurochsGone = s.tick;
+      const st = s.settlements.filter((t) => t.pop).sort((a, b) => Math.hypot(a.x - h.x, a.y - h.y) - Math.hypot(b.x - h.x, b.y - h.y))[0];
+      log(s, `The last of the wild cattle${st ? ` were killed in the country near ${st.name}` : ' are gone'}. The great black bulls that the first people hunted are no more, and they will never be seen again.`, 'hurt');
+      histMark(s, 'land', 'The last wild cattle were killed');
+    }
+    return false;
+  });
+  // a ground that people have come to, or that has been hunted out, is given up for another
+  for (const h of s.herds)
+    for (const key of ['sum', 'win']) {
+      const b = blockOf(h[key].x, h[key].y);
+      if (fear[b] > 0.35 || g[b] < 1) h[key] = herdGround(s, h, key === 'win', h[key === 'win' ? 'sum' : 'win']) || h[key];
+    }
+  // where the herds go today: to the summer grass in spring, back to the woods in autumn
+  for (const h of s.herds) {
+    if (h.scared > s.tick) continue;
+    const to = sn === 0 || sn === 1 ? h.sum : h.win;
+    const d = Math.hypot(to.x - h.x, to.y - h.y);
+    h.walk = d > 6;
+    if (d > 6) Object.assign(h, { tx: to.x, ty: to.y });
+    else {
+      const at = grazeSpot(s, to, 5);
+      h.tx = at.x;
+      h.ty = at.y;
+    }
+  }
+  // new herds in wild country that has none
+  const cap = Math.round(HERD_MAX * AREA);
+  for (let tries = s.herdsV ? (rnd(s) < 0.3 ? 20 : 0) : 400; tries > 0 && s.herds.length < cap; tries--) {
+    const x = Math.floor(rnd(s) * W), y = Math.floor(rnd(s) * H), b = blockOf(x, y);
+    if (s.tiles[idx(x, y)] === T.WATER || g[b] < (landMix(s).open[b] > 0.5 ? 3.5 : 5) || fear[b] > 0.05) continue;
+    if (s.herds.some((o) => Math.hypot(o.x - x, o.y - y) < 32 || Math.hypot(o.sum.x - x, o.sum.y - y) < 20 || Math.hypot(o.win.x - x, o.win.y - y) < 20)) continue;
+    const h = newHerd(s, x, y);
+    if (h) {
+      s.herds.push(h);
+      if (s.herdsV) break; // one a day once the world has its herds
+    }
+  }
+  s.herdsV = 1;
+  // hunters go out to a herd passing near: deer come close enough to hunt
+  const live = s.settlements.filter((t) => t.pop && !t.nomad && canHunt(clanOfSt(s, t)));
+  const fromHerd = s.deer.filter((d) => d.herd).length;
+  if (!process.env.W_NOHUNT && fromHerd < 4 + live.length)
+    for (const st of live) {
+      const reg = regionAt(s, st.x, st.y);
+      for (const h of s.herds) {
+        const d = Math.hypot(h.x - st.x, h.y - st.y);
+        if (d > HERD_NEAR || rnd(s) > 0.5 * Math.min(1, h.n / 15) || regionAt(s, h.x, h.y) !== reg) continue;
+        const x = Math.floor(h.x + (rnd(s) - 0.5) * 4), y = Math.floor(h.y + (rnd(s) - 0.5) * 4);
+        if (!inMap(x, y) || s.tiles[idx(x, y)] === T.WATER) continue;
+        s.deer.push({ x: x + 0.5, y: y + 0.5, tx: x + 0.5, ty: y + 0.5, herd: h.id, k: h.k === 'aurochs' ? 1 : 0, until: s.tick + DAY * 1.5 });
+      }
+    }
+  packDay(s);
+}
+// a herd walks (or grazes), a tick at a time; a river it fords, a lake or the sea it goes round
+function wildStep(s, o, tx, ty, v) {
+  const dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy);
+  if (d < v) {
+    o.x = tx;
+    o.y = ty;
+    return true;
+  }
+  for (const turn of [0, 0.6, -0.6, 1.2, -1.2]) {
+    const a = Math.atan2(dy, dx) + turn, nx = o.x + Math.cos(a) * v, ny = o.y + Math.sin(a) * v;
+    if (!inMap(Math.floor(nx), Math.floor(ny))) continue;
+    if (s.tiles[idx(Math.floor(nx), Math.floor(ny))] === T.WATER) {
+      // wade a river: land again within three tiles on
+      const lx = Math.floor(o.x + Math.cos(a) * 3.5), ly = Math.floor(o.y + Math.sin(a) * 3.5);
+      if (!inMap(lx, ly) || s.tiles[idx(lx, ly)] === T.WATER) continue;
+    }
+    o.x = nx;
+    o.y = ny;
+    return false;
+  }
+  return true; // blocked: stop here
+}
+function herdTick(s) {
+  if (!s.herds) return;
+  for (const h of s.herds) {
+    if (h.scared > s.tick) wildStep(s, h, h.tx, h.ty, HERD_WALK * 2.5);
+    else if (wildStep(s, h, h.tx, h.ty, h.walk ? HERD_WALK : HERD_WALK * 0.3) && !h.walk && rnd(s) < 0.02) {
+      const at = grazeSpot(s, { x: h.x, y: h.y }, 3);
+      h.tx = at.x;
+      h.ty = at.y;
+    }
+  }
+  for (const p of s.packs || []) {
+    if (p.raid && p.raid.until > s.tick) {
+      wildStep(s, p, p.raid.x, p.raid.y, 0.16);
+      continue;
+    }
+    const h = p.herd && s.herds.find((q) => q.id === p.herd);
+    if (!h) continue;
+    // the pack keeps to the herd's flank, circling it slowly
+    const a = (s.tick / DAY) * 1.3 + p.id;
+    wildStep(s, p, h.x + Math.cos(a) * 5, h.y + Math.sin(a) * 4, h.scared > s.tick ? 0.12 : 0.08);
+  }
+}
+function packDay(s) {
+  const packs = s.packs, fear = wildFear(s), sn = seasonOf(s);
+  for (const p of packs) {
+    let h = p.herd && s.herds.find((q) => q.id === p.herd);
+    if (!h) {
+      // its herd is gone: the pack goes looking for another
+      h = s.herds.filter((q) => !packs.some((o) => o.herd === q.id) && Math.hypot(q.x - p.x, q.y - p.y) < 60).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      p.herd = h ? h.id : 0;
+      if (!h && rnd(s) < 0.35) p.n--; // starving
+    } else if (h.n < 8 && rnd(s) < 0.15) p.n--;
+    else if (sn === 1 && h.n >= 18 && p.n < Math.min(9, 2 + h.n / 5) && rnd(s) < 0.06) p.n++; // cubs grown
+  }
+  // where a people pays for wolf heads, its hunters run the packs round it down
+  for (const st of s.settlements) {
+    if (!st.pop || !st.bounty) continue;
+    for (const p of packs) {
+      if (p.n < 1 || Math.hypot(p.x - st.x, p.y - st.y) > 32 || rnd(s) > 0.12) continue;
+      p.n--;
+      if (p.n < 2 && !(st.packLogged > s.tick - YEAR * 3)) {
+        st.packLogged = s.tick;
+        log(s, `The hunters of ${st.name} ran down the last of the wolf pack that hunted the wild country round it, and took the heads home for the price on them.`, 'info');
+      }
+    }
+  }
+  s.packs = packs.filter((p) => p.n >= 2);
+  // a big herd in wild country draws a pack
+  for (const h of s.herds) {
+    if (h.n < 14 || s.packs.length >= s.herds.length / 3 || s.packs.some((p) => p.herd === h.id || Math.hypot(p.x - h.x, p.y - h.y) < 40) || fear[blockOf(h.x, h.y)] > 0.15 || rnd(s) > 0.04) continue;
+    s.packs.push({ id: (s.packId = (s.packId || 0) + 1), herd: h.id, x: h.x + 6, y: h.y + 4, n: Math.min(8, 2 + Math.floor(h.n / 8 + rnd(s) * 2)) });
+  }
+}
+// a kill from a passing herd: a season's good hunting goes in the chronicle now and then
+function herdHunted(s, st, d) {
+  const h = (s.herds || []).find((q) => q.id === d.herd), sn = seasonOf(s);
+  if (h) h.taken = (h.taken || 0) + 1;
+  const r = st.herdHunt && st.herdHunt.season === Math.floor(s.tick / DAY) ? st.herdHunt : (st.herdHunt = { season: Math.floor(s.tick / DAY), n: 0 });
+  r.n++;
+  if (r.n === 4 && !(st.herdLogged > s.tick - YEAR * 3)) {
+    st.herdLogged = s.tick;
+    const what = d.k === 1 ? 'the wild cattle' : 'the deer';
+    const when = sn === 0 ? `came up past ${st.name} to the summer grass` : sn === 2 ? `came down past ${st.name} to the winter woods` : `grazed near ${st.name}`;
+    log(s, `A herd of ${what.slice(4)} ${when}, and its hunters went out after them and brought home meat and hides for days.`, 'info');
+  }
+}
+// the pack nearest a flock, if one is near enough to raid it
+function packNear(s, x, y) {
+  let best = null;
+  for (const p of s.packs || []) {
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < PACK_NEAR && (!best || d < best.d)) best = { p, d };
+  }
+  return best && best.p;
+}
+const herdDeer = (s) => s.deer.reduce((n, d) => n + (d.herd ? 1 : 0), 0);
+// a wildfire scatters the herds and packs near it
+function scatterWild(s, at, r) {
+  for (const o of (s.herds || []).concat(s.packs || [])) {
+    const d = Math.hypot(o.x - at.x, o.y - at.y);
+    if (d > r) continue;
+    const a = Math.atan2(o.y - at.y, o.x - at.x) + (rnd(s) - 0.5);
+    const tx = Math.max(1, Math.min(W - 2, o.x + Math.cos(a) * 18)), ty = Math.max(1, Math.min(H - 2, o.y + Math.sin(a) * 18));
+    o.tx = tx;
+    o.ty = ty;
+    o.scared = s.tick + Math.floor(DAY * 0.4);
   }
 }
 // ---- cattle plagues ----
@@ -5299,6 +5583,7 @@ function wildfire(s, at) {
     }
   }
   if (burned.length < 12) return; // it burned itself out
+  scatterWild(s, tree, 30);
   const edge = new Set();
   const scars = (s.burnScars = s.burnScars || []);
   for (const i of burned) {
@@ -9412,26 +9697,28 @@ function act(s, p, task) {
         d.hunted = false;
         // a spear means getting close to an animal that fights back; a bow mostly does not
         const e = fxOf(kx);
-        const risk = (bow ? 0.12 : 1) * e.huntRisk;
+        const bull = d.k === 1; // a wild bull fights back as no deer does
+        const risk = (bow ? 0.12 : 1) * e.huntRisk * (bull ? 2.5 : 1);
         if (rnd(s) < 0.025 * risk) {
-          die(s, p, 'wounds from a cornered stag');
+          die(s, p, bull ? 'wounds from a wild bull' : 'wounds from a cornered stag');
           return true;
         }
         if (rnd(s) < 0.15 * risk) {
           p.health = Math.max(5, p.health - 30 - rnd(s) * 30);
-          const life = wound(s, p, 'gored by a stag', 0.3 + rnd(s) * 0.5, 0.15);
+          const life = wound(s, p, bull ? 'gored by a wild bull' : 'gored by a stag', 0.3 + rnd(s) * 0.5, 0.15);
           cancel(p);
-          log(s, life ? `${p.name} was gored by a stag while hunting. The wound was deep, and the leg will never be whole again: ${p.sex === 'f' ? 'she' : 'he'} will limp for the rest of ${p.sex === 'f' ? 'her' : 'his'} life.` : `${p.name} was gored by a stag while hunting and limped home. It will be a long time before ${p.sex === 'f' ? 'she' : 'he'} can hunt again.`, 'hurt');
+          log(s, life ? `${p.name} was gored by ${bull ? 'a wild bull' : 'a stag'} while hunting. The wound was deep, and the leg will never be whole again: ${p.sex === 'f' ? 'she' : 'he'} will limp for the rest of ${p.sex === 'f' ? 'her' : 'his'} life.` : `${p.name} was gored by ${bull ? 'a wild bull' : 'a stag'} while hunting and limped home. It will be a long time before ${p.sex === 'f' ? 'she' : 'he'} can hunt again.`, 'hurt');
           return true;
         }
         const chance = (bow ? 0.75 : 0.5) + e.hunt + 0.05 * lvl(s, 'game');
         if (rnd(s) < Math.min(0.97, chance)) {
           s.deer.splice(s.deer.indexOf(d), 1);
           const g = gameOf(s), b = blockOf(d.x, d.y);
-          g[b] = Math.max(0, +(g[b] - 1).toFixed(2));
-          p.carry = { kind: 'food', n: 10 };
-          st.hides = (st.hides || 0) + 1;
-          if (marketOf(s, st)) addClaim(st, 'hides', p.id, 1);
+          g[b] = Math.max(0, +(g[b] - (bull ? 1.5 : 1)).toFixed(2));
+          p.carry = { kind: 'food', n: bull ? 16 : 10 };
+          st.hides = (st.hides || 0) + (bull ? 2 : 1);
+          if (marketOf(s, st)) addClaim(st, 'hides', p.id, bull ? 2 : 1);
+          if (d.herd) herdHunted(s, st, d);
           task.stage = 'return';
         } else {
           d.tx = Math.max(1, Math.min(W - 2, d.x + (rnd(s) - 0.5) * 16)); // it got away (but not off the map)
@@ -11224,6 +11511,8 @@ function dailyEvents(s) {
   spreadKnowledge(s);
   watchFish(s);
   gameDay(s);
+  if (!process.env.W_OFF) herdDay(s);
+  else if (process.env.W_PERTURB) rnd(s);
   erodeDay(s);
   saltDay(s);
   wearDay(s);
@@ -11272,10 +11561,10 @@ function dailyEvents(s) {
   // deer come near each place as often as the game around it allows
   const hunting = s.settlements.filter((t) => t.pop && canHunt(clanOfSt(s, t)));
   if (!hunting.length) {
-    if (s.deer.length < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
+    if (s.deer.length - herdDeer(s) < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
   } else
     for (const st of hunting)
-      if (s.deer.length < 6 + 3 * lvl(s, 'game') + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * lvl(s, 'game'))) spawnDeer(s, st);
+      if (s.deer.length - herdDeer(s) < 6 + 3 * lvl(s, 'game') + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * lvl(s, 'game'))) spawnDeer(s, st);
   seasonWeather(s);
   disasterDay(s);
   refugeeDay(s);
@@ -12818,9 +13107,18 @@ function step(s) {
     if (act(s, p, p.task)) p.task = null;
   }
 
-  // deer wander
+  if (!process.env.W_OFF) herdTick(s);
+  // deer wander; a deer from a passing herd keeps near it, and goes on with it
+  if (s.tick % 20 === 0 && s.deer.some((d) => d.until && d.until < s.tick && !d.hunted)) s.deer = s.deer.filter((d) => d.hunted || !(d.until < s.tick));
   for (const d of s.deer) {
     if (d.hunted) continue;
+    if (d.herd && rnd(s) < 0.01) {
+      const h = s.herds && s.herds.find((q) => q.id === d.herd);
+      if (h) {
+        d.tx = Math.max(1, Math.min(W - 2, h.x + (rnd(s) - 0.5) * 5));
+        d.ty = Math.max(1, Math.min(H - 2, h.y + (rnd(s) - 0.5) * 5));
+      }
+    }
     const dx = d.tx - d.x, dy = d.ty - d.y, dist = Math.hypot(dx, dy);
     if (dist < 0.2) {
       if (rnd(s) < 0.02) {
@@ -13041,7 +13339,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, wild: t.pop ? (() => { const hs = (s.herds || []).filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < HERD_NEAR), pk = packNear(s, t.x, t.y); return hs.length || pk ? { deer: hs.filter((h) => h.k === 'deer').length, cattle: hs.filter((h) => h.k === 'aurochs').length, pack: pk ? pk.n : 0, gone: !!s.aurochsGone } : null; })() : null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -13223,7 +13521,10 @@ function snapshot(s) {
 
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? p.task.type : '', p.task && p.task.asleep ? 1 : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0];
     }),
-    deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2)]),
+    deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
+    // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
+    herds: (s.herds || []).map((h) => [h.id, +h.x.toFixed(2), +h.y.toFixed(2), h.n, h.k === 'aurochs' ? 1 : 0, h.walk || h.scared > s.tick ? 1 : 0]),
+    packs: (s.packs || []).map((q) => [q.id, +q.x.toFixed(2), +q.y.toFixed(2), q.n, q.raid && q.raid.until > s.tick ? 1 : 0]),
     isles: (s.isles || []).map((I) => ({ name: I.name, x: I.x, y: I.y, r: I.r })),
     colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, way: w } : null; }).filter(Boolean),
     voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && v.way, w = to ? v.way : t && t.seaWay && t.seaWay.pts; return to ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY / 2)).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
@@ -13263,7 +13564,7 @@ function serialize(s) {
   const out = { ...s, dirty: [] };
   // a raid or a pilgrimage under way is kept; every other task is picked afresh after loading
   out.people = s.people.map((p) => ({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? { ...p.task } : null, path: null, pathKey: null }));
-  out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty }));
+  out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty, herd: d.herd, k: d.k, until: d.until }));
   if (s.wear) out.wear = s.wear.map((v) => (v ? Math.round(v * 10) / 10 : 0));
   return out;
 }
