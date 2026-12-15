@@ -4056,7 +4056,7 @@ function wolfDay(s) {
     const care = st.care || 0;
     // the raids come from a pack out in the wild country near: with none near, only a stray wolf or two
     const pack = packNear(s, at.x, at.y);
-    const q = WOLF_RAID * w * w * (sn === 3 ? (harsh ? 3 : 2) : sn === 2 ? 1.2 : 0.6) * (1 - 0.7 * care) * (process.env.W_OFF || process.env.W_NOPACK ? 1 : pack ? WOLF_PACK : WOLF_STRAY);
+    const q = WOLF_RAID * w * w * (sn === 3 ? (harsh ? 3 : 2) : sn === 2 ? 1.2 : 0.6) * (1 - 0.7 * care) * (pack ? WOLF_PACK : WOLF_STRAY);
     if (rnd(s) >= q) continue;
     if (pack) pack.raid = { x: at.x + 0.5, y: at.y + 0.5, until: s.tick + Math.floor(DAY * 0.5) };
     // a raid on the flock: the fewer watching, the more are killed
@@ -4241,7 +4241,7 @@ function herdDay(s) {
   // hunters go out to a herd passing near: deer come close enough to hunt
   const live = s.settlements.filter((t) => t.pop && !t.nomad && canHunt(clanOfSt(s, t)));
   const fromHerd = s.deer.filter((d) => d.herd).length;
-  if (!process.env.W_NOHUNT && fromHerd < 4 + live.length)
+  if (fromHerd < 4 + live.length)
     for (const st of live) {
       const reg = regionAt(s, st.x, st.y);
       for (const h of s.herds) {
@@ -11541,8 +11541,7 @@ function dailyEvents(s) {
   spreadKnowledge(s);
   watchFish(s);
   gameDay(s);
-  if (!process.env.W_OFF) herdDay(s);
-  else if (process.env.W_PERTURB) rnd(s);
+  herdDay(s);
   erodeDay(s);
   saltDay(s);
   wearDay(s);
@@ -13140,7 +13139,7 @@ function step(s) {
     if (act(s, p, p.task)) p.task = null;
   }
 
-  if (!process.env.W_OFF) herdTick(s);
+  herdTick(s);
   // deer wander; a deer from a passing herd keeps near it, and goes on with it
   if (s.tick % 20 === 0 && s.deer.some((d) => d.until && d.until < s.tick && !d.hunted)) s.deer = s.deer.filter((d) => d.hunted || !(d.until < s.tick));
   for (const d of s.deer) {
