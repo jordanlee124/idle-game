@@ -74,7 +74,7 @@ function render(snap) {
         headed = true;
         const hd = document.createElement('div');
         hd.className = 'pw-head';
-        hd.textContent = 'Great blessings · for a grown world';
+        hd.textContent = 'Great blessings · for a grown people';
         $('powers').appendChild(hd);
       }
       const b = document.createElement('button');

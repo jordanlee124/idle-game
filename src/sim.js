@@ -71,25 +71,25 @@ const freshKnowledge = () => ({ techs: {}, research: null, insight: {}, sparked:
 // Permanent upgrades the spirit buys with faith. Each level costs more than the last.
 const UPGRADES = [
   { id: 'devotion', name: 'Devotion', base: 15, max: 15, desc: (l) => `+${20 * l}% faith from believers` },
-  { id: 'fertile', name: 'Fertile land', base: 20, max: 10, desc: (l) => `Berry bushes regrow ${30 * l}% faster` },
-  { id: 'wanderers', name: 'Guiding smoke', base: 25, max: 8, desc: (l) => `Newcomers from other bands come ${Math.round((Math.pow(1.4, l) - 1) * 100)}% more often` },
-  { id: 'wisdom', name: 'Bright minds', base: 30, max: 10, desc: (l) => `Knowledge grows ${Math.round((Math.pow(1.2, l) - 1) * 100)}% faster` },
-  { id: 'hearths', name: 'Warm hearths', base: 35, max: 10, desc: (l) => `Children are ${Math.round((Math.pow(1.15, l) - 1) * 100)}% more likely` },
-  { id: 'game', name: 'Plentiful game', base: 30, max: 8, desc: (l) => `${3 * l} more deer roam; hunts succeed ${5 * l}% more` },
-  { id: 'caves', name: 'Cool caves', base: 30, max: 8, desc: (l) => `Food spoils ${Math.round((1 - Math.pow(0.8, l)) * 100)}% slower` },
-  { id: 'health', name: 'Long lives', base: 40, max: 10, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% fewer deaths` },
-  { id: 'backs', name: 'Strong backs', base: 45, max: 10, desc: (l) => `Work ${Math.round((1 / Math.pow(0.92, l) - 1) * 100)}% faster, walk ${5 * l}% faster` },
-  { id: 'soil', name: 'Rich soil', base: 60, max: 10, desc: (l) => `Crops grow ${25 * l}% faster (needs Farming)` },
+  { id: 'fertile', name: 'Fertile land', base: 20, max: 10, desc: (l) => `Berry bushes on your land regrow ${30 * l}% faster` },
+  { id: 'wanderers', name: 'Guiding smoke', base: 25, max: 8, desc: (l) => `Newcomers from other bands join you ${Math.round((Math.pow(1.4, l) - 1) * 100)}% more often` },
+  { id: 'wisdom', name: 'Bright minds', base: 30, max: 10, desc: (l) => `Your people learn ${Math.round((Math.pow(1.2, l) - 1) * 100)}% faster` },
+  { id: 'hearths', name: 'Warm hearths', base: 35, max: 10, desc: (l) => `Your people have ${Math.round((Math.pow(1.15, l) - 1) * 100)}% more children` },
+  { id: 'game', name: 'Plentiful game', base: 30, max: 8, desc: (l) => `${3 * l} more deer near your places; your hunts succeed ${5 * l}% more` },
+  { id: 'caves', name: 'Cool caves', base: 30, max: 8, desc: (l) => `Your food spoils ${Math.round((1 - Math.pow(0.8, l)) * 100)}% slower` },
+  { id: 'health', name: 'Long lives', base: 40, max: 10, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% fewer deaths among your people` },
+  { id: 'backs', name: 'Strong backs', base: 45, max: 10, desc: (l) => `Your people work ${Math.round((1 / Math.pow(0.92, l) - 1) * 100)}% faster, walk ${5 * l}% faster` },
+  { id: 'soil', name: 'Rich soil', base: 60, max: 10, desc: (l) => `Crops on your land grow ${25 * l}% faster (needs Farming)` },
   // Great blessings: dear, and only to be had once a people has reached the age where they matter.
   // They answer the troubles of a grown world (blight, plague, worn-out land, war), so faith keeps
   // a use long after the small blessings are all bought.
-  { id: 'waters', name: 'Teeming waters', great: true, era: 1, base: 1200, max: 5, growth: 2.4, desc: (l) => `Fished-out waters fill again ${30 * l}% faster` },
-  { id: 'harvests', name: 'Bountiful years', great: true, era: 2, base: 1500, max: 5, growth: 2.4, desc: (l) => `Blight ${15 * l}% rarer, and every harvest a little better` },
-  { id: 'rains', name: 'Gentle rains', great: true, era: 2, base: 2000, max: 5, growth: 2.4, desc: (l) => `Droughts ${15 * l}% rarer, harsh winters ${10 * l}% rarer` },
-  { id: 'roots', name: 'Deep roots', great: true, era: 2, base: 2500, max: 5, growth: 2.4, desc: (l) => `Soil washes away ${Math.round((1 - Math.pow(0.8, l)) * 100)}% slower` },
-  { id: 'mercy', name: 'Mercy on the sick', great: true, era: 3, base: 3000, max: 5, growth: 2.4, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% fewer die of plague and fever` },
-  { id: 'ways', name: 'Safe roads', great: true, era: 3, base: 3000, max: 5, growth: 2.4, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% less of the grain is lost on the road` },
-  { id: 'peace', name: 'Peacemaker', great: true, era: 3, base: 4000, max: 5, growth: 2.4, desc: (l) => `Bad blood between groups builds ${15 * l}% slower` },
+  { id: 'waters', name: 'Teeming waters', great: true, era: 1, base: 1200, max: 5, growth: 2.4, desc: (l) => `Fished-out waters in your land fill again ${30 * l}% faster` },
+  { id: 'harvests', name: 'Bountiful years', great: true, era: 2, base: 1500, max: 5, growth: 2.4, desc: (l) => `Blight spares your fields ${15 * l}% of the time, and your harvests are a little better` },
+  { id: 'rains', name: 'Gentle rains', great: true, era: 2, base: 2000, max: 5, growth: 2.4, desc: (l) => `Droughts pass your people by ${15 * l}% of the time, harsh winters ${10 * l}%` },
+  { id: 'roots', name: 'Deep roots', great: true, era: 2, base: 2500, max: 5, growth: 2.4, desc: (l) => `Your soil washes away ${Math.round((1 - Math.pow(0.8, l)) * 100)}% slower` },
+  { id: 'mercy', name: 'Mercy on the sick', great: true, era: 3, base: 3000, max: 5, growth: 2.4, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% fewer of your people die of plague and fever` },
+  { id: 'ways', name: 'Safe roads', great: true, era: 3, base: 3000, max: 5, growth: 2.4, desc: (l) => `${Math.round((1 - Math.pow(0.85, l)) * 100)}% less of your grain is lost on the road` },
+  { id: 'peace', name: 'Peacemaker', great: true, era: 3, base: 4000, max: 5, growth: 2.4, desc: (l) => `Bad blood between your people and others builds ${15 * l}% slower` },
 ];
 const UPGRADE_GROWTH = 2.1;
 
@@ -424,18 +424,18 @@ function catchFish(s, c, x, y, want) {
 
 // Fish breed back slowly where some remain, and drift in from neighbouring water. Emptied water recovers
 // only from its edges, so a lake fished to nothing takes a long time to come back.
-function growFish(s, i, K = 1) {
+function growFish(s, i, K = 1, wl = 0) {
   const f = s.res[i];
   if (f >= FISH_MAX) return;
   if (f >= 1) {
-    if (hash(i, s.tick, 5) < 0.02 * K * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4 * (1 + 0.3 * lvl(s, 'waters'))) {
+    if (hash(i, s.tick, 5) < 0.02 * K * (f / FISH_MAX) * (1 - f / FISH_MAX) * 4 * (1 + 0.3 * wl)) {
       s.res[i] = f + 1;
       s.dirty.push(i);
     }
     return;
   }
   const x = i % W, y = (i / W) | 0;
-  if (hash(i, s.tick, 6) > 0.01 * K * (1 + 0.3 * lvl(s, 'waters'))) return;
+  if (hash(i, s.tick, 6) > 0.01 * K * (1 + 0.3 * wl)) return;
   for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     if (!inMap(x + a, y + b)) continue;
     const j = idx(x + a, y + b);
@@ -1264,7 +1264,7 @@ function speedOf(s, p) {
   let v = a < 12 ? 0.22 : a > 60 ? 0.2 : 0.32;
   if (p.health < 40) v *= 0.7;
   if (p.hurt && hurtNow(s, p)) v *= p.hurt.until < 0 ? 0.8 : 0.65; // a limp
-  v *= (1 + 0.05 * lvl(s, 'backs')) * fxOf(kx).walk;
+  v *= (1 + 0.05 * mlvl(s, kx, 'backs')) * fxOf(kx).walk;
   const t = s.tiles[idx(Math.floor(p.x), Math.floor(p.y))];
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
   else if (t === T.FORD) v *= 0.55; // wading
@@ -1712,6 +1712,19 @@ function walk(s, p, tx, ty) {
 }
 
 const lvl = (s, id) => (s.upgrades && s.upgrades[id]) || 0;
+// Blessings answer the spirit's own people only: their rivals get nothing from them.
+const mlvl = (s, c, id) => (isMine(c) ? lvl(s, id) : 0);
+// tiles of the spirit's own people's land (the borders the map draws); wild land and others' land are not blessed
+function mineLand(s, own = landOwner(s)) {
+  const m = new Uint8Array(s.settlements.length + 1);
+  for (const st of s.settlements) if (st.pop && isMine(clanOfSt(s, st))) m[st.id] = 1;
+  return (i) => m[own[i]] === 1;
+}
+// the weather as one people feels it: Gentle rains can spare the spirit's own land a drought or a harsh winter
+const wxFor = (s, c) => {
+  const w = weatherNow(s);
+  return w && s.weather.spare && isMine(c) ? '' : w;
+};
 // ---- wounds that last, and old age ----
 // A gored leg, a spear wound or a bad fall took a year or two to mend, and many never mended: the
 // lame and the scarred were everywhere. A wound is p.hurt {k: what, until: tick it heals, or -1 for
@@ -1737,7 +1750,7 @@ function bodyMul(s, p) {
 const unfit = (s, p) => hurtNow(s, p) || ageYears(s, p) >= OLD_LIGHT;
 // how long work takes: knowledge, blessings, the settlement's tools, and the worker's own trade and skill
 function workMul(s, c, p) {
-  let m = fxOf(c).work * Math.pow(0.92, lvl(s, 'backs'));
+  let m = fxOf(c).work * Math.pow(0.92, mlvl(s, c, 'backs'));
   if (!p) return m;
   const st = stOf(s, p);
   if ((st.tools || 0) >= st.pop * 0.5 && st.pop) m *= 0.85; // enough good tools to go round
@@ -2287,7 +2300,7 @@ function treeCover(s, x, y) {
 }
 function erodeField(s, c, i) {
   const e = erodeOf(s), x = i % W, y = Math.floor(i / W);
-  const loss = 1.2 * (0.25 + slopeOf(s, x, y)) * (1 - Math.min(1, treeCover(s, x, y) * 3)) * (c.techs.plough ? 1.5 : 1) * Math.pow(0.8, lvl(s, 'roots'));
+  const loss = 1.2 * (0.25 + slopeOf(s, x, y)) * (1 - Math.min(1, treeCover(s, x, y) * 3)) * (c.techs.plough ? 1.5 : 1) * Math.pow(0.8, mlvl(s, c, 'roots'));
   e[i] = Math.min(100, +(e[i] + loss).toFixed(1));
 }
 // ---- salt and flood ----
@@ -2557,7 +2570,7 @@ function erodeDay(s) {
         const x = g.x + dx, y = g.y + dy;
         if (!inMap(x, y) || s.tiles[idx(x, y)] !== T.GRASS) continue;
         const i = idx(x, y);
-        e[i] = Math.min(100, +(e[i] + 0.15 * (st.herd / 40) * (0.25 + slopeOf(s, x, y)) * Math.pow(0.8, lvl(s, 'roots'))).toFixed(2));
+        e[i] = Math.min(100, +(e[i] + 0.15 * (st.herd / 40) * (0.25 + slopeOf(s, x, y)) * Math.pow(0.8, mlvl(s, clanOfSt(s, st), 'roots'))).toFixed(2));
       }
   }
   // forest slowly builds soil back
@@ -3153,7 +3166,7 @@ function haulLoss(s, c, a, b) {
   const roadDone = (t) => t.road && t.road.len && t.road.done >= t.road.len;
   const road = c.techs.wheel && (roadDone(a) || roadDone(b));
   const perTile = water ? (c.techs.sailing ? 0.0015 : 0.003) : road ? 0.004 : c.techs.wheel ? 0.007 : 0.012;
-  return { loss: Math.min(0.7, perTile * Math.pow(0.85, lvl(s, 'ways')) * Math.hypot(a.x - b.x, a.y - b.y)), how: water ? 'boat' : road ? 'cart' : c.techs.wheel ? 'cart' : 'porter' };
+  return { loss: Math.min(0.7, perTile * Math.pow(0.85, mlvl(s, c, 'ways')) * Math.hypot(a.x - b.x, a.y - b.y)), how: water ? 'boat' : road ? 'cart' : c.techs.wheel ? 'cart' : 'porter' };
 }
 function supplyDay(s) {
   for (const st of s.settlements) {
@@ -3402,7 +3415,7 @@ function conflictDay(s) {
         if (a.faith === b.faith) dt -= 0.01;
         else if ((fa && !fa.old && s.tick - fa.at < YEAR * 50) || (fb && !fb.old && s.tick - fb.at < YEAR * 50)) dt += 0.015;
       }
-      if (dt > 0) dt *= 1 - 0.15 * lvl(s, 'peace');
+      if (dt > 0) dt *= 1 - 0.15 * Math.max(mlvl(s, a, 'peace'), mlvl(s, b, 'peace')); // only quarrels with the spirit's own people
       rel.t = Math.max(0, Math.min(1, rel.t + dt));
       if (rel.t < 0.6 || s.tick < rel.truce || rnd(s) > 0.3) continue;
       if (!a.techs.canoes && !b.techs.canoes && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
@@ -4046,11 +4059,12 @@ function wolvesAt(s, x, y) {
   return n ? Math.min(1, w / n / 8) : 0;
 }
 function wolfDay(s) {
-  const sn = seasonOf(s), harsh = weatherNow(s) === 'harsh';
+  const sn = seasonOf(s);
   s.wolfSeen = (s.wolfSeen || []).filter((w) => w[3] > s.tick);
   for (const st of s.settlements) {
     if (!st.pop || !(st.herd > 0)) continue;
     const at = grazeAt(s, st) || st; // where the flocks are today: the summer pasture is wilder
+    const harsh = wxFor(s, clanOfSt(s, st)) === 'harsh';
     const w = wolvesAt(s, at.x, at.y) * (st.bounty ? 0.4 : 1);
     st.wolves = +w.toFixed(2);
     const care = st.care || 0;
@@ -5586,7 +5600,7 @@ function treesAround(s, x, y, r) {
 function wildfire(s, at) {
   const tree = nearestTile(s, at.x, at.y, (i, x, y) => s.tiles[i] === T.TREE && Math.hypot(x - at.x, y - at.y) > 4 && treesAround(s, x, y, 2) >= 20, 30); // deep in the woods, not a lone tree
   if (!tree) return;
-  const drought = weatherNow(s) === 'drought';
+  const drought = wxFor(s, clanOfSt(s, at)) === 'drought';
   const catchP = drought ? 0.6 : 0.5, MAX = drought ? 160 : 70;
   const q = [tree.i], seen = new Set(q), burned = [];
   while (q.length && burned.length < MAX) {
@@ -6773,7 +6787,7 @@ function catchIt(s, st, c, p, k, res, mild) {
   const a = ageYears(s, p);
   const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
   const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1) * (st.monk ? 0.85 : 1); // the monks nurse the sick
-  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * (p.lean > s.tick - DAY ? FAMINE_CFR : 1) * healer * care * Math.pow(0.85, lvl(s, 'mercy')) * (mild || 1);
+  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * (p.lean > s.tick - DAY ? FAMINE_CFR : 1) * healer * care * Math.pow(0.85, mlvl(s, c, 'mercy')) * (mild || 1);
   if (ob && ob.fresh) cfr *= 2 * (ob.many ? 1.4 : 1); // never met before: all at once, and nobody to nurse them
   const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
   p.sick = { k, until: s.tick + len, len, fatal: rnd(s) < Math.min(0.9, cfr) };
@@ -6894,7 +6908,7 @@ function sicknessDay(s) {
         if (d.crowd && looseAnywhere(s, k)) continue; // it comes from where it already lives
         q = 0.003 * Math.pow(st.pop / 15, 1.3) * (d.season === season ? 2 : 1) * (d.water ? sanitation(s, st, c) * 1.6 : 1);
         if (!d.crowd && !d.trade) q *= 1 + FAMINE_CATCH * lean; // the famine fevers
-        if (harsh && d.season === 3) q *= 3; // a hard winter crowds everyone round the fire, coughing
+        if (harsh && d.season === 3 && wxFor(s, c) === 'harsh') q *= 3; // a hard winter crowds everyone round the fire, coughing
       }
       if (rnd(s) < q) {
         startOutbreak(s, st, k, null);
@@ -8179,7 +8193,7 @@ function economyDay(s) {
     const era = clanEra(c);
     let base = 46 - era * 3 + (foodDays >= 3 ? 6 : foodDays < 1 ? -15 : 0) + Math.min(8, civic * 1.5) - (st.short || []).length * 4;
     if (winter && (st.short || []).some((k) => k === 'firewood' || k === 'clothes')) base -= 10;
-    if (s.weather && s.weather.until > s.tick) base -= 4;
+    if (wxFor(s, c)) base -= 4;
     if (st.outbreak) base -= 12; // fear of the sickness
     if (st.raided && s.tick - st.raided < DAY * 2) base -= 12; // and of raiders
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
@@ -9442,7 +9456,7 @@ function decide(s, p) {
 function addKnowledge(s, n, p, kind) {
   const c = kp(s, p);
   const at = p.settle && s.settlements[p.settle - 1];
-  const k = n * (at && at.uni ? 1.5 : 1) * (at && at.monk && p.job === 'priest' ? 2 : 1) * fxOf(c).know * (c.readK || 1) * Math.pow(1.2, lvl(s, 'wisdom')) * KNOW_BOOST * (c.rulerTrait === 'wise' && c.ruler ? 1.1 : 1);
+  const k = n * (at && at.uni ? 1.5 : 1) * (at && at.monk && p.job === 'priest' ? 2 : 1) * fxOf(c).know * (c.readK || 1) * Math.pow(1.2, mlvl(s, c, 'wisdom')) * KNOW_BOOST * (c.rulerTrait === 'wise' && c.ruler ? 1.1 : 1);
   s.knowledge += k;
   c.knowledge += k;
   if (c.research) c.research.progress += k;
@@ -9740,7 +9754,7 @@ function act(s, p, task) {
           log(s, life ? `${p.name} was gored by ${bull ? 'a wild bull' : 'a stag'} while hunting. The wound was deep, and the leg will never be whole again: ${p.sex === 'f' ? 'she' : 'he'} will limp for the rest of ${p.sex === 'f' ? 'her' : 'his'} life.` : `${p.name} was gored by ${bull ? 'a wild bull' : 'a stag'} while hunting and limped home. It will be a long time before ${p.sex === 'f' ? 'she' : 'he'} can hunt again.`, 'hurt');
           return true;
         }
-        const chance = (bow ? 0.75 : 0.5) + e.hunt + 0.05 * lvl(s, 'game');
+        const chance = (bow ? 0.75 : 0.5) + e.hunt + 0.05 * mlvl(s, kx, 'game');
         if (rnd(s) < Math.min(0.97, chance)) {
           s.deer.splice(s.deer.indexOf(d), 1);
           const g = gameOf(s), b = blockOf(d.x, d.y);
@@ -9804,7 +9818,7 @@ function act(s, p, task) {
         if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i), left = ripeLeft(s.res[task.i]);
+          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i), left = ripeLeft(s.res[task.i]);
           p.carry = { kind: 'food', n: full * left, field: task.i };
           st.reaped = (st.reaped || 0) + full * left;
           if (left < 1) grainLost(s, st, full * (1 - left), seasonOf(s) === 3 ? 'winter' : st.reapWhy);
@@ -11089,23 +11103,27 @@ function seasonWeather(s) {
       t.reaped = t.shed = 0;
     }
     // good and bad years come in runs: this year's weather owes something to last year's
-    const draw = Math.min(1.2, 0.8 + 0.03 * lvl(s, 'harvests') + rnd(s) * 0.35);
+    const draw = Math.min(1.2, 0.8 + rnd(s) * 0.35);
     s.yieldBase = +(s.yieldBase == null ? draw : 0.55 * draw + 0.45 * s.yieldBase).toFixed(3);
     s.yearYield = +(s.yieldBase * climateFx(s, 'yield')).toFixed(2);
     dearthYear(s);
     if (s.clans.some((c) => c.techs.farming) && s.yearYield >= 1.15) log(s, 'A kind spring. The crops stand thick and it will be a good harvest.', 'farm');
   }
-  if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 * climateFx(s, 'blight') * (1 - 0.15 * lvl(s, 'harvests')) && !(s.blightYear === Math.floor(s.tick / YEAR))) {
+  if (se === 1 && s.clans.some((c) => c.techs.farming) && rnd(s) < 0.06 * climateFx(s, 'blight') && !(s.blightYear === Math.floor(s.tick / YEAR))) {
     s.blightYear = Math.floor(s.tick / YEAR);
     s.yearYield = +((s.yearYield ?? 1) * 0.55).toFixed(2);
-    log(s, 'Blight. A rust spread through the fields and much of this year\'s grain is lost.', 'farm');
+    // Bountiful years may keep the rust off the spirit's own fields
+    const hv = lvl(s, 'harvests');
+    s.blightSpare = hv && rnd(s) < 0.15 * hv ? s.blightYear : null;
+    log(s, `Blight. A rust spread through the fields and much of this year's grain is lost.${s.blightSpare != null ? ' Only the fields of your own people stand clean.' : ''}`, 'farm');
   }
-  if (se === 1 && rnd(s) < 0.14 * climateFx(s, 'drought') * (1 - 0.15 * lvl(s, 'rains'))) {
-    s.weather = { kind: 'drought', until: s.tick + Math.floor(DAY * 1.5) };
-    log(s, `Drought. No rain has fallen on ${main.name} for weeks and the berries are shrivelling.`, 'weather');
-  } else if (se === 3 && rnd(s) < 0.18 * climateFx(s, 'harsh') * (1 - 0.1 * lvl(s, 'rains'))) {
-    s.weather = { kind: 'harsh', until: s.tick + DAY };
-    log(s, 'A harsh winter. Snow lies deep and the cold is bitter.', 'weather');
+  const rl = lvl(s, 'rains');
+  if (se === 1 && rnd(s) < 0.14 * climateFx(s, 'drought')) {
+    s.weather = { kind: 'drought', until: s.tick + Math.floor(DAY * 1.5), spare: !!rl && rnd(s) < 0.15 * rl };
+    log(s, s.weather.spare ? 'Drought. No rain has fallen in the lands around for weeks, but gentle rains still come to your own people.' : `Drought. No rain has fallen on ${main.name} for weeks and the berries are shrivelling.`, 'weather');
+  } else if (se === 3 && rnd(s) < 0.18 * climateFx(s, 'harsh')) {
+    s.weather = { kind: 'harsh', until: s.tick + DAY, spare: !!rl && rnd(s) < 0.1 * rl };
+    log(s, s.weather.spare ? 'A harsh winter in the lands around, but your own people are spared the worst of it.' : 'A harsh winter. Snow lies deep and the cold is bitter.', 'weather');
   }
   if (se === 0 && s.floodYear !== Math.floor(s.tick / YEAR)) {
     s.floodYear = Math.floor(s.tick / YEAR);
@@ -11115,8 +11133,13 @@ function seasonWeather(s) {
 
 // The harvest of a place: the year's weather everywhere, what the rain did in its own country this
 // year (one valley floods while the next is fine), and any dearth upon its land.
-function yieldAt(s, x, y) {
+function yieldAt(s, x, y, c) {
   let f = s.yearYield ?? 1;
+  const hv = mlvl(s, c, 'harvests');
+  if (hv) {
+    f *= 1 + 0.03 * hv; // every harvest of the spirit's own people a little better
+    if (s.blightSpare != null && s.blightSpare === s.blightYear && s.blightYear === Math.floor(s.tick / YEAR)) f /= 0.55; // the blight passed them by
+  }
   if (!s.dearths) return f;
   const yr = Math.floor(s.tick / YEAR);
   f *= 0.82 + 0.36 * smooth(x / 55 + yr * 7.3, y / 55 + yr * 3.1, 91); // this year's local luck, +-18%
@@ -11136,8 +11159,10 @@ function dearthYear(s) {
   // each farming country has its own chance, so a world of many farms sees more of them; a country
   // already in dearth is not struck again on top of it
   const farms = s.settlements.filter((t) => t.pop >= 15 && !t.nomad && !t.steppe && clanOfSt(s, t).techs.farming && !dearAt(s, t));
-  if (!farms.length || rnd(s) > 1 - Math.pow(1 - DEARTH_P * climateFx(s, 'drought') * (1 - 0.15 * lvl(s, 'rains')), farms.length)) return;
-  const at = pick(s, farms);
+  if (!farms.length) return;
+  const pOf = (t) => DEARTH_P * climateFx(s, 'drought') * (1 - 0.15 * mlvl(s, clanOfSt(s, t), 'rains'));
+  if (rnd(s) > 1 - farms.reduce((q, t) => q * (1 - pOf(t)), 1)) return;
+  const at = lvl(s, 'rains') ? pickBy(s, farms, pOf) : pick(s, farms);
   const years = 1 + Math.floor(rnd(s) * 3);
   const d = { x: at.x, y: at.y, r: 35 + rnd(s) * 35, f: +(0.4 + rnd(s) * 0.25).toFixed(2), until: s.tick + years * YEAR - DAY, at: at.id, years: 1 };
   s.dearths.push(d);
@@ -11379,7 +11404,7 @@ function dailyEvents(s) {
     // in a peopled land nobody comes from nowhere: someone moves only to marry, or to a place known to eat well
     const real = s.peopled;
     let joinChance = real ? (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.002 : 0) : 0.003 + (lonely.length ? 0.035 : 0) + (st.food / st.pop > 8 ? 0.004 : 0);
-    joinChance *= Math.pow(1.4, lvl(s, 'wanderers'));
+    joinChance *= Math.pow(1.4, mlvl(s, clanOfSt(s, st), 'wanderers'));
     if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
     const k = st.nomad ? 0 : crowdOf(s, st);
@@ -11440,7 +11465,7 @@ function dailyEvents(s) {
     const a = ageYears(s, p);
     if (a < 16 || a > 45) continue;
     const kx = clanOfSt(s, st);
-    let chance = CONCEIVE * fertile * Math.pow(1.15, lvl(s, 'hearths')) * fxOf(kx).birth;
+    let chance = CONCEIVE * fertile * Math.pow(1.15, mlvl(s, kx, 'hearths')) * fxOf(kx).birth;
     if (a > 40) chance *= 0.3;
     else if (a > 35) chance *= 0.65;
     if (foodPer < 3) chance *= 0.25; // hungry women conceive less
@@ -11476,7 +11501,7 @@ function dailyEvents(s) {
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     if (a < 14 && p.foster === 0) h *= 1.4; // nobody's child
-    h *= Math.pow(0.85, lvl(s, 'health'));
+    h *= Math.pow(0.85, mlvl(s, kx, 'health'));
     // a big place's fouled water and dirt kill more of everyone, the young above all, until it has
     // wells and aqueducts (its crowd diseases are counted on their own)
     const uf = urbanF.get(p.settle) || 1;
@@ -11590,10 +11615,12 @@ function dailyEvents(s) {
   // deer come near each place as often as the game around it allows
   const hunting = s.settlements.filter((t) => t.pop && canHunt(clanOfSt(s, t)));
   if (!hunting.length) {
-    if (s.deer.length - herdDeer(s) < 6 + 3 * lvl(s, 'game') && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
+    if (s.deer.length - herdDeer(s) < 6 && rnd(s) < (seasonOf(s) === 3 ? 0.1 : 0.5)) spawnDeer(s);
   } else
-    for (const st of hunting)
-      if (s.deer.length - herdDeer(s) < 6 + 3 * lvl(s, 'game') + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * lvl(s, 'game'))) spawnDeer(s, st);
+    for (const st of hunting) {
+      const g = mlvl(s, clanOfSt(s, st), 'game'); // more deer only round the spirit's own people
+      if (s.deer.length - herdDeer(s) < 6 + 3 * g + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * g)) spawnDeer(s, st);
+    }
   seasonWeather(s);
   disasterDay(s);
   refugeeDay(s);
@@ -13030,16 +13057,19 @@ function step(s) {
     const own = ownerGrid(s);
     const soil = soilOf(s);
     const land = landOwner(s), by = new Map(), over = OVERRIPE[seasonOf(s)];
+    // blessings on the land reach only the spirit's own people's land
+    const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
+    const spareDry = wx === 'drought' && s.weather.spare;
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
-      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * K * rain * (1 + 0.3 * lvl(s, 'fertile')) * own.fx(i).regrow * (0.5 + soil[i])) {
+      if (t === T.BUSH && s.res[i] < 5 && hash(i, s.tick, 3) < 0.012 * K * (spareDry && mine(i) ? rain * 4 : rain) * (1 + (fl && mine(i) ? 0.3 * fl : 0)) * own.fx(i).regrow * (0.5 + soil[i])) {
         s.res[i]++;
         s.dirty.push(i);
       } else if (t === T.WATER) {
-        growFish(s, i, K);
+        growFish(s, i, K, wl && mine(i) ? wl : 0);
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * rain * (1 + 0.25 * lvl(s, 'soil')) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * (1 + (sl && mine(i) ? 0.25 * sl : 0)) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
       } else if (t === T.FIELD && s.res[i] >= 100) {
         // ripe grain left standing spoils, and the place it belongs to needs hands to cut it
@@ -13047,7 +13077,7 @@ function step(s) {
         if (r >= 200) {
           s.res[i] = 0; // all of it lost: the stubble waits to be sown again
           s.dirty.push(i);
-          if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * yieldAt(s, i % W, (i / W) | 0), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
+          if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * yieldAt(s, i % W, (i / W) | 0, clanOfSt(s, s.settlements[o - 1])), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
           continue;
         }
         if (r >= 140 && r - over * K < 140) s.dirty.push(i);
@@ -13066,7 +13096,7 @@ function step(s) {
     const c = clanOfSt(s, st);
     const potless = (c.techs.pottery && (st.pots || 0) < st.pop * 0.3 ? 1.5 : 1) * (st.salted ? 0.85 : 1); // nothing to keep it in; salt keeps it
     const before = st.food;
-    const caves = Math.pow(0.8, lvl(s, 'caves'));
+    const caves = Math.pow(0.8, mlvl(s, c, 'caves'));
     const grain = Math.min(st.food, st.grain || 0);
     // dry grain keeps for years in a granary, less well in pots, worst in a heap (rats and damp)
     st.grain = grain * (1 - (0.02 * (st.granary ? 0.2 : (st.pots || 0) >= st.pop * 0.3 ? 0.5 : 1) * caves) / DAY);
@@ -13087,17 +13117,18 @@ function step(s) {
     const K = STRIDE;
     const asleep = p.task && p.task.asleep;
     const kx = kp(s, p);
+    const harshP = harsh && wxFor(s, kx) === 'harsh'; // Gentle rains may spare the spirit's own people
     const home = stOf(s, p);
     const lit = kx.techs.fire && home.wood >= 1; // no firewood, no fire
     // without enough clothes the warmth hide working and sewing give is lost
     const cold = kx.techs.hides && (home.clothes || 0) < home.pop * 0.5 ? Math.min(1, fxOf(kx).cold * 2.5) : fxOf(kx).cold;
     // small children eat less: about half at two, a grown share from ten
     const small = s.tick - p.born < YEAR * 10 ? 0.45 + 0.055 * ageYears(s, p) : 1;
-    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harsh ? 1.3 : 1.12) : 1) * K * small;
+    p.hunger -= (asleep ? 0.06 : 0.12) * (winter ? (harshP ? 1.3 : 1.12) : 1) * K * small;
     // winter nights: a roof and a fire keep the cold out
     if (asleep && winter && lit) {
       const a = ageYears(s, p);
-      p.health -= 0.012 * K * cold * (harsh ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
+      p.health -= 0.012 * K * cold * (harshP ? 2.5 : 1) * (p.home || (kx.techs.shelter && stOf(s, p).nomad) ? 0.2 : 1) * (a < 5 || a > 55 ? 2 : 1);
       if (p.health <= 0) {
         die(s, p, 'the winter cold');
         continue;
@@ -13105,7 +13136,7 @@ function step(s) {
     }
     // without fire, nights are cold; clothing helps
     if (asleep && !lit) {
-      p.health -= 0.03 * K * cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harsh ? 2.5 : 1.6) : 1);
+      p.health -= 0.03 * K * cold * (ageYears(s, p) < 5 || ageYears(s, p) > 55 ? 2 : 1) * (winter ? (harshP ? 2.5 : 1.6) : 1);
       if (p.health <= 0) {
         die(s, p, 'the cold');
         continue;
@@ -13187,9 +13218,10 @@ function advance(s, now = Date.now(), maxTicks = Infinity) {
 }
 
 const upgradeCost = (s, u) => Math.round(u.base * Math.pow(u.growth || UPGRADE_GROWTH, lvl(s, u.id)));
-// a great blessing waits until some people has reached its age
+// a great blessing waits until the spirit's own people has reached its age (one already given stays open)
 const worldEra = (s) => livingClans(s).reduce((n, c) => Math.max(n, clanEra(c)), 0);
-const upgradeOpen = (s, u) => !u.era || worldEra(s) >= u.era;
+const mineEra = (s) => livingClans(s).reduce((n, c) => Math.max(n, isMine(c) ? clanEra(c) : 0), 0);
+const upgradeOpen = (s, u) => !u.era || lvl(s, u.id) > 0 || mineEra(s) >= u.era;
 
 function buyUpgrade(s, id) {
   const u = UPGRADES.find((x) => x.id === id);
@@ -13770,7 +13802,7 @@ function snapshot(s) {
     tech: s.clans.map(view), // one entry per tribe group
     upgrades: UPGRADES.map((u) => {
       const l = lvl(s, u.id), maxed = l >= u.max, open = upgradeOpen(s, u);
-      return { id: u.id, name: u.name, great: !!u.great, open, lock: open ? null : `Opens in the ${ERAS[u.era]} age`, level: l, max: u.max, now: l ? u.desc(l) : 'Not yet blessed', next: maxed ? null : u.desc(l + 1), cost: maxed ? null : upgradeCost(s, u), ok: open && !maxed && s.faith >= upgradeCost(s, u) };
+      return { id: u.id, name: u.name, great: !!u.great, open, lock: open ? null : `Opens when your people reach the ${ERAS[u.era]} age`, level: l, max: u.max, now: l ? u.desc(l) : 'Not yet blessed', next: maxed ? null : u.desc(l + 1), cost: maxed ? null : upgradeCost(s, u), ok: open && !maxed && s.faith >= upgradeCost(s, u) };
     }),
     rain: s.rainUntil > s.tick, fertile: s.fertilityUntil > s.tick,
     season: seasonOf(s), seasonName: SEASONS[seasonOf(s)], seasonP: (s.tick % DAY) / DAY, weather: weatherNow(s),
@@ -13886,6 +13918,8 @@ const api = {
   TICK_MS, DAY, YEAR, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
   newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, buyUpgrade, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, graveView, pickLife, ageYears,
+  _blessed: (s, c, id) => mlvl(s, c, id),
+  _upgradeOpen: (s, id) => upgradeOpen(s, UPGRADES.find((u) => u.id === id)),
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
