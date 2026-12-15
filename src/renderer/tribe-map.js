@@ -60,7 +60,8 @@ const TribeMap = (() => {
   }
   const isWater = (x, y) => (tileAt(x, y) === T.WATER ? 1 : 0);
   const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
-  const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(10, resAt(x, y)) / 10 : 1);
+  // water with 5 fish or more looks full (the game only reports fish changes below that)
+  const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(5, resAt(x, y)) / 5 : 1);
   const mix = (a, b, t) => a + (b - a) * t;
 
   // ---------- shores ----------
