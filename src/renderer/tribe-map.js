@@ -2705,12 +2705,37 @@ const TribeMap = (() => {
       ctx.fillText(lbl, lx, ly);
     }
   }
+  // the wars going on, far out: a dark red line from the attackers' seat to what they want, and what it is
+  const AIM_LABEL = { tin: 'for its tin', land: 'for its land', back: 'to win it back', tribute: 'for tribute', throne: 'for the throne', border: 'for the borderland' };
+  function drawWarAims(s, t) {
+    for (const [ca, cb, goal, , name, tx, ty, , , ax, ay] of snap.wars || []) {
+      const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty);
+      ctx.strokeStyle = 'rgba(140,30,24,0.75)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // crossed swords over the prize
+      ctx.font = '700 13px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      const lbl = `⚔ ${(snap.clans[ca - 1] || {}).name} against ${(snap.clans[cb - 1] || {}).name}, ${AIM_LABEL[goal]}`;
+      const lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 6;
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillText(lbl, lx + 1, ly + 1);
+      ctx.fillStyle = '#f4c0a8';
+      ctx.fillText(lbl, lx, ly);
+    }
+  }
   function drawWar(s, t, close) {
     if (snap.sieges && snap.sieges.length) {
       ctx.save();
       drawSieges(s, t, close);
       ctx.restore();
     }
+    if (!close) drawWarAims(s, t);
     if (!snap.raids && !snap.battles) return;
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();

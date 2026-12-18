@@ -356,6 +356,7 @@ body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 .war-bar.hidden { display: none; }
 .war-bar button { background: rgba(70, 18, 14, 0.88); border: 1px solid #c0503a; color: #ffe2c8; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
 .war-bar button:hover { background: rgba(110, 28, 20, 0.95); }
+.war-bar button.war { background: rgba(40, 24, 18, 0.85); border-color: #8a5a3a; color: #f0d8b8; }
 
 /* ---------- professions ---------- */
 .jobs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); padding: 2px 2px 0; }

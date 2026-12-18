@@ -3438,6 +3438,8 @@ function conflictDay(s) {
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
       if ((a.regent || b.regent) && dt > 0) dt *= 1.3; // a child on the throne tempts the neighbours
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
+      dt += 0.02 * (grudgeOf(rel, a) + grudgeOf(rel, b)); // old wrongs are remembered
+      if (rel.treaty && s.tick < rel.treaty.until) dt *= 0.3; // a sworn peace is kept, mostly
       // a zealous young faith does not trust unbelievers; peoples of one faith trust each other more
       if (a.faith && b.faith) {
         const fa = faithById(s, a.faith), fb = faithById(s, b.faith);
@@ -3453,16 +3455,22 @@ function conflictDay(s) {
       const score = (c, n) => n * arms(c) * rulerTemper(s, c);
       const [atk, from, to] = score(a, pa) >= score(b, pb) ? [a, A, B] : [b, B, A];
       // a state at its angriest goes to war with an army
-      if (isState(atk) && rel.t >= 0.75 && !(s.raids || []).some((r) => r.army && !r.done && r.clan === atk.id) && rnd(s) < 0.5) {
-        // a levy marches in spring and summer, after the sowing and before the harvest; an army paid in
-        // coin can march in autumn too. Out of season the quarrel waits, or a few young men raid.
-        if (campaignSeason(s, atk)) launchWar(s, atk, from, to, rel);
-        else if (rnd(s) < 0.3) launchRaid(s, atk, from, to, rel);
+      // already at war: the war's own campaigns go on (see warsDay), and young men still raid
+      if (!warBetween(s, a, b) && isState(atk) && rel.t >= 0.75 && !(s.raids || []).some((r) => r.army && !r.done && r.clan === atk.id) && rnd(s) < 0.5) {
+        // a state at its angriest declares war, with an aim. A levy marches in spring and summer, after the
+        // sowing and before the harvest; an army paid in coin can march in autumn too. Out of season the
+        // quarrel waits, or a few young men raid.
+        if (campaignSeason(s, atk)) {
+          const w = declareWar(s, atk, atk === a ? b : a, from, to, rel);
+          w.lastCamp = s.tick;
+          w.camp++;
+          launchWar(s, atk, from, s.settlements[w.target - 1], rel, w);
+        } else if (rnd(s) < 0.3) launchRaid(s, atk, from, to, rel);
       }
       else launchRaid(s, atk, from, to, rel);
     }
 }
-function launchRaid(s, c, from, to, rel) {
+function launchRaid(s, c, from, to, rel, war) {
   const men = fighters(s, from);
   const n = Math.min(men.length, Math.max(2, Math.round(from.pop * (from.steppe ? 0.3 : 0.12))));
   if (n < 2) return;
@@ -3472,7 +3480,7 @@ function launchRaid(s, c, from, to, rel) {
     p.task = { type: 'raid', raid: id, tx: to.x + (rnd(s) - 0.5) * 3, ty: to.y + (rnd(s) - 0.5) * 3 };
     p.path = null;
   }
-  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, kinds: makeup(s, c, party, false) });
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, kinds: makeup(s, c, party, false), war: war ? war.id : 0 });
   rel.truce = s.tick + DAY; // no second raid while this one is under way
   log(s, `${n} warriors of ${from.name} set out to raid ${to.name}.`, 'war');
   histCount(s, 'raids');
@@ -4885,6 +4893,9 @@ function resolveRaid(s, r) {
   else creditFight(s, def, 2, 'defender', to.name);
   rel.raids++;
   to.raided = s.tick;
+  // the beaten remember it, the more so for their dead
+  addGrudge(s, won ? cb : ca, won ? ca : cb, (r.army ? 0.15 : 0.05) + (won ? lostD : lostA) / 40);
+  warScore(s, r, (won ? 1 : -1) * (r.army ? 2 : 1), lostA);
   if (r.army) {
     if (won) warWon(s, r, from, to, ca, cb, `fell to the army of the ${ca.name} after a battle before its gates, in which ${lostD} defender${lostD === 1 ? '' : 's'} died`);
     else {
@@ -6418,6 +6429,12 @@ function diplomacyDay(s) {
     for (const p of s.people) if (p.folk === old && inClan(s, c, p)) p.folk = c.id;
     log(s, `After forty years apart, the ${c.name} speak their own tongue now, grown apart from that of the ${folkName(s, old)}.`, 'rule');
   }
+  // old wrongs fade, slowly: a grudge halves in about fourteen years
+  for (const k in s.rel) {
+    const g = s.rel[k].gr;
+    if (!g) continue;
+    for (const id in g) if ((g[id] *= 0.988) < 0.02) delete g[id];
+  }
   const states = live.filter((c) => c.techs.chiefdom && rulerOf(s, c));
   // alliances lapse: a marriage bond when both of the couple are dead, a sworn pact over the years
   for (const k in s.rel) {
@@ -6561,6 +6578,146 @@ function allyHelp(s, cb, to, ca) {
   return { n, str, names };
 }
 
+// ---- wars and what they are fought for ----
+// A ruler does not march for no reason. Each war has an aim: the tin a bronze people lacks, land for a
+// crowded people, a town taken from them that they want back, tribute from a weaker neighbour, or a
+// throne they have a claim to through a royal marriage when the other house is weak (a child on the
+// throne). A war is fought in campaigns, one a season at most, and it ends with terms: when the aim is
+// won the loser hands over the town, bows and pays, or the crown passes; when the attackers are beaten
+// twice, or the war drags on for years and eats their men, they make peace, and if beaten pay silver.
+// Peace is sworn for years. And peoples remember: a town taken, men killed, raids suffered leave a
+// grudge that fades only over generations, and a people keeps its claim to a lost town for a lifetime.
+const WAR_YEARS = 6, CLAIM_YEARS = 60;
+const AIM_WORD = { tin: 'the tin of', land: 'the land of', back: 'to win back', tribute: 'tribute from', throne: 'the throne of', border: 'the borderland of' };
+const grudgeOf = (rel, c) => (rel && rel.gr && rel.gr[c.id]) || 0;
+function addGrudge(s, holder, other, n) {
+  if (!holder || !other || holder === other) return;
+  const rel = (s.rel[relKey(holder, other)] = s.rel[relKey(holder, other)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  rel.gr = rel.gr || {};
+  rel.gr[holder.id] = Math.min(3, (rel.gr[holder.id] || 0) + n);
+}
+// a town taken from a people stays theirs in their own eyes for a lifetime
+function claimLost(s, c, t) {
+  if (!c) return;
+  c.claims = c.claims || {};
+  c.claims[t.id] = s.tick;
+}
+const claimsOn = (s, a, b) => Object.keys(a.claims || {}).map(Number).filter((id) => a.claims[id] > s.tick - YEAR * CLAIM_YEARS && s.settlements[id - 1] && s.settlements[id - 1].pop && s.settlements[id - 1].clan === b.id).map((id) => s.settlements[id - 1]);
+const warBetween = (s, a, b) => (s.wars || []).find((w) => (w.a === a.id && w.b === b.id) || (w.a === b.id && w.b === a.id));
+// what this war would be for
+function warAim(s, a, b, A, B) {
+  const rel = s.rel[relKey(a, b)] || {};
+  const seat = seatOf(s, b);
+  const pop = (c) => s.settlements.reduce((n, t) => n + (t.clan === c.id ? t.pop : 0), 0);
+  // a marriage into their ruling house, and a child (or nobody) on their throne
+  if (rel.wed && (b.regent || !rulerOf(s, b)) && seat && seat.pop) return { goal: 'throne', target: seat.id };
+  const back = claimsOn(s, a, b)[0];
+  if (back) return { goal: 'back', target: back.id };
+  if (a.techs.bronze && !a.techs.iron && !a.tinOk) {
+    const tin = s.settlements.find((t) => t.clan === b.id && t.pop && t.lodes && t.lodes.tin);
+    if (tin) return { goal: 'tin', target: tin.id };
+  }
+  const hungry = A.food / Math.max(1, A.pop) < 4 || crowdOf(s, A) > 1;
+  if (hungry && !B.nomad) return { goal: 'land', target: B.id };
+  if (pop(a) > 1.5 * pop(b) && seat && seat.pop && !b.lord) return { goal: 'tribute', target: seat.id };
+  return { goal: 'border', target: B.id };
+}
+function declareWar(s, a, b, A, B, rel) {
+  const aim = warAim(s, a, b, A, B), t = s.settlements[aim.target - 1];
+  s.wars = s.wars || [];
+  const w = { id: (s.nextWar = (s.nextWar || 0) + 1), a: a.id, b: b.id, goal: aim.goal, target: aim.target, at: s.tick, score: 0, camp: 0, lastCamp: 0, men0: menOf(s, a), lost: 0 };
+  s.wars.push(w);
+  const r = c => (c.regent ? regentOf(s, c) : rulerOf(s, c));
+  const ra = r(a);
+  const why = {
+    tin: `for the tin of ${t.name}, which their smiths cannot do without`,
+    land: `for the land around ${t.name}: their own fields no longer feed them`,
+    back: `to win back ${t.name}, which the ${b.name} took from them`,
+    tribute: `to make the ${b.name} bow and pay them tribute`,
+    throne: `to put a claimant of their own blood, by marriage, on the throne of the ${b.name} at ${t.name}`,
+    border: `over the borderlands around ${t.name}`,
+  }[aim.goal];
+  log(s, `${ra ? `${a.regent ? 'The regent' : a.rulerTitle || 'Chief'} ${ra.name} of the ${a.name}` : `The ${a.name}`} declared war on the ${b.name}, ${why}.`, 'war');
+  histMark(s, 'war', `War: the ${a.name} against the ${b.name}`);
+  return w;
+}
+const menOf = (s, c) => s.settlements.reduce((n, t) => n + (t.clan === c.id && t.pop ? fighters(s, t).length : 0), 0);
+// once a day: each war goes on, or ends
+function warsDay(s) {
+  if (!s.wars || !s.wars.length) return;
+  const live = new Set(livingClans(s).map((c) => c.id));
+  for (const w of [...s.wars]) {
+    const a = s.clans[w.a - 1], b = s.clans[w.b - 1];
+    const end = () => s.wars.splice(s.wars.indexOf(w), 1);
+    if (!live.has(w.a) || !live.has(w.b)) { end(); continue; }
+    const t = s.settlements[w.target - 1], rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+    const years = (s.tick - w.at) / YEAR;
+    // the aim is won
+    const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : t && t.clan === a.id;
+    if (won) { makePeace(s, w, a, b, 'won'); end(); continue; }
+    if (!t || !t.pop) { makePeace(s, w, a, b, 'gone'); end(); continue; }
+    const out = (s.raids || []).some((r) => !r.done && r.war === w.id);
+    // beaten twice over, worn out by the years, or the men gone: they make peace
+    const bled = w.men0 && w.lost > w.men0 * 0.35;
+    if (!out && (w.score <= -4 || years >= WAR_YEARS || bled)) { makePeace(s, w, a, b, w.score <= -4 ? 'beaten' : 'tired'); end(); continue; }
+    // winning in the field without the aim yet: the other side asks for terms and gives it up
+    if (!out && w.score >= 4 && rnd(s) < 0.25) { makePeace(s, w, a, b, 'terms'); end(); continue; }
+    // the next campaign: in the season for it, half a year after the last one came home
+    if (out || !campaignSeason(s, a) || s.tick - w.lastCamp < YEAR * 0.5 || rnd(s) > 0.5) continue;
+    const mine = s.settlements.filter((o) => o.clan === a.id && o.pop && !o.nomad);
+    if (!mine.length) continue;
+    const from = mine.reduce((x, y) => (Math.hypot(x.x - t.x, x.y - t.y) <= Math.hypot(y.x - t.x, y.y - t.y) ? x : y));
+    w.lastCamp = s.tick;
+    w.camp++;
+    launchWar(s, a, from, t, rel, w);
+  }
+}
+// the terms of peace
+function makePeace(s, w, a, b, how) {
+  const rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  const t = s.settlements[w.target - 1], years = Math.max(1, Math.round((s.tick - w.at) / YEAR));
+  const swear = 8 + Math.floor(rnd(s) * 8);
+  rel.truce = s.tick + YEAR * swear;
+  rel.treaty = { until: rel.truce, at: s.tick, by: how === 'won' || how === 'terms' ? a.id : how === 'beaten' ? b.id : 0 };
+  rel.t = Math.min(rel.t, 0.25);
+  let what = '';
+  if (how === 'won') what = { tin: `${t.name} and its tin are theirs now`, land: `${t.name} and its land are theirs now`, back: `${t.name} is theirs again`, border: `${t.name} is theirs now`, tribute: `the ${b.name} pay them tribute`, throne: `their claimant wears the crown of the ${b.name}` }[w.goal];
+  else if (how === 'terms') {
+    // beaten in the field, the other side gives up what was asked
+    if (w.goal === 'tribute' || w.goal === 'throne') {
+      b.lord = a.id;
+      b.lordSince = s.tick;
+      what = `the ${b.name}, beaten in the field, agreed to pay them tribute`;
+    } else if (t && t.pop && seatOf(s, b) !== t) {
+      claimLost(s, b, t);
+      t.clan = a.id;
+      t.conquered = { by: a.id, at: s.tick };
+      rel.taken++;
+      addGrudge(s, b, a, 0.6);
+      what = `the ${b.name}, beaten in the field, handed over ${t.name}`;
+    } else {
+      const seat = seatOf(s, b), mine = seatOf(s, a), silver = seat ? (seat.chest || 0) * 0.4 : 0;
+      if (seat && mine && silver > 0) { seat.chest -= silver; mine.chest = (mine.chest || 0) + silver; }
+      what = `the ${b.name}, beaten in the field, paid them ${Math.round(silver)} silver`;
+    }
+  } else if (how === 'beaten') {
+    const seat = seatOf(s, a), theirs = seatOf(s, b), silver = seat ? (seat.chest || 0) * 0.3 : 0;
+    if (seat && theirs && silver > 0) { seat.chest -= silver; theirs.chest = (theirs.chest || 0) + silver; }
+    addGrudge(s, a, b, 0.3);
+    what = `beaten, the ${a.name} gave up their aim${silver >= 1 ? ` and paid the ${b.name} ${Math.round(silver)} silver` : ''}`;
+  } else if (how === 'tired') what = `worn out by ${years} year${years > 1 ? 's' : ''} of war${w.lost ? ` and ${w.lost} ${w.lost === 1 ? 'man' : 'men'} lost` : ''}, the ${a.name} gave up their aim and nothing changed hands`;
+  else what = `the war had nothing left to be fought over`;
+  log(s, `Peace between the ${a.name} and the ${b.name}: ${what}. They swore to keep it ${swear} years.`, 'war');
+  histMark(s, 'war', `Peace between the ${a.name} and the ${b.name}`);
+}
+// a battle or siege of a war counts toward its end
+function warScore(s, r, n, dead) {
+  const w = r.war && (s.wars || []).find((q) => q.id === r.war);
+  if (!w) return;
+  w.score += n;
+  w.lost += dead || 0;
+}
+
 // ---- armies, sieges and tribute ----
 // States (peoples with chiefs and bronze) make war with armies, not raiding parties. The ruler calls up
 // a levy from every place near the enemy, a quarter of the men of fighting age, who leave their fields
@@ -6643,13 +6800,14 @@ function campFlux(s, r, to) {
   }
   if (n) log(s, `The army left its flux behind it: the sickness of the siege camp broke out in ${andList(near.filter((t) => t.outbreak && t.outbreak.k === 'flux').map((t) => t.name).slice(0, 4))}.`, 'hurt');
 }
-function launchWar(s, c, from, to, rel) {
-  // aim at the enemy's seat if it is within a long march, else at the nearest place
+function launchWar(s, c, from, to, rel, war) {
+  // aim at the enemy's seat if it is within a long march, else at the nearest place (a war with an aim marches on its target)
   const cb = clanOfSt(s, to), seat = seatOf(s, cb);
   const reachable = (t) => t && t.pop && Math.hypot(t.x - from.x, t.y - from.y) < 90 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, from.x, from.y));
   // a people short of tin marches on the enemy's tin; otherwise on its seat
   const tin = c.techs.bronze && !c.techs.iron && !c.tinOk ? s.settlements.find((t) => t.clan === cb.id && t.lodes && t.lodes.tin && reachable(t)) : null;
-  if (tin) to = tin;
+  if (war && reachable(to)) {} // the war's own aim
+  else if (tin) to = tin;
   else if (reachable(seat)) to = seat;
   const party = [];
   let places = 0;
@@ -6674,7 +6832,7 @@ function launchWar(s, c, from, to, rel) {
     }
   }
   party.splice(80);
-  if (party.length < 8) return launchRaid(s, c, from, to, rel);
+  if (party.length < (war ? 3 : 8)) return launchRaid(s, c, from, to, rel, war); // too few for an army: a war band (a people at war calls up what men it has)
   const id = (s.nextRaid = (s.nextRaid || 0) + 1);
   for (const p of party) {
     cancel(p);
@@ -6684,7 +6842,7 @@ function launchWar(s, c, from, to, rel) {
   }
   // with coinage and silver in the treasury, the soldiers are paid and can stay in the field
   const seat0 = seatOf(s, c), paid = !!(c.techs.coinage && seat0 && (seat0.chest || 0) > party.length * payOfSoldier(seat0) * 2);
-  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid, kinds: makeup(s, c, party, true) });
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid, kinds: makeup(s, c, party, true), war: war ? war.id : 0 });
   rel.truce = s.tick + DAY * 3;
   c.warAt = s.tick;
   const r = c.regent ? regentOf(s, c) : rulerOf(s, c);
@@ -6725,6 +6883,23 @@ function warWon(s, r, from, to, ca, cb, how) {
   rel.truce = s.tick + DAY * 8;
   const seat = seatOf(s, cb);
   const others = s.settlements.filter((t) => t.clan === cb.id && t.pop && t !== to).length;
+  if (ca.claims && ca.claims[to.id]) delete ca.claims[to.id]; // won back
+  const war = r.war && (s.wars || []).find((q) => q.id === r.war);
+  if (war && war.goal === 'throne' && to === seat) {
+    // the claimant by marriage is crowned: the two peoples are one realm
+    war.crowned = true;
+    const king = rulerOf(s, ca);
+    for (const t of s.settlements) if (t.clan === cb.id) t.clan = ca.id;
+    for (const x of livingClans(s)) if (x.lord === cb.id) x.lord = ca.id;
+    if (ca.lord === cb.id) delete ca.lord;
+    cb.ruler = null;
+    to.conquered = { by: ca.id, at: s.tick };
+    log(s, `${to.name}, seat of the ${cb.name}, ${how}${burnt ? `, and part of it burned` : ''}. ${king ? `${king.name}, whose house is joined to theirs by marriage,` : 'The ruler of the ' + ca.name} took the crown of the ${cb.name}, and the two peoples are now one realm.${led}`, 'war');
+    histMark(s, 'war', `The ${ca.name} took the throne of the ${cb.name}`);
+    return;
+  }
+  if (to === seat && others) addGrudge(s, cb, ca, 0.8);
+  else { claimLost(s, cb, to); addGrudge(s, cb, ca, 0.6); }
   if (to === seat && others) {
     // the seat falls: the whole people bows and pays tribute
     cb.lord = ca.id;
@@ -6794,6 +6969,7 @@ function siegeDay(s) {
       r.done = true;
       campFlux(s, r, to);
       r.won = true;
+      warScore(s, r, 3, r.siege.sick || 0);
       warWon(s, r, from, to, ca, cb, `yielded to the ${ca.name} after a siege of ${r.siege.day} days, its stores eaten`);
       continue;
     }
@@ -6814,6 +6990,7 @@ function siegeDay(s) {
         const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
         rel.t = Math.max(0, rel.t - 0.3);
         rel.truce = s.tick + DAY * 6;
+        warScore(s, r, -2, lost + (r.siege.sick || 0));
         log(s, `An army of the ${help.names.join(' and the ')}, allies of the ${cb.name}, came to relieve ${to.name} and drove off the besiegers. ${lost} of the ${ca.name} fell.`, 'war');
         histMark(s, 'war', `The siege of ${to.name} was relieved`);
         continue;
@@ -6845,9 +7022,11 @@ function siegeDay(s) {
         r.done = true;
         campFlux(s, r, to);
         r.won = true;
+        warScore(s, r, 3, lostA + (r.siege.sick || 0));
         warWon(s, r, from, to, ca, cb, `was stormed by the ${ca.name} after a siege of ${r.siege.day} day${r.siege.day > 1 ? 's' : ''}, with ${lostA + lostD} killed`);
         continue;
       }
+      warScore(s, r, -1, lostA);
       log(s, `The army of the ${ca.name} tried to storm the walls of ${to.name} and was thrown back. ${lostA} of them died${lostD ? `, and ${lostD} defender${lostD > 1 ? 's' : ''}` : ''}.`, 'war');
     }
     const left = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id).length;
@@ -6859,6 +7038,7 @@ function siegeDay(s) {
       r.home = true;
       const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
       rel.truce = s.tick + DAY * 2;
+      warScore(s, r, -1, r.siege.sick || 0);
       log(s, `The levy of the ${ca.name} went home to bring in the harvest, and the siege of ${to.name} was lifted. They burned what crops they could on the way.`, 'war');
       continue;
     }
@@ -6870,6 +7050,7 @@ function siegeDay(s) {
       const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
       rel.t = Math.max(0, rel.t - 0.3);
       rel.truce = s.tick + DAY * 6;
+      warScore(s, r, -2, r.siege.n0 - left);
       log(s, `The ${ca.name} gave up the siege of ${to.name} after ${r.siege.day} days and went home. ${r.siege.n0 - left} of their ${r.siege.n0} men never came back${r.siege.sick ? `, ${r.siege.sick} of them dead of sickness in the camp` : ''}.`, 'war');
       histMark(s, 'war', `The siege of ${to.name} failed`);
     }
@@ -11894,6 +12075,7 @@ function dailyEvents(s) {
   conflictDay(s);
   seaRaidDay(s);
   siegeDay(s);
+  warsDay(s);
   tributeDay(s);
   rejoinDay(s);
   fuseBands(s);
@@ -12424,12 +12606,14 @@ function splitAt(s, st) {
 }
 
 function splitSettlements(s) {
+  // at most forty living places (ruins do not count: deserted or sacked land can be settled again)
+  let liveN = s.settlements.reduce((n, t) => n + (t.pop ? 1 : 0), 0);
   for (const st of [...s.settlements]) {
     if (st.nomad) continue;
     // a place splits when it outgrows itself, or when its land can't feed everyone
     // villages split when their land can't feed everyone; towns and cities live on grain from the villages
     const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1 && st.tierName !== 'town' && st.tierName !== 'city';
-    if ((st.pop < splitAt(s, st) && !landless) || s.settlements.length >= 40) continue;
+    if ((st.pop < splitAt(s, st) && !landless) || liveN >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
     const couples = s.people.filter((p) => p.settle === st.id && p.sex === 'f' && p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 34);
@@ -12469,6 +12653,7 @@ function splitSettlements(s) {
     const clan = nearest > Math.max(45, ruleReach(s.clans[st.clan - 1]) - 20) || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
     if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
     const nu = foundSettlement(s, best.x, best.y, clan.id, st.id);
+    liveN++;
     const take = Math.min(st.food * 0.3, group.size * 12);
     st.food -= take;
     nu.food = take;
@@ -14105,6 +14290,8 @@ function snapshot(s) {
     })(),
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1], as = r.siege.assault; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day, as && s.tick < as.until ? as.a : null, as && s.tick < as.until && as.rams ? 1 : 0, +Math.min(1, t.food / Math.max(1, t.pop * 12)).toFixed(2), t.name, r.clan, ringOf(t)]; }),
+    // wars going on: attackers, defenders, aim, target place id, its name, x, y, years, how it stands, the attackers' seat x, y
+    wars: (s.wars || []).map((w) => { const tg = s.settlements[w.target - 1], st = seatOf(s, s.clans[w.a - 1]) || tg; return [w.a, w.b, w.goal, w.target, tg.name, tg.x, tg.y, +((s.tick - w.at) / YEAR).toFixed(1), w.score, st.x, st.y]; }),
     fallen: (s.fallen || []).map((f) => [f[0], f[1], f[2], f[3], +((s.tick - f[4]) / DAY).toFixed(2), f[5]]),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
     // battles: x, y, state (1 fighting, 2 the attackers won, 3 they lost), id, stage (0 forming, 1 volleys, 2 the lines meet, 3 rout),
@@ -14259,6 +14446,8 @@ const api = {
   _onRoad: (s, x, y) => onRoad(s, x, y),
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
+  _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
+  _warsDay: (s) => warsDay(s),
   _war: (s, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _collapse: (s, c) => { const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad); return collapse(s, c, mine, seatOf(s, c), ["climate", "hunger", "unrest"]); },
   _captives: (s, to, home, c, n) => takeCaptives(s, to, home, c, n),

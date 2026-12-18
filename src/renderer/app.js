@@ -124,6 +124,9 @@ function renderWarBar(snap) {
   const list = [];
   for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `⚔ Battle at ${b[11]}: ${b[9]} against ${b[10]}, ${STAGE_WORD[b[4]]}. Watch` });
   for (const g of snap.sieges || []) if (g[7]) list.push({ x: g[0], y: g[1], text: `⚔ Siege of ${g[7]}, day ${g[3]}${g[4] != null ? ': they storm the walls' : `, stores ${Math.round(g[6] * 100)}%`}. Watch` });
+  const AIM = { tin: (n) => `for the tin of ${n}`, land: (n) => `for the land of ${n}`, back: (n) => `to win back ${n}`, tribute: () => 'for tribute', throne: (n) => `for the throne at ${n}`, border: (n) => `over ${n}` };
+  const clanName = (id) => ((snap.clans || [])[id - 1] || {}).name || '?';
+  for (const w of snap.wars || []) if (list.length < 3) list.push({ x: w[5], y: w[6], war: true, text: `War: the ${clanName(w[0])} against the ${clanName(w[1])}, ${AIM[w[2]](w[4])}, year ${Math.floor(w[7]) + 1}${w[8] > 0 ? ', going their way' : w[8] < 0 ? ', going badly for them' : ''}. Show` });
   const key = list.map((w) => w.text).join('|');
   if (key === warKey) return;
   warKey = key;
@@ -133,7 +136,8 @@ function renderWarBar(snap) {
   for (const w of list.slice(0, 3)) {
     const b = document.createElement('button');
     b.textContent = w.text;
-    b.addEventListener('click', () => TribeMap.zoomTo('people', w.x, w.y));
+    if (w.war) b.className = 'war';
+    b.addEventListener('click', () => TribeMap.zoomTo(w.war ? 'settlements' : 'people', w.x, w.y));
     bar.appendChild(b);
   }
 }
