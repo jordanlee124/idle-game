@@ -351,6 +351,12 @@ body.widget.w-flash { animation: wflash 1.2s ease-in-out 4; }
 .season-badge.spring #season { color: #a8d878; }
 .season-badge.summer #season { color: #f0d060; }
 
+/* battles and sieges going on: a button each that takes the view there */
+.war-bar { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.war-bar.hidden { display: none; }
+.war-bar button { background: rgba(70, 18, 14, 0.88); border: 1px solid #c0503a; color: #ffe2c8; border-radius: 8px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+.war-bar button:hover { background: rgba(110, 28, 20, 0.95); }
+
 /* ---------- professions ---------- */
 .jobs { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); padding: 2px 2px 0; }
 .jobs:empty { display: none; }

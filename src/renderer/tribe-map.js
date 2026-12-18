@@ -889,6 +889,182 @@ const TribeMap = (() => {
   }
 
   const CARRY_COL = { loot: '#e8c048', wood: '#8a5a2b', food: '#d8434e', tools: '#9aa0a8', hides: '#a8784a', clothes: '#d88a6a', pots: '#b0603a', ore: '#6a6a72', stone: '#b8b2a4' };
+  // ---- men at war: what each carries, on foot or mounted ----
+  // kinds as the simulation sends them, one more than its own codes: 1 axe or club, 2 spear, 3 bow,
+  // 4 horseman, 5 man-at-arms, 6 crossbow, 7 knight, 8 horse archer
+  const MOUNTED = new Set([4, 7, 8]);
+  const HORSE_COAT = ['#6a4128', '#8a5430', '#3a2a20', '#9a9088', '#5a3a26'];
+  let battleMap = new Map(), shooters = [];
+  // where a man in a battle should face: the other line
+  function foeDir(pr, x, y) {
+    const B = pr[16] ? battleMap.get(pr[16]) : null;
+    if (!B) return null;
+    const atk = pr[6] === 'raid';
+    const ex = atk ? B[0] : B[5], ey = atk ? B[1] : B[6];
+    const l = Math.hypot(ex - x, ey - y) || 1;
+    return { dx: (ex - x) / l, dy: (ey - y) / l, B, atk, d: l };
+  }
+  function drawMount(px, py, r, dx, dy, t, id, moving, coat) {
+    const a = Math.atan2(dy, dx);
+    ctx.save();
+    ctx.translate(px, py + r * 0.55);
+    ctx.rotate(a);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath(); ctx.ellipse(r * 0.2, r * 0.35, r * 1.5, r * 0.6, 0, 0, Math.PI * 2); ctx.fill();
+    // legs, swinging at a trot
+    const leg = HORSE_COAT[Math.floor(h(id, 31) * HORSE_COAT.length)];
+    ctx.strokeStyle = '#2a1c12';
+    ctx.lineWidth = Math.max(1, r * 0.16);
+    ctx.beginPath();
+    for (const [lx, ph] of [[0.85, 0], [0.55, Math.PI], [-0.65, Math.PI], [-0.95, 0]]) {
+      const sw = moving ? Math.sin(t * 12 + ph + id) * r * 0.35 : 0;
+      for (const side of [-1, 1]) {
+        ctx.moveTo(lx * r, side * r * 0.38);
+        ctx.lineTo(lx * r + sw, side * r * 0.62);
+      }
+    }
+    ctx.stroke();
+    ctx.fillStyle = leg;
+    ctx.beginPath(); ctx.ellipse(0, 0, r * 1.35, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+    if (coat) {
+      // a knight's horse in a cloth of his colours
+      ctx.fillStyle = coat;
+      ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 1.1, r * 0.56, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // neck and head, and the tail behind
+    ctx.fillStyle = leg;
+    ctx.beginPath(); ctx.ellipse(r * 1.45, 0, r * 0.5, r * 0.26, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#1e140c';
+    ctx.beginPath(); ctx.ellipse(r * 1.15, 0, r * 0.32, r * 0.12, 0, 0, Math.PI * 2); ctx.fill(); // mane
+    ctx.strokeStyle = '#1e140c';
+    ctx.lineWidth = Math.max(1, r * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(-r * 1.3, 0);
+    ctx.lineTo(-r * 1.8, Math.sin(t * 3 + id) * r * 0.2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // the weapon in his hands, the band or shield in his people's colour; in a fight it moves
+  function drawArms(pr, bx, by, r, t, x, y) {
+    const id = pr[0], k = pr[15] || 2, f = foeDir(pr, x, y);
+    const stage = f ? f.B[4] : -1, fight = f && f.B[2] === 1;
+    const dx = f ? f.dx : 0.6, dy = f ? f.dy : -0.8;
+    const col = f ? clanColor(f.atk ? f.B[7] : f.B[8]) : pr[6] === 'raid' ? '#c0302a' : '#3a64a8';
+    const near = f && f.d < 3.6; // in the press at the front
+    const swing = fight && stage === 2 && near ? Math.sin(t * 9 + id * 1.7) : 0;
+    const wood = '#6e5236', metal = '#c8c4b8';
+    ctx.lineCap = 'round';
+    // a band across the chest in the side's colour
+    ctx.fillStyle = col;
+    ctx.fillRect(bx - r * 0.55, by - r * 0.05, r * 1.1, Math.max(1, r * 0.22));
+    if (k === 5 || k === 7) {
+      // mail and an iron helm
+      ctx.strokeStyle = 'rgba(150,150,150,0.9)';
+      ctx.lineWidth = Math.max(1, r * 0.16);
+      ctx.beginPath(); ctx.arc(bx, by, r * 0.92, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#8c8c90';
+      ctx.beginPath(); ctx.arc(bx, by - r * 0.3, r * 0.5, Math.PI, 0); ctx.fill();
+    }
+    const hx = bx + dx * r * 0.7, hy = by + dy * r * 0.7; // the hand that holds it, toward the enemy
+    if (k === 3 || k === 6 || k === 8) {
+      // a bow (or a crossbow), drawn and loosed in the volleys
+      const pull = fight && (stage === 1 || (stage === 2 && !near)) ? (Math.sin(t * 3 + id) + 1) / 2 : 0;
+      const nx = -dy, ny = dx;
+      ctx.strokeStyle = wood;
+      ctx.lineWidth = Math.max(1, r * 0.16);
+      ctx.beginPath();
+      if (k === 6) {
+        ctx.moveTo(bx - dx * r * 0.3, by - dy * r * 0.3);
+        ctx.lineTo(hx + dx * r * 0.6, hy + dy * r * 0.6);
+        ctx.moveTo(hx + dx * r * 0.5 - nx * r * 0.6, hy + dy * r * 0.5 - ny * r * 0.6);
+        ctx.lineTo(hx + dx * r * 0.5 + nx * r * 0.6, hy + dy * r * 0.5 + ny * r * 0.6);
+      } else {
+        const c0 = Math.atan2(dy, dx);
+        ctx.arc(hx - dx * r * 0.2, hy - dy * r * 0.2, r * 0.85, c0 - 1.1, c0 + 1.1);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(230,220,200,0.9)';
+      ctx.lineWidth = Math.max(0.6, r * 0.06);
+      ctx.beginPath();
+      const sx0 = hx - dx * r * (0.2 + pull * 0.55), sy0 = hy - dy * r * (0.2 + pull * 0.55);
+      ctx.moveTo(hx - dx * r * 0.2 + Math.cos(Math.atan2(dy, dx) - 1.1) * r * 0.85, hy - dy * r * 0.2 + Math.sin(Math.atan2(dy, dx) - 1.1) * r * 0.85);
+      ctx.lineTo(sx0, sy0);
+      ctx.lineTo(hx - dx * r * 0.2 + Math.cos(Math.atan2(dy, dx) + 1.1) * r * 0.85, hy - dy * r * 0.2 + Math.sin(Math.atan2(dy, dx) + 1.1) * r * 0.85);
+      ctx.stroke();
+      if (f && fight) shooters.push({ x, y, id, B: f.B, atk: f.atk, k });
+    } else if (k === 7) {
+      // a knight's lance, couched and pointing at the enemy, and a shield on the other arm
+      const L = r * 3.4, push = swing * r * 0.5;
+      ctx.strokeStyle = '#7a5a36';
+      ctx.lineWidth = Math.max(1.2, r * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(bx - dx * r * 0.8, by - dy * r * 0.8);
+      ctx.lineTo(bx + dx * (L + push), by + dy * (L + push));
+      ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(bx - dy * r * 0.8, by + dx * r * 0.8, r * 0.42, 0, Math.PI * 2); ctx.fill();
+    } else {
+      // a spear, an axe or a sword: thrust and swung in the press
+      const L = k === 2 || k === 4 ? r * 2.6 : r * 1.4, a0 = Math.atan2(dy, dx) - 0.9 + swing * 0.9;
+      const ex = bx + Math.cos(a0) * L + dx * swing * r * 0.4, ey = by + Math.sin(a0) * L + dy * swing * r * 0.4;
+      ctx.strokeStyle = wood;
+      ctx.lineWidth = Math.max(1, r * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(bx - Math.cos(a0) * r * 0.6, by - Math.sin(a0) * r * 0.6);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      if (k === 1) {
+        circle(ex, ey, Math.max(1, r * 0.3), '#5a4a3a'); // an axe head or a knotted club
+      } else {
+        ctx.strokeStyle = metal;
+        ctx.lineWidth = Math.max(1, r * (k === 5 ? 0.16 : 0.22));
+        ctx.beginPath();
+        ctx.moveTo(ex - Math.cos(a0) * r * 0.35, ey - Math.sin(a0) * r * 0.35);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+      if (k === 5) {
+        // a round shield in his colours
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.arc(bx - dy * r * 0.75 + dx * r * 0.3, by + dx * r * 0.75 + dy * r * 0.3, r * 0.5, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#3a2a1a';
+        ctx.lineWidth = Math.max(0.8, r * 0.08);
+        ctx.stroke();
+      }
+    }
+    ctx.lineCap = 'butt';
+  }
+  // the dead of a battle, lying where they fell, until they are carried off and buried a day later
+  function drawFallen(s, close) {
+    for (const [x, y, side, kind, age, v] of snap.fallen || []) {
+      const px = sx(x), py = sy(y);
+      if (px < -30 || py < -30 || px > W + 30 || py > H + 30) continue;
+      const al = Math.max(0, 1 - age * 0.9);
+      if (!close) {
+        if (s >= 3) circle(px, py, Math.max(0.8, s * 0.12), `rgba(60,20,16,${0.7 * al})`);
+        continue;
+      }
+      const r = 0.36 * s, a = v * 0.8 + (side ? 0.3 : -0.3);
+      ctx.save();
+      ctx.globalAlpha = al;
+      ctx.translate(px, py);
+      ctx.rotate(a);
+      ctx.fillStyle = 'rgba(110,20,14,0.45)';
+      ctx.beginPath(); ctx.ellipse(r * 0.3, r * 0.3, r * 1.5, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+      if (kind === 3 || kind === 6) {
+        // a horse down beside him
+        ctx.fillStyle = HORSE_COAT[v % HORSE_COAT.length];
+        ctx.beginPath(); ctx.ellipse(r * 0.6, -r * 1.2, r * 1.5, r * 0.55, 0.2, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = CLOTH[v % CLOTH.length];
+      ctx.beginPath(); ctx.ellipse(0, 0, r * 1.15, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
+      circle(-r * 1.1, 0, r * 0.42, SKIN[v % SKIN.length]);
+      ctx.strokeStyle = '#6e5236';
+      ctx.lineWidth = Math.max(1, r * 0.14);
+      ctx.beginPath(); ctx.moveTo(-r * 0.4, r * 0.7); ctx.lineTo(r * 1.6, -r * 0.2); ctx.stroke(); // his dropped weapon
+      ctx.restore();
+    }
+  }
   function drawPerson(pr, x, y, s, t, gt) {
     const [id, , , sex, age, carry, task, asleep, name, boat, job, sick, rank, starving, fled] = pr;
     const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : 0.36;
@@ -954,6 +1130,11 @@ const TribeMap = (() => {
     const work = task && task !== 'socialize' && task !== 'hearth' ? Math.sin(t * 10 + id) * r * 0.08 : 0;
     const bob = mv > 0.05 ? -Math.abs(Math.cos(gt.ph * Math.PI * 2)) * r * 0.09 * mv : work * (1 - mv);
     const swayX = lx * sw * r * 0.07 * mv;
+    if ((task === 'raid' || task === 'defend') && MOUNTED.has(pr[15])) {
+      // a rider: his horse under him, facing the enemy in a battle, else the way he goes
+      const f = foeDir(pr, x, y), md = f ? [f.dx, f.dy] : gt && mv > 0.05 ? [fx, fy] : [1, 0];
+      drawMount(px, py, r, md[0], md[1], t, id, mv > 0.05 || (f && f.B[4] >= 2), pr[15] === 7 ? clanColor(f ? (f.atk ? f.B[7] : f.B[8]) : 0) : null);
+    }
     circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
     const limbs = gt && r >= 2.6 && boat !== 1 && boat !== 2;
     if (limbs) {
@@ -1043,21 +1224,7 @@ const TribeMap = (() => {
       ctx.ellipse(bx, py - r * 0.55 + bob, r * 0.85, r * 0.28, 0, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (task === 'raid' || task === 'defend') {
-      // a warrior: a spear over the shoulder and a band, red for raiders and blue for defenders
-      ctx.strokeStyle = '#6e5236';
-      ctx.lineWidth = Math.max(1, r * 0.18);
-      ctx.beginPath();
-      ctx.moveTo(bx - r * 0.9, py + r * 0.9 + bob);
-      ctx.lineTo(bx + r * 1.1, py - r * 1.4 + bob);
-      ctx.stroke();
-      ctx.fillStyle = '#c8c4b8';
-      ctx.beginPath();
-      ctx.arc(bx + r * 1.1, py - r * 1.4 + bob, Math.max(1, r * 0.22), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = task === 'raid' ? '#c0302a' : '#3a64a8';
-      ctx.fillRect(bx - r * 0.55, py - r * 0.05 + bob, r * 1.1, Math.max(1, r * 0.22));
-    }
+    if (task === 'raid' || task === 'defend') drawArms(pr, bx, py + bob, r, t, x, y);
     if (carry) {
       const c = CARRY_COL[carry] || '#d8434e';
       if (job === 13) {
@@ -1977,6 +2144,15 @@ const TribeMap = (() => {
       return;
     }
     switch (kind) {
+      case 'court': { // inside the walls: a paved yard with a well or a bench, and a tub of herbs
+        for (let k = 0; k < 9; k++) rect(-w * 0.4 + (k % 3) * w * 0.27, -w * 0.4 + Math.floor(k / 3) * w * 0.27, w * 0.24, w * 0.24, k % 2 ? 'rgba(150,140,124,0.7)' : 'rgba(136,126,112,0.7)');
+        if (r(2) > 0.5) {
+          circle(w * 0.12, w * 0.1, u * 0.16, '#6e6a62');
+          circle(w * 0.12, w * 0.1, u * 0.09, '#2a3a4a');
+        } else rect(-w * 0.3, w * 0.15, w * 0.45, w * 0.1, '#7a5a3a');
+        circle(-w * 0.25, -w * 0.25, u * 0.08, '#5a8a3a');
+        break;
+      }
       case 'garden': { // beds of greens in rows
         for (let k = 0; k < 4; k++) rect(-w * 0.38, -w * 0.36 + k * w * 0.2, w * 0.76, w * 0.08, k % 2 ? 'rgba(98,140,62,0.95)' : 'rgba(126,160,70,0.95)');
         if (r(1) > 0.6) circle(w * 0.25, w * 0.25, u * 0.16, '#4f7a3a');
@@ -2193,7 +2369,7 @@ const TribeMap = (() => {
   // raids under way (a red arrow at the settlement zoom) and fights (dust and flashing blades)
   // a siege: a ring of tents and cook fires round the walls; from afar, a red ring
   function drawSieges(s, t, close) {
-    for (const [x, y, r] of snap.sieges || []) {
+    for (const [x, y, r, day, aa, rams, stores, name, , ring] of snap.sieges || []) {
       const px = sx(x), py = sy(y);
       if (!close) {
         ctx.strokeStyle = 'rgba(220,50,40,0.85)';
@@ -2204,7 +2380,78 @@ const TribeMap = (() => {
         ctx.arc(px, py, Math.max(14, r * s), 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
+        if (aa != null) circle(px + Math.cos(aa) * Math.max(14, r * s), py + Math.sin(aa) * Math.max(14, r * s), 6 + 2 * Math.sin(t * 8), 'rgba(255,90,40,0.75)'); // they storm the walls here
+        if (name) {
+          ctx.font = '700 12px Segoe UI, sans-serif';
+          ctx.textAlign = 'center';
+          const lbl = `Siege of ${name}, day ${day}, stores ${Math.round(stores * 100)}%`, ly = py - Math.max(14, r * s) - 8;
+          ctx.fillStyle = 'rgba(0,0,0,0.6)';
+          ctx.fillText(lbl, px + 1, ly + 1);
+          ctx.fillStyle = '#ffd0b0';
+          ctx.fillText(lbl, px, ly);
+        }
         continue;
+      }
+      const wr = ring || r - 2.5;
+      // fire arrows arcing over the walls from the camp now and then
+      ctx.lineCap = 'round';
+      for (let k = 0; k < 4; k++) {
+        const f = (t * 0.45 + h(k, 77)) % 1, a = h(k, Math.floor(t * 0.45 + h(k, 77)) + 31) * Math.PI * 2;
+        const x0 = x + Math.cos(a) * (wr + 2.6), y0 = y + Math.sin(a) * (wr + 2.6), x1 = x + Math.cos(a) * (wr - 1.8), y1 = y + Math.sin(a) * (wr - 1.8);
+        const qx = sx(x0 + (x1 - x0) * f), qy = sy(y0 + (y1 - y0) * f) - Math.sin(Math.PI * f) * s * 1.6;
+        circle(qx, qy, Math.max(1.2, s * 0.09), 'rgba(255,150,40,0.95)');
+        circle(qx, qy, Math.max(2, s * 0.2), 'rgba(255,120,30,0.25)');
+      }
+      if (aa != null) {
+        // the assault: ladders up the wall along one stretch, a ram at it with engines, arrows from the top
+        for (let k = -2; k <= 2; k++) {
+          const q = aa + k * 0.13, c = Math.cos(q), sn = Math.sin(q), nx = -sn, ny = c;
+          const ox = x + c * (wr + 1.1), oy = y + sn * (wr + 1.1), ix = x + c * (wr - 0.05), iy = y + sn * (wr - 0.05);
+          ctx.strokeStyle = '#7a5a36';
+          ctx.lineWidth = Math.max(1, s * 0.07);
+          ctx.beginPath();
+          for (const side of [-0.13, 0.13]) {
+            ctx.moveTo(sx(ox + nx * side), sy(oy + ny * side));
+            ctx.lineTo(sx(ix + nx * side), sy(iy + ny * side) - s * 0.5);
+          }
+          for (let j = 1; j < 5; j++) {
+            const f = j / 5, lx = ox + (ix - ox) * f, ly = oy + (iy - oy) * f;
+            ctx.moveTo(sx(lx - nx * 0.13), sy(ly - ny * 0.13) - s * 0.5 * f);
+            ctx.lineTo(sx(lx + nx * 0.13), sy(ly + ny * 0.13) - s * 0.5 * f);
+          }
+          ctx.stroke();
+        }
+        if (rams) {
+          const c = Math.cos(aa + 0.4), sn = Math.sin(aa + 0.4), d = wr + 0.9 + Math.max(0, Math.sin(t * 3)) * 0.25;
+          ctx.save();
+          ctx.translate(sx(x + c * d), sy(y + sn * d));
+          ctx.rotate(aa + 0.4 + Math.PI);
+          ctx.fillStyle = '#5a3e24';
+          ctx.fillRect(-s * 0.7, -s * 0.4, s * 1.4, s * 0.8);
+          ctx.fillStyle = '#8a6a42';
+          ctx.fillRect(-s * 0.2, -s * 0.12, s * 1.2, s * 0.24);
+          ctx.restore();
+        }
+        ctx.strokeStyle = '#3a2a1a';
+        ctx.lineWidth = Math.max(1, s * 0.05);
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const f = (t * 1.1 + h(k, 91)) % 1, q = aa + (h(k, 92) - 0.5) * 0.8;
+          const d = wr + f * 2.2, qx = sx(x + Math.cos(q) * d), qy = sy(y + Math.sin(q) * d) - (1 - f) * s * 0.5;
+          ctx.moveTo(qx, qy);
+          ctx.lineTo(qx + Math.cos(q) * s * 0.35, qy + Math.sin(q) * s * 0.35);
+        }
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
+      if (name && s >= CLOSE) {
+        ctx.font = `700 ${Math.round(Math.max(11, s * 0.42))}px Segoe UI, sans-serif`;
+        ctx.textAlign = 'center';
+        const lbl = `Siege of ${name}, day ${day}: stores ${Math.round(stores * 100)}%${aa != null ? ', they storm the walls' : ''}`, ly = py - (r + 2.2) * s;
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(lbl, px + 1, ly + 1);
+        ctx.fillStyle = '#ffd0b0';
+        ctx.fillText(lbl, px, ly);
       }
       const n = Math.max(10, Math.round(r * 3));
       for (let k = 0; k < n; k++) {
@@ -2222,6 +2469,162 @@ const TribeMap = (() => {
         ctx.fill();
         ctx.stroke();
       }
+    }
+  }
+  // A battle on the ground: two lines in their peoples' colours, the dust and glint of the press where
+  // they meet, arrows arcing over in the volleys, banners behind each line with the men still standing,
+  // and the beaten side scattering. Far out, each side is a block that shrinks as its men fall.
+  function drawBattle(B, s, t, close) {
+    const [x, y, state, bid, stage, ax, ay, ac, dc, an, dn, name, ground, aWon] = B;
+    const L = Math.hypot(ax - x, ay - y) || 1, fx = (ax - x) / L, fy = (ay - y) / L, nx = -fy, ny = fx; // defenders toward attackers, and along the front
+    const mx = (x + ax) / 2, my = (y + ay) / 2;
+    const wide = (n) => (Math.min(16, Math.max(6, Math.ceil(Math.sqrt(Math.max(1, n) * 3)))) * 0.6) / 2;
+    const fw = Math.max(wide(an), wide(dn));
+    const live = state === 1;
+    if (!close) {
+      const sides = [[x, y, dn, dc, -1, live && stage === 3 && aWon], [ax, ay, an, ac, 1, live && stage === 3 && !aWon]];
+      for (const [cx, cy, n, c, dir, broken] of sides) {
+        if (n <= 0 || !live) continue;
+        const px = sx(cx), py = sy(cy), bw = Math.max(9, wide(n) * 2 * s), bd = Math.max(5, Math.min(14, Math.ceil(n / 12) * 0.55 * s + 3));
+        if (px < -60 || py < -60 || px > W + 60 || py > H + 60) continue;
+        const col = clanColor(c);
+        if (broken) {
+          // the line has broken: men running in every direction away from the fight
+          for (let k = 0; k < Math.min(30, n); k++) {
+            const a = Math.atan2(fy * dir, fx * dir) + (h(bid, k) - 0.5) * 1.6, run = ((t * 0.6 + h(bid, k + 40)) % 1) * Math.max(14, bw);
+            circle(px + Math.cos(a) * run, py + Math.sin(a) * run, Math.max(1.6, s * 0.18), col);
+          }
+          continue;
+        }
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(Math.atan2(ny, nx));
+        ctx.fillStyle = 'rgba(20,14,10,0.7)';
+        ctx.fillRect(-bw / 2 - 1.5, -bd / 2 - 1.5, bw + 3, bd + 3);
+        ctx.fillStyle = col;
+        ctx.fillRect(-bw / 2, -bd / 2, bw, bd);
+        // ranks
+        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let k = 1; k * 3.5 < bw; k++) {
+          ctx.moveTo(-bw / 2 + k * 3.5, -bd / 2);
+          ctx.lineTo(-bw / 2 + k * 3.5, bd / 2);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (live) {
+        const px = sx(mx), py = sy(my), fwp = Math.max(9, fw * 2 * s);
+        circle(px, py, fwp * (0.9 + 0.15 * Math.sin(t * 4)), 'rgba(220,60,40,0.16)'); // a red glow to catch the eye
+        if (stage === 2) {
+          // the press: dust and flashes where the lines meet
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(Math.atan2(ny, nx));
+          for (let k = 0; k < 7; k++) circle((h(bid, k) - 0.5) * fwp + Math.sin(t * 2 + k) * 2, Math.cos(t * 1.7 + k) * 2, 3 + 2.5 * h(bid, k + 9) + Math.sin(t * 3 + k), 'rgba(205,185,150,0.45)');
+          for (let k = 0; k < 4; k++) if (Math.sin(t * 11 + k * 2.3) > 0.4) circle((h(k, Math.floor(t * 5)) - 0.5) * fwp, (h(k + 7, Math.floor(t * 5)) - 0.5) * 3, 1.6, '#fff4d8');
+          ctx.restore();
+        } else if (stage === 1) {
+          // arrows arcing over from one line to the other
+          ctx.strokeStyle = 'rgba(40,30,20,0.85)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const f = (t * 0.9 + h(bid, k)) % 1, from = k % 2 ? [ax, ay] : [x, y], to = k % 2 ? [x, y] : [ax, ay], off = (h(bid, k + 20) - 0.5) * fw * 2;
+            const qx = sx(from[0] + (to[0] - from[0]) * f + nx * off), qy = sy(from[1] + (to[1] - from[1]) * f + ny * off) - Math.sin(Math.PI * f) * 10;
+            ctx.moveTo(qx, qy);
+            ctx.lineTo(qx + (to[0] - from[0]) * 1.2, qy + (to[1] - from[1]) * 1.2 - Math.cos(Math.PI * f) * 3);
+          }
+          ctx.stroke();
+        }
+        // what it is, and how it stands
+        ctx.font = '700 12px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        const lbl = `⚔ ${name}  ${an} against ${dn}`;
+        const ly = py - Math.max(16, fw * s + 12);
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(lbl, px + 1, ly + 1);
+        ctx.fillStyle = '#ffe0c0';
+        ctx.fillText(lbl, px, ly);
+      }
+      return;
+    }
+    if (!live) return;
+    // close: dust over the press, blades catching the light all along the front
+    const fwp = fw * s;
+    if (stage === 2) {
+      for (let k = 0; k < 14; k++) {
+        const along = (h(bid, k) - 0.5) * 2 * fw, wob = Math.sin(t * 1.3 + k * 2) * 0.3;
+        circle(sx(mx + nx * along + fx * wob), sy(my + ny * along + fy * wob) - s * 0.3, s * (0.7 + 0.3 * Math.sin(t + k)), 'rgba(196,176,140,0.22)');
+      }
+      ctx.strokeStyle = 'rgba(255,245,210,0.95)';
+      ctx.lineWidth = Math.max(1.5, s * 0.08);
+      ctx.beginPath();
+      for (let k = 0; k < 10; k++) {
+        if (Math.sin(t * 13 + k * 3.1) < 0) continue;
+        const along = (h(k, Math.floor(t * 6) + bid) - 0.5) * 2 * fw, gx = sx(mx + nx * along), gy = sy(my + ny * along) - s * 0.4;
+        ctx.moveTo(gx - s * 0.2, gy - s * 0.2);
+        ctx.lineTo(gx + s * 0.2, gy + s * 0.2);
+        ctx.moveTo(gx + s * 0.2, gy - s * 0.2);
+        ctx.lineTo(gx - s * 0.2, gy + s * 0.2);
+      }
+      ctx.stroke();
+    }
+    if (stage === 3) {
+      // the beaten run, kicking up dust
+      const [rx, ry] = aWon ? [x, y] : [ax, ay];
+      for (let k = 0; k < 8; k++) circle(sx(rx + nx * (h(bid, k) - 0.5) * 2 * fw - (aWon ? -fx : fx) * ((t * 0.8 + h(bid, k + 5)) % 1) * 3), sy(ry + ny * (h(bid, k) - 0.5) * 2 * fw - (aWon ? -fy : fy) * ((t * 0.8 + h(bid, k + 5)) % 1) * 3), s * 0.6, 'rgba(196,176,140,0.2)');
+    }
+    // arrows in flight from every bowman, at the other line
+    ctx.lineCap = 'round';
+    for (const sh of shooters) {
+      if (sh.B[3] !== bid || !(stage === 1 || stage === 2)) continue;
+      const [tx, ty] = sh.atk ? [x, y] : [ax, ay];
+      for (let k = 0; k < (stage === 1 ? 2 : 1); k++) {
+        const f = (t * (sh.k === 6 ? 1.4 : 0.9) + h(sh.id, k + 3)) % 1, off = (h(sh.id, k + 9) - 0.5) * 2 * fw;
+        const ex = tx + nx * off, ey = ty + ny * off, arc = (sh.k === 6 ? 0.4 : 1.4) * s;
+        const qx = sx(sh.x + (ex - sh.x) * f), qy = sy(sh.y + (ey - sh.y) * f) - Math.sin(Math.PI * f) * arc;
+        const vx = (ex - sh.x) * s, vy = (ey - sh.y) * s - Math.cos(Math.PI * f) * arc * Math.PI, vl = Math.hypot(vx, vy) || 1;
+        ctx.strokeStyle = '#3a2a1a';
+        ctx.lineWidth = Math.max(1, s * 0.05);
+        ctx.beginPath();
+        ctx.moveTo(qx - (vx / vl) * s * 0.4, qy - (vy / vl) * s * 0.4);
+        ctx.lineTo(qx, qy);
+        ctx.stroke();
+      }
+    }
+    ctx.lineCap = 'butt';
+    // a banner behind each line, with the men still standing
+    for (const [cx, cy, n, c, back] of [[x, y, dn, dc, -1], [ax, ay, an, ac, 1]]) {
+      if (n <= 0) continue;
+      const bx = sx(cx + fx * back * 2.2), by = sy(cy + fy * back * 2.2), bh = s * 1.6;
+      ctx.strokeStyle = '#3a2a1a';
+      ctx.lineWidth = Math.max(1.2, s * 0.08);
+      ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx, by - bh); ctx.stroke();
+      const fl = Math.sin(t * 4 + c) * s * 0.1;
+      ctx.fillStyle = clanColor(c);
+      ctx.beginPath();
+      ctx.moveTo(bx, by - bh);
+      ctx.lineTo(bx + s * 0.9, by - bh + s * 0.2 + fl);
+      ctx.lineTo(bx, by - bh + s * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = `700 ${Math.round(Math.max(10, s * 0.4))}px Segoe UI, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(String(n), bx + 1, by - bh - s * 0.2 + 1);
+      ctx.fillStyle = '#fff2dc';
+      ctx.fillText(String(n), bx, by - bh - s * 0.2);
+    }
+    if (fwp > 0) {
+      ctx.font = `700 ${Math.round(Math.max(11, s * 0.42))}px Segoe UI, sans-serif`;
+      ctx.textAlign = 'center';
+      const lbl = `Battle of ${name}${ground ? `, ${ground}` : ''}`, lx = sx(mx), ly = Math.min(sy(y + fy * -2.2), sy(ay + fy * 2.2), sy(y), sy(ay)) - s * 2.6;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText(lbl, lx + 1, ly + 1);
+      ctx.fillStyle = '#ffe0c0';
+      ctx.fillText(lbl, lx, ly);
     }
   }
   function drawWar(s, t, close) {
@@ -2261,7 +2664,12 @@ const TribeMap = (() => {
         ctx.fill();
       }
     }
-    for (const [x, y, state] of snap.battles || []) {
+    for (const B of snap.battles || []) {
+      if (B[3] != null) {
+        drawBattle(B, s, t, close);
+        continue;
+      }
+      const [x, y, state] = B;
       const px = sx(x), py = sy(y);
       if (close) {
         if (state === 1) {
@@ -5415,6 +5823,7 @@ const TribeMap = (() => {
         for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, true);
         drawCaravans(s, t, a);
         drawLabels(s, 1, far > 0.5);
+        drawFallen(s, false);
         drawWar(s, t, false);
         drawColumns(s, t, a);
         drawSky(s, t);
@@ -5487,6 +5896,8 @@ const TribeMap = (() => {
       if (st.woe.fest) drawFeast(st, s, t);
     }
     drawSickDoors(s, t);
+    drawFallen(s, true);
+    shooters = [];
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
     const walkers = s >= 7;
@@ -5725,6 +6136,7 @@ const TribeMap = (() => {
       gtPrev = snap && s.tick >= snap.tick && s.tick - snap.tick < 400 ? snap.tick : s.tick;
       noteTrades(s);
       noteRaids(s);
+      battleMap = new Map((s.battles || []).filter((b) => b[3] != null).map((b) => [b[3], b]));
       noteDrives(s);
       prevPos = curPos;
       curPos = new Map();
