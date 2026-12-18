@@ -1193,19 +1193,32 @@ function foodBlocks(s) {
   c.field.fill(0);
   c.shore.fill(0);
   c.fishy.fill(0);
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++) {
-      const i = y * W + x, t = s.tiles[i], b = (y >> 3) * CW + (x >> 3);
-      if (t === T.BUSH && s.res[i] > 0) c.bush[b] = 1;
-      else if (t === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0)) c.field[b] = 1;
-      else if (t === T.WATER && s.res[i] >= 2)
-        for (const [dx, dy] of NB4) {
-          const nx = x + dx, ny = y + dy;
-          if (nx < 0 || ny < 0 || nx >= W || ny >= H || s.tiles[ny * W + nx] === T.WATER) continue;
-          c.fishy[ny * W + nx] = 1;
-          c.shore[(ny >> 3) * CW + (nx >> 3)] = 1;
-        }
+  const tiles = s.tiles, res = s.res, bush = c.bush, field = c.field, shore = c.shore, fishy = c.fishy;
+  const BUSH = T.BUSH, FIELD = T.FIELD, WATER = T.WATER;
+  // a shore tile beside fished water: the tile and its 8x8 block are marked
+  const fish = (nx, ny) => {
+    const j = ny * W + nx;
+    if (tiles[j] === WATER) return;
+    fishy[j] = 1;
+    shore[(ny >> 3) * CW + (nx >> 3)] = 1;
+  };
+  for (let y = 0, i = 0; y < H; y++) {
+    const row = (y >> 3) * CW;
+    for (let x = 0; x < W; x++, i++) {
+      const t = tiles[i];
+      if (t === BUSH) {
+        if (res[i] > 0) bush[row + (x >> 3)] = 1;
+      } else if (t === FIELD) {
+        const r = res[i];
+        if (r >= 100 || r === 0) field[row + (x >> 3)] = 1;
+      } else if (t === WATER && res[i] >= 2) {
+        if (x + 1 < W) fish(x + 1, y);
+        if (x > 0) fish(x - 1, y);
+        if (y + 1 < H) fish(x, y + 1);
+        if (y > 0) fish(x, y - 1);
+      }
     }
+  }
   foodCache.set(s, c);
   return c;
 }
@@ -1482,7 +1495,7 @@ function waterMoved(s) {
 
 // A* over tiles. Without boats water is closed; with canoes it is open but costs 3x, so people
 // still walk round a lake unless rowing across saves a long way.
-let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0;
+let pfG = null, pfFrom = null, pfStamp = null, pfRun = 0, pfHF = new Float64Array(4096), pfHI = new Int32Array(4096);
 function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
   const sp = cross && (cross.b || cross.f) && !boat ? spans(s) : null; // a road may cross water narrow enough to bridge, or to keep a ferry over
   if (!pfG) {
@@ -1494,33 +1507,55 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
   const start = idx(Math.floor(x0), Math.floor(y0)), goal = idx(Math.floor(x1), Math.floor(y1));
   if (!inMap(Math.floor(x0), Math.floor(y0)) || !inMap(Math.floor(x1), Math.floor(y1))) return null; // no way to or from beyond the edge of the map
   const gx = goal % W, gy = (goal / W) | 0;
-  const heap = []; // [f, i]
+  // a binary heap kept in two flat arrays (cost, tile), so the search allocates nothing per step
+  let hn = 0;
   const push = (f, i) => {
-    heap.push([f, i]);
-    let c = heap.length - 1;
+    if (hn === pfHF.length) {
+      const nf = new Float64Array(hn * 2), ni = new Int32Array(hn * 2);
+      nf.set(pfHF);
+      ni.set(pfHI);
+      pfHF = nf;
+      pfHI = ni;
+    }
+    const hf = pfHF, hi = pfHI;
+    let c = hn++;
+    hf[c] = f;
+    hi[c] = i;
     while (c > 0) {
       const p = (c - 1) >> 1;
-      if (heap[p][0] <= heap[c][0]) break;
-      [heap[p], heap[c]] = [heap[c], heap[p]];
+      if (hf[p] <= hf[c]) break;
+      const tf = hf[p], ti = hi[p];
+      hf[p] = hf[c];
+      hi[p] = hi[c];
+      hf[c] = tf;
+      hi[c] = ti;
       c = p;
     }
   };
+  let popF = 0, popI = 0;
   const pop = () => {
-    const top = heap[0], last = heap.pop();
-    if (heap.length) {
-      heap[0] = last;
+    const hf = pfHF, hi = pfHI;
+    popF = hf[0];
+    popI = hi[0];
+    hn--;
+    if (hn) {
+      hf[0] = hf[hn];
+      hi[0] = hi[hn];
       let c = 0;
       for (;;) {
         const l = 2 * c + 1, r = l + 1;
         let m = c;
-        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
-        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+        if (l < hn && hf[l] < hf[m]) m = l;
+        if (r < hn && hf[r] < hf[m]) m = r;
         if (m === c) break;
-        [heap[m], heap[c]] = [heap[c], heap[m]];
+        const tf = hf[m], ti = hi[m];
+        hf[m] = hf[c];
+        hi[m] = hi[c];
+        hf[c] = tf;
+        hi[c] = ti;
         c = m;
       }
     }
-    return top;
   };
   const h = (i) => {
     const dx = Math.abs((i % W) - gx), dy = Math.abs(((i / W) | 0) - gy);
@@ -1531,8 +1566,9 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
   pfFrom[start] = -1;
   push(h(start), start);
   let found = false, expanded = 0;
-  while (heap.length && expanded < 25000) {
-    const [f, i] = pop();
+  while (hn && expanded < 25000) {
+    pop();
+    const f = popF, i = popI;
     if (i === goal) {
       found = true;
       break;
@@ -3382,7 +3418,23 @@ const crowdBirth = (k) => (k <= 0.7 ? 1 : Math.max(0.05, 1 - (k - 0.7) * 2.4));
 // a ceiling far above where the land stops most worlds, so the simulation stays quick on any PC
 // (1,200 people on an old-sized world; a bigger world holds as many more as it has more land)
 const SAFE_POP = +(process.env.MAX_POP || 1200);
-const roomLeft = (pop) => Math.max(0, Math.min(1, (Math.round((SAFE_POP * AREA) / 100) * 100 - pop) / 100));
+// The ceiling rises with the age the world has reached: bronze-age lands feed more than first
+// farmers', iron ploughs and towns more again, and the castle age most of all.
+const AGE_CAP = (process.env.AGE_CAP || '1,1,1,1.3,1.75,2.2').split(',').map(Number);
+const capMemo = new WeakMap();
+function popCap(s) {
+  const d = Math.floor(s.tick / DAY);
+  const m = capMemo.get(s);
+  if (m && m.d === d) return m.cap;
+  let era = 0;
+  const live = new Set();
+  for (const t of s.settlements) if (t.pop) live.add(t.clan);
+  for (const c of s.clans) if (live.has(c.id)) era = Math.max(era, clanEra(c));
+  const cap = Math.round((SAFE_POP * AREA * (AGE_CAP[Math.min(era, AGE_CAP.length - 1)] || 1)) / 100) * 100;
+  capMemo.set(s, { d, cap });
+  return cap;
+}
+const roomLeft = (s, pop) => Math.max(0, Math.min(1, (popCap(s) - pop) / 100));
 
 // ---------- conflict ----------
 // Tribe groups whose lands touch grow wary of each other, faster when they are hungry or crowded or one
@@ -8910,7 +8962,8 @@ function urbanOf(s, t) {
 
 // Unhappy families move to a better-off place of their own tribe group.
 // a town of TOWN_DRAW_MIN or more draws about TOWN_DRAW of its own size from the country a day (four days a year)
-const TOWN_DRAW_MIN = 30, TOWN_DRAW = +(process.env.TOWN_DRAW || 0.012);
+// a small village gives only those its land has no room for: one with land to spare keeps its young
+const TOWN_DRAW_MIN = 30, TOWN_DRAW = +(process.env.TOWN_DRAW || 0.012), TOWN_DRAW_CROWD = +(process.env.TOWN_DRAW_CROWD || 0.6);
 function migrate(s, people) {
   for (const st of s.settlements) {
     if (!st.pop || st.pop < 6 || st.nomad || st.prosperity >= 45) continue;
@@ -8982,11 +9035,11 @@ function migrate(s, people) {
     const want = TOWN_DRAW * B.pop * Math.sqrt(B.pop / 60) * (seat ? 2 : 1) * (market ? 1 : 0.5) * (B.pop < B.peak ? 1.5 : 1) * (1 - Math.min(0.8, (B.unrest || 0) / 100));
     let n = Math.floor(want) + (rnd(s) < want % 1 ? 1 : 0);
     if (!n) continue;
-    const from = s.settlements.filter((t) => t !== B && t.pop >= 12 && t.pop < B.pop * 0.7 && !t.nomad && !t.steppe && (t.clan === B.clan || (rnd(s) < 0.3 && ((s.rel[relKey(cB, clanOfSt(s, t))] || {}).t || 0) < 0.5)) && Math.hypot(t.x - B.x, t.y - B.y) < reach && (cB.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, B.x, B.y)));
+    const from = s.settlements.filter((t) => t !== B && t.pop >= 12 && t.pop < B.pop * 0.7 && (t.pop >= 30 || crowdOf(s, t) >= TOWN_DRAW_CROWD) && !t.nomad && !t.steppe && (t.clan === B.clan || (rnd(s) < 0.3 && ((s.rel[relKey(cB, clanOfSt(s, t))] || {}).t || 0) < 0.5)) && Math.hypot(t.x - B.x, t.y - B.y) < reach && (cB.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, B.x, B.y)));
     while (n-- > 0 && from.length) {
       // the nearer and the more crowded the village, the likelier someone leaves it
       const t = pickBy(s, from, (o) => (1 + Math.max(0, crowdOf(s, o) - 0.7) * 3) / (1 + Math.hypot(o.x - B.x, o.y - B.y) / 15));
-      if (!t || t.pop < 12) continue;
+      if (!t || t.pop < 12 || (t.pop < 30 && crowdOf(s, t) < TOWN_DRAW_CROWD)) continue;
       const crowded = crowdOf(s, t) > 0.9;
       const young = (people.get(t.id) || []).filter((p) => p.settle === t.id && !p.unfree && !p.outlaw && !p.estate && ageYears(s, p) >= 15 && ageYears(s, p) <= (crowded ? 32 : 26) && (!p.partner || crowded));
       const who = young.length && pick(s, young);
@@ -11924,7 +11977,7 @@ function dailyEvents(s) {
     if (st.nomad && !st.steppe) joinChance *= 2.5; // a band on the move meets other wanderers more often
     // nobody comes to settle where the land is already taken (a lonely adult may still find someone)
     const k = st.nomad ? 0 : crowdOf(s, st);
-    joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(pop);
+    joinChance *= (lonely.length ? (k < 1.2 ? 1 : 0.2) : Math.max(0, 1 - k * 1.25)) * roomLeft(s, pop);
     // a tiny people is part of a wider web of bands that trade members; the fewer they are, the more often someone comes
     const cpop = s.peopled ? s.settlements.reduce((n, t) => n + (t.clan === st.clan ? t.pop : 0), 0) : pop;
     if (cpop < 12) joinChance += 0.05 * (12 - cpop) / 12;
@@ -11990,7 +12043,7 @@ function dailyEvents(s) {
     if (p.content != null) chance *= 0.7 + p.content / 160; // hope for the future
     if (!st.nomad) chance *= crowdBirth(crowdOf(s, st));
     if (st.rebound > s.tick) chance *= REBOUND_BIRTH;
-    chance *= roomLeft(pop);
+    chance *= roomLeft(s, pop);
     if (rnd(s) < chance) p.pregnantUntil = s.tick + Math.floor(YEAR * 0.75); // nine months
   }
   // natural death
@@ -12641,6 +12694,7 @@ function splitAt(s, st) {
   return Math.round(base * capital * city);
 }
 
+const TOWN_SETTLE_BELOW = +(process.env.TOWN_SETTLE_BELOW || 36);
 function splitSettlements(s) {
   // at most forty living places (ruins do not count: deserted or sacked land can be settled again)
   let liveN = s.settlements.reduce((n, t) => n + (t.pop ? 1 : 0), 0);
@@ -12650,7 +12704,10 @@ function splitSettlements(s) {
     // villages split when their land can't feed everyone; towns and cities live on grain from the villages
     const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1 && st.tierName !== 'town' && st.tierName !== 'city';
     // a town or city does not split by size: it grows, and its children go out to work, not to clear new land
-    if (((st.pop < splitAt(s, st) || st.tierName === 'town' || st.tierName === 'city') && !landless) || liveN >= 40) continue;
+    // but when villages have died and their land lies empty, a town sends families out to clear it again
+    const town = st.tierName === 'town' || st.tierName === 'city';
+    const resettle = town && liveN < TOWN_SETTLE_BELOW && st.pop >= 40;
+    if (((st.pop < splitAt(s, st) || town) && !landless && !resettle) || liveN >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
     const couples = s.people.filter((p) => p.settle === st.id && p.sex === 'f' && p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 34);
@@ -13329,7 +13386,9 @@ function landOwner(s) {
     const r = terrRadius(st);
     for (let y = Math.max(0, Math.floor(st.y - r)); y <= Math.min(H - 1, Math.ceil(st.y + r)); y++)
       for (let x = Math.max(0, Math.floor(st.x - r)); x <= Math.min(W - 1, Math.ceil(st.x + r)); x++) {
-        const dp = r - Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y);
+        const ex = x + 0.5 - st.x, ey = y + 0.5 - st.y;
+        if (ex * ex + ey * ey > r * r * 1.0001 + 1e-9) continue; // surely outside: skip the exact distance
+        const dp = r - Math.hypot(ex, ey);
         const i = y * W + x;
         if (dp > 0 && (!own[i] || dp > depth[i])) {
           own[i] = st.id;
