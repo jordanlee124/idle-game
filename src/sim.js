@@ -3429,7 +3429,8 @@ function popCap(s) {
   let era = 0;
   const live = new Set();
   for (const t of s.settlements) if (t.pop) live.add(t.clan);
-  for (const c of s.clans) if (live.has(c.id)) era = Math.max(era, clanEra(c));
+  // worked out here, not with clanEra: its memo must not be filled early in a tick
+  for (const c of s.clans) if (live.has(c.id)) for (const id in c.techs) if (BY_ID[id] && BY_ID[id].era > era) era = BY_ID[id].era;
   const cap = Math.round((SAFE_POP * AREA * (AGE_CAP[Math.min(era, AGE_CAP.length - 1)] || 1)) / 100) * 100;
   capMemo.set(s, { d, cap });
   return cap;
