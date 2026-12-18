@@ -1039,7 +1039,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -7175,6 +7175,7 @@ function richFlee(s, o, k) {
   if (!to) return;
   let n = 0;
   for (const p of flee) for (const q of familyOf(s, p)) if (q.settle === o.id) {
+    q.fledFrom = o.id; // they will come home once it has passed
     q.settle = to.id;
     q.home = null;
     q.task = null;
@@ -7319,6 +7320,15 @@ function sicknessDay(s) {
         metOf(s, c)[ob.k] = s.tick;
         if (ob.dead >= Math.max(3, (st.popYear || st.pop) * 0.06)) st.dreadAt = s.tick; // they will not forget it
         st.outbreak = null;
+        // the rich who fled to the country come home
+        for (const q of s.people) if (q.fledFrom === st.id) {
+          delete q.fledFrom;
+          if (stOf(s, q).clan !== st.clan) continue;
+          q.settle = st.id;
+          q.home = null;
+          q.task = null;
+          q.path = null;
+        }
         if (d.crowd && st.pop >= ENDEMIC_POP && tierOf(s, st) === 'city') {
           // a city always has someone new to catch it: it stays, a sickness of childhood
           (st.endemic = st.endemic || {})[ob.k] = s.tick;
@@ -8891,17 +8901,23 @@ function mendSite(s, st, p) {
 
 // how much more a big place's fouled water and dirt kill than the country: none under 40 people,
 // up to 3.4 times at 120 and more, cut by wells and aqueducts
+// town air killed: half again as many died in a crowded town as in the country, twice as many with no wells
+const URBAN_DEATH = +(process.env.URBAN_DEATH || 1.2);
 function urbanOf(s, t) {
   if (!t.pop || t.pop < 40 || t.nomad || t.steppe) return 1;
-  return 1 + 2.4 * Math.min(1, (t.pop - 30) / 90) * sanitation(s, t, clanOfSt(s, t));
+  return 1 + URBAN_DEATH * Math.min(1, (t.pop - 30) / 90) * sanitation(s, t, clanOfSt(s, t));
 }
 
 // Unhappy families move to a better-off place of their own tribe group.
+// a town of TOWN_DRAW_MIN or more draws about TOWN_DRAW of its own size from the country a day (four days a year)
+const TOWN_DRAW_MIN = 30, TOWN_DRAW = +(process.env.TOWN_DRAW || 0.012);
 function migrate(s, people) {
   for (const st of s.settlements) {
     if (!st.pop || st.pop < 6 || st.nomad || st.prosperity >= 45) continue;
     // where the land around can feed everyone, only real misery drives families away
     if (st.cap && st.pop <= st.cap && st.prosperity >= 30) continue;
+    // a town lives on bought bread, not its own fields: only real misery drives families out of it
+    if ((st.tierName === 'town' || st.tierName === 'city') && marketOf(s, st) && st.prosperity >= 30) continue;
     const c = clanOfSt(s, st);
     const to = s.settlements
       .filter((t) => t !== st && t.pop && !t.nomad && t.clan === st.clan && t.prosperity >= st.prosperity + 12 && Math.hypot(t.x - st.x, t.y - st.y) < 70 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, st.x, st.y)))
@@ -8948,25 +8964,45 @@ function migrate(s, people) {
       if (k === 0 && rnd(s) < 0.5) log(s, `Hunger drove ${head.name}'s family from ${st.name} to ${to.name}${to.clan !== st.clan ? `, among the ${clanOfSt(s, to).name}` : ''}.`, 'move');
     }
   }
-  // the cities draw the young from the country: work, wages, and something always going on. A big
-  // place that buries more than it bears lives on them
+  // The towns draw the young from the country: work, wages, and something always going on. A town
+  // buries more than it bears (crowding, dirty water, sickness) and lives on them; the bigger and
+  // richer it is, the further its pull reaches and the more come. Young single men and women come
+  // most, and whole young families from crowded villages with no land to give their children. Its
+  // own people's villages first; now and then someone of a neighbouring people at peace with it.
+  // Nobody comes to a town that cannot feed them, or one sick or under siege.
   for (const B of s.settlements) {
-    if (!B.pop || B.pop < 50 || B.nomad || B.steppe || !marketOf(s, B) || B.food < keepOf(B, 'food')) continue;
-    if (rnd(s) > 0.5 * (B.pop / 100) * (B.pop < B.peak ? 1.5 : 1)) continue;
-    const cB = clanOfSt(s, B);
-    const from = s.settlements.filter((t) => t !== B && t.pop >= 12 && t.pop < B.pop * 0.7 && !t.nomad && !t.steppe && t.clan === B.clan && Math.hypot(t.x - B.x, t.y - B.y) < 50 && (cB.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, B.x, B.y)));
-    if (!from.length) continue;
-    const t = pick(s, from);
-    const young = (people.get(t.id) || []).filter((p) => p.settle === t.id && !p.partner && !p.unfree && !p.outlaw && !p.estate && ageYears(s, p) >= 16 && ageYears(s, p) <= 26);
-    const who = young.length && pick(s, young);
-    if (!who) continue;
-    who.settle = B.id;
-    who.home = null;
-    who.task = null;
-    who.path = null;
-    t.left = (t.left || 0) + 1;
-    B.drawn = (B.drawn || 0) + 1;
-    if (rnd(s) < 0.1) log(s, `${who.name} left ${t.name} for ${B.name}, to find work in the city.`, 'move');
+    if (!B.pop || B.pop < TOWN_DRAW_MIN || B.nomad || B.steppe || B.food < keepOf(B, 'food') || B.outbreak || B.besieged > s.tick - DAY) continue;
+    if (B.tierName !== 'town' && B.tierName !== 'city') continue;
+    const cB = clanOfSt(s, B), market = marketOf(s, B);
+    const reach = 40 + Math.min(40, B.pop / 6);
+    // how many try to come today: a share of the country around, the more for a bigger, richer place
+    // the bigger the town the stronger its pull (more trades, more work, more talk of it), and the
+    // ruler's seat most of all: the court, the lords' households and all who serve them
+    const seat = seatOf(s, cB) === B;
+    const want = TOWN_DRAW * B.pop * Math.sqrt(B.pop / 60) * (seat ? 2 : 1) * (market ? 1 : 0.5) * (B.pop < B.peak ? 1.5 : 1) * (1 - Math.min(0.8, (B.unrest || 0) / 100));
+    let n = Math.floor(want) + (rnd(s) < want % 1 ? 1 : 0);
+    if (!n) continue;
+    const from = s.settlements.filter((t) => t !== B && t.pop >= 12 && t.pop < B.pop * 0.7 && !t.nomad && !t.steppe && (t.clan === B.clan || (rnd(s) < 0.3 && ((s.rel[relKey(cB, clanOfSt(s, t))] || {}).t || 0) < 0.5)) && Math.hypot(t.x - B.x, t.y - B.y) < reach && (cB.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, B.x, B.y)));
+    while (n-- > 0 && from.length) {
+      // the nearer and the more crowded the village, the likelier someone leaves it
+      const t = pickBy(s, from, (o) => (1 + Math.max(0, crowdOf(s, o) - 0.7) * 3) / (1 + Math.hypot(o.x - B.x, o.y - B.y) / 15));
+      if (!t || t.pop < 12) continue;
+      const crowded = crowdOf(s, t) > 0.9;
+      const young = (people.get(t.id) || []).filter((p) => p.settle === t.id && !p.unfree && !p.outlaw && !p.estate && ageYears(s, p) >= 15 && ageYears(s, p) <= (crowded ? 32 : 26) && (!p.partner || crowded));
+      const who = young.length && pick(s, young);
+      if (!who) continue;
+      const fam = who.partner ? familyOf(s, who).filter((q) => q.settle === t.id && (q === who || q.id === who.partner || ((q.mother === who.id || q.father === who.id) && ageYears(s, q) < 15))) : [who];
+      for (const q of fam) {
+        q.settle = B.id;
+        q.home = null;
+        q.task = null;
+        q.path = null;
+        if (q.carry) q.carry = null;
+      }
+      t.left = (t.left || 0) + fam.length;
+      B.drawn = (B.drawn || 0) + fam.length;
+      if (rnd(s) < 0.05) log(s, fam.length > 1 ? `${who.name} left ${t.name} for ${B.name} with ${who.sex === 'f' ? 'her' : 'his'} family. There is no land at home for the children; in ${B.name} there is work.` : `${who.name} left ${t.name} for ${B.name}, to find work in the ${B.tierName}.`, 'move');
+    }
   }
   // young people with no land to farm at home go where there is some, or to a town to find work
   for (const st of s.settlements) {
@@ -12613,7 +12649,8 @@ function splitSettlements(s) {
     // a place splits when it outgrows itself, or when its land can't feed everyone
     // villages split when their land can't feed everyone; towns and cities live on grain from the villages
     const landless = st.pop >= 10 && st.cap && crowdOf(s, st) > 1 && st.tierName !== 'town' && st.tierName !== 'city';
-    if ((st.pop < splitAt(s, st) && !landless) || liveN >= 40) continue;
+    // a town or city does not split by size: it grows, and its children go out to work, not to clear new land
+    if (((st.pop < splitAt(s, st) || st.tierName === 'town' || st.tierName === 'city') && !landless) || liveN >= 40) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
     const couples = s.people.filter((p) => p.settle === st.id && p.sex === 'f' && p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 34);
