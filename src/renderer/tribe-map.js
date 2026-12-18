@@ -1248,6 +1248,10 @@ const TribeMap = (() => {
     if ((s >= 26 && snap.people.length <= 12) || s >= 40 || selected === id) {
       ctx.font = `${selected === id ? '600 ' : ''}11px Segoe UI, sans-serif`;
       ctx.textAlign = 'center';
+      // a name that would sit on another's is left out (the chosen person's always shows)
+      const tw = ctx.measureText(name).width, box = [bx - tw / 2 - 3, py - r * 1.5 - 13, bx + tw / 2 + 3, py - r * 1.5 + 4];
+      if (selected !== id && nameBoxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) return;
+      nameBoxes.push(box);
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
       ctx.fillText(name, bx + 1, py - r * 1.5 + 1);
       ctx.fillStyle = selected === id ? '#ffd27a' : 'rgba(255,255,255,0.85)';
@@ -1260,12 +1264,48 @@ const TribeMap = (() => {
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
   function roofPitched(cx, cy, w, hh, c1, c2) {
-    // seen from above: two roof halves split along a ridge
-    rect(cx - w / 2, cy - hh / 2, w, hh / 2, c1);
-    rect(cx - w / 2, cy, w, hh / 2, c2);
+    // seen from above: two roof halves split along a ridge, the lit one and the shaded one, hipped at the
+    // gable ends, with courses of thatch or tiles running along them and a dark ridge
+    const e = Math.min(w, hh) * 0.28, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2;
+    ctx.fillStyle = c1;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0); ctx.lineTo(x1, y0); ctx.lineTo(x1 - e, cy); ctx.lineTo(x0 + e, cy); ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = c2;
+    ctx.beginPath();
+    ctx.moveTo(x0, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1 - e, cy); ctx.lineTo(x0 + e, cy); ctx.closePath();
+    ctx.fill();
+    // the hipped ends, between the two in shade
+    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    ctx.beginPath();
+    ctx.moveTo(x1, y0); ctx.lineTo(x1, y1); ctx.lineTo(x1 - e, cy); ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0); ctx.lineTo(x0, y1); ctx.lineTo(x0 + e, cy); ctx.closePath();
+    ctx.fill();
+    if (hh > 14) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.13)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let k = 1; k < 4; k++) {
+        const f = k / 4, d = f * e;
+        for (const yy of [y0 + f * (cy - y0), y1 - f * (y1 - cy)]) {
+          ctx.moveTo(x0 + d, yy);
+          ctx.lineTo(x1 - d, yy);
+        }
+      }
+      ctx.stroke();
+    }
     ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = Math.max(1, hh * 0.04);
+    ctx.beginPath();
+    ctx.moveTo(x0 + e, cy); ctx.lineTo(x1 - e, cy);
+    ctx.moveTo(x0, y0); ctx.lineTo(x0 + e, cy); ctx.lineTo(x0, y1);
+    ctx.moveTo(x1, y0); ctx.lineTo(x1 - e, cy); ctx.lineTo(x1, y1);
+    ctx.stroke();
     ctx.lineWidth = 1;
-    ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
+    ctx.strokeRect(x0, y0, w, hh);
   }
 
   function drawHome(style, cx, cy, s, id) {
@@ -2085,6 +2125,59 @@ const TribeMap = (() => {
     return out;
   }
   // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
+  // a hipped roof seen from above, its four slopes lit from the top left: thatch on a cob or timber house
+  // (combed in courses along the eaves), red tiles in rows on a stone one; the door shows under the front eave
+  function hipRoof(b, w, v, s) {
+    const stone = b.style === 'stone', e = w / 2, r = w * (0.12 + 0.12 * h(b.id, 48));
+    const base = stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
+    const col = (d) => `rgb(${base[0] + v + d},${base[1] + v * (stone ? 0.5 : 1) + d},${base[2] + (stone ? 0 : v) + d * 0.7})`;
+    // the walls just show at the front, with the door
+    rect(-e, e - w * 0.1, w, w * 0.14, stone ? '#8f8b82' : `rgb(${150 + v},${112 + v},${72 + v})`);
+    rect(-w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
+    const faces = [
+      [[-e, -e], [e, -e], [r, 0], [-r, 0], 16], // back slope, toward the light
+      [[-e, -e], [-r, 0], [-e, e * 0.86], 6], // left
+      [[e, -e], [e, e * 0.86], [r, 0], -12], // right
+      [[-e, e * 0.86], [-r, 0], [r, 0], [e, e * 0.86], -22], // front, in shade
+    ];
+    for (const f of faces) {
+      ctx.fillStyle = col(f[f.length - 1]);
+      ctx.beginPath();
+      for (let k = 0; k < f.length - 1; k++) ctx.lineTo(f[k][0], f[k][1]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    if (s >= 18) {
+      // courses of thatch or rows of tiles, running along the eaves of the back and front slopes
+      ctx.strokeStyle = stone ? 'rgba(70,30,20,0.28)' : 'rgba(90,64,30,0.22)';
+      ctx.lineWidth = Math.max(0.6, s * 0.018);
+      ctx.beginPath();
+      const n = stone ? 5 : 4;
+      for (let k = 1; k < n; k++) {
+        const f = k / n, yb = -e + f * e, xb = e - f * (e - r), yf = e * 0.86 - f * e * 0.86, xf = e - f * (e - r);
+        ctx.moveTo(-xb, yb);
+        ctx.lineTo(xb, yb);
+        ctx.moveTo(-xf, yf);
+        ctx.lineTo(xf, yf);
+      }
+      ctx.stroke();
+    }
+    // the ridge and the hips
+    ctx.strokeStyle = stone ? 'rgba(60,28,20,0.55)' : 'rgba(96,70,36,0.55)';
+    ctx.lineWidth = Math.max(1, s * 0.035);
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(r, 0);
+    for (const [a, c] of [[-e, -e], [-e, e * 0.86]]) {
+      ctx.moveTo(-r, 0);
+      ctx.lineTo(a, c);
+      ctx.moveTo(r, 0);
+      ctx.lineTo(-a, c);
+    }
+    ctx.stroke();
+    // a smoke hole or a chimney on the ridge
+    if (h(b.id, 47) > 0.4) rect((h(b.id, 49) - 0.5) * r * 1.6 - w * 0.05, -w * 0.05, w * 0.1, w * 0.1, stone ? '#6e6a62' : '#5a4430');
+  }
   function drawTownHome(b, cx, cy, s, rot, wing) {
     // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
     const tier = b.w || 0, w = s * [0.72, 0.94, 0.98][tier], v = Math.round((h(b.id, 43) - 0.5) * 22);
@@ -2098,23 +2191,8 @@ const TribeMap = (() => {
       rect(-ww / 2, -w / 2 - wd, ww, wd + 1, b.style === 'stone' ? `rgb(${120 + v},${64 + v / 2},48)` : `rgb(${176 + v},${136 + v},${90 + v})`);
       rect(-ww / 2, -w / 2 - wd, ww, Math.max(1, s * 0.05), 'rgba(0,0,0,0.2)');
     }
-    if (b.style === 'stone') {
-      rect(-w / 2, -w / 2, w, w, '#7a776f');
-      const roofs = [[`rgb(${160 + v},${84 + v / 2},${60})`, `rgb(${116 + v},${60 + v / 2},${44})`], [`rgb(${140 + v},${74},${54})`, `rgb(${104 + v},${54},${40})`]][b.id % 2];
-      rect(-w / 2, -w / 2, w, w * 0.42, roofs[0]);
-      rect(-w / 2, -w / 2 + w * 0.42, w, w * 0.42, roofs[1]);
-      rect(-w / 2, -w * 0.085, w, Math.max(1, s * 0.04), 'rgba(0,0,0,0.25)'); // ridge
-      rect(-w / 2, w / 2 - w * 0.16, w, w * 0.16, '#8f8b82'); // front wall
-      rect(-w * 0.08, w / 2 - w * 0.15, w * 0.16, w * 0.15, '#3a2a1a');
-    } else if (b.style === 'mud') {
-      rect(-w / 2, -w / 2, w, w, `rgb(${170 + v},${130 + v},${86 + v})`);
-      rect(-w / 2 + w * 0.08, -w / 2 + w * 0.08, w * 0.84, w * 0.7, `rgb(${188 + v},${146 + v},${98 + v})`); // flat roof
-      rect(-w / 2, w / 2 - w * 0.16, w, w * 0.16, `rgb(${150 + v},${112 + v},${72 + v})`);
-      rect(-w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4, w / 2 - w * 0.15, w * 0.16, w * 0.15, '#3a2818');
-      if (h(b.id, 47) > 0.5) rect(w * 0.12, -w * 0.3, w * 0.14, w * 0.14, '#6e5236');
-    } else {
-      drawHome('hide', 0, 0, s * 0.62, b.id);
-    }
+    if (b.style === 'stone' || b.style === 'mud') hipRoof(b, w, v, s);
+    else drawHome('hide', 0, 0, s * 0.62, b.id);
     ctx.restore();
   }
 
@@ -3422,11 +3500,11 @@ const TribeMap = (() => {
     c.height = world.H;
     const g = c.getContext('2d');
     const img = g.createImageData(world.W, world.H);
-    const A = [0, 150, 200, 235, 80, 130, 185];
+    const A = [0, 55, 90, 125, 60, 95, 130];
     for (let k = 0; k < list.length; k += 2) {
       const i = list[k], l = list[k + 1];
-      // raw, reddish subsoil showing through; or (4-6) a white crust of salt
-      img.data.set(l >= 4 ? [238, 234, 222, A[l]] : [170, 106, 62, A[l]], i * 4);
+      // bare, washed-out earth showing through; or (4-6) a pale crust of salt (from afar a wash, not a stain)
+      img.data.set(l >= 4 ? [226, 222, 206, A[l]] : [156, 124, 88, A[l]], i * 4);
     }
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;
@@ -4930,7 +5008,7 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  let labelBoxes = [];
+  let labelBoxes = [], nameBoxes = [];
   let tradeLabels = [];
   function drawTradeLabels() {
     ctx.save();
@@ -5901,6 +5979,7 @@ const TribeMap = (() => {
     // people, sorted by y so nearer ones overlap
     const list = snap.people.map((pr) => ({ pr, ...personPos(pr[0], a) })).sort((p, q) => p.y - q.y);
     const walkers = s >= 7;
+    nameBoxes = [];
     for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
 
     // sparks
