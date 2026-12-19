@@ -1534,11 +1534,11 @@ const TribeMap = (() => {
         ctx.beginPath();
         ctx.ellipse(cx + s * 0.15, cy + s * 0.2, s * 1.35, s * 0.5, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#6e8a48';
+        ctx.fillStyle = snowyHex('#6e8a48', 0);
         ctx.beginPath();
         ctx.ellipse(cx, cy, s * 1.35, s * 0.48, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#87a55a';
+        ctx.fillStyle = snowyHex('#87a55a', 10);
         ctx.beginPath();
         ctx.ellipse(cx - s * 0.1, cy - s * 0.12, s * 1.05, s * 0.24, 0, 0, Math.PI * 2);
         ctx.fill();
@@ -1589,8 +1589,8 @@ const TribeMap = (() => {
         ctx.arc(cx, cy, s * 1.05, 0, Math.PI * 2);
         ctx.stroke();
         circle(cx + s * 0.14, cy + s * 0.18, s * 0.85, 'rgba(0,0,0,0.25)');
-        circle(cx, cy, s * 0.85, '#6e8a48');
-        circle(cx - s * 0.18, cy - s * 0.2, s * 0.45, '#87a55a');
+        circle(cx, cy, s * 0.85, snowyHex('#6e8a48', 0));
+        circle(cx - s * 0.18, cy - s * 0.2, s * 0.45, snowyHex('#87a55a', 10));
         return;
       }
       case 'henge': { // a bank and ditch round a great ring of standing stones, lintels across some, an altar stone
@@ -2130,7 +2130,13 @@ const TribeMap = (() => {
   function hipRoof(b, w, v, s) {
     const stone = b.style === 'stone', e = w / 2, r = w * (0.12 + 0.12 * h(b.id, 48));
     const base = stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
-    const col = (d) => `rgb(${base[0] + v + d},${base[1] + v * (stone ? 0.5 : 1) + d},${base[2] + (stone ? 0 : v) + d * 0.7})`;
+    // snow lies on the slopes in winter, still lit and shaded by the way each one faces (thinner on the steep tiles)
+    const sn = Math.min(0.85, snowNow * (stone ? 0.95 : 1.05));
+    const col = (d) => {
+      const c = [base[0] + v + d, base[1] + v * (stone ? 0.5 : 1) + d, base[2] + (stone ? 0 : v) + d * 0.7];
+      if (sn > 0.02) for (let k = 0; k < 3; k++) c[k] = Math.round(mix(c[k], [232, 237, 244][k] + d * 0.6, sn));
+      return `rgb(${c[0]},${c[1]},${c[2]})`;
+    };
     // the walls just show at the front, with the door
     rect(-e, e - w * 0.1, w, w * 0.14, stone ? '#8f8b82' : `rgb(${150 + v},${112 + v},${72 + v})`);
     rect(-w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
@@ -2309,15 +2315,26 @@ const TribeMap = (() => {
   // Inside a town the ground between the streets is not left wild: the backs of the blocks are kitchen
   // gardens, orchards and paddocks. Painted once per town into its own small canvas.
   const croftCache = new Map();
-  const CROFT_PX = 12;
-  function croftsOf(st, pl) {
+  // painted at about the pixels a tile it is shown at (so the rows and trees stay sharp up close), and in the season
+  function croftPx(s) {
+    const want = s * dpr;
+    return want >= 34 ? 48 : want >= 20 ? 32 : want >= 13 ? 20 : 12;
+  }
+  let croftBuiltAt = -1;
+  function croftsOf(st, pl, want) {
     const mine = snap.buildings.filter((b) => b.settle === st.id);
-    const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}|${(fit.sets.get(st.id) || {}).ver}`;
+    const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
+    const R = Math.ceil(pl.R + 1), x0 = Math.floor(st.x) - R, y0 = Math.floor(st.y) - R, n = R * 2 + 1;
+    // kept to about a million pixels: past that the browser draws the picture far more slowly every frame
+    const CP = Math.min(want, Math.max(12, Math.floor(640 / n)));
+    const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}|${(fit.sets.get(st.id) || {}).ver}|${CP}|${detailSK}|${snap.season}`;
     const hit = croftCache.get(st.id);
     if (hit && hit.key === key) return hit;
-    const R = Math.ceil(pl.R + 1), x0 = Math.floor(st.x) - R, y0 = Math.floor(st.y) - R, n = R * 2 + 1;
-    const c = document.createElement('canvas');
-    c.width = c.height = n * CROFT_PX;
+    // one town repainted a frame, the others shown as they were until their turn
+    if (hit && croftBuiltAt === detailFrame) return hit;
+    croftBuiltAt = detailFrame;
+    const c = (hit && hit.c.width === n * CP && hit.c) || document.createElement('canvas');
+    c.width = c.height = n * CP;
     const g = c.getContext('2d');
     const taken = new Set();
     for (const b of mine) {
@@ -2329,7 +2346,7 @@ const TribeMap = (() => {
     pl.lines.forEach((l, k) => {
       for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1], k < (pl.wide || 0) ? 1.1 : 1.0]);
     });
-    const P = CROFT_PX;
+    const P = CP, k1 = P / 12; // the old 12-pixel sizes, scaled
     // first decide each free tile's use (one use for a whole small block, so neighbours share it), then draw,
     // so a garden's rows and a paddock's fence run across the block instead of boxing in every tile
     const use = new Int8Array(n * n).fill(-1);
@@ -2350,49 +2367,136 @@ const TribeMap = (() => {
       const bx = tx + ax, by = ty + ay;
       return bx >= 0 && by >= 0 && bx < n && by < n && use[by * n + bx] === use[ty * n + tx] && blk(bx, by) === blk(tx, ty);
     };
+    const snow = se.snow, spring = snap.season === 0 && !snow, autumn = se.autumn;
+    // garden rows by the season: seedlings in spring, full green in summer, yellowing and half cleared in autumn
+    const ROW = spring ? ['rgba(120,156,70,0.85)', 'rgba(140,170,80,0.85)'] : autumn > 0.3 ? ['rgba(150,140,70,0.9)', 'rgba(128,120,62,0.9)'] : ['rgba(98,140,62,0.95)', 'rgba(126,160,70,0.95)'];
+    const trees = [], snowFill = [];
     for (let ty = 0; ty < n; ty++)
       for (let tx = 0; tx < n; tx++) {
         const u = use[ty * n + tx];
         if (u < 0) continue;
-        const x = x0 + tx, y = y0 + ty, px = tx * P, py = ty * P;
+        const x = x0 + tx, y = y0 + ty, px = tx * P, py = ty * P, i = y * world.W + x;
         const L = same(tx, ty, -1, 0) ? 0 : 1, R2 = same(tx, ty, 1, 0) ? 0 : 1, U = same(tx, ty, 0, -1) ? 0 : 1, D = same(tx, ty, 0, 1) ? 0 : 1;
+        const e = k1; // edge inset
         if (u === 0) {
           // a kitchen garden: dug earth in rows that carry on into the next tile of the plot
-          g.fillStyle = 'rgba(104,82,50,0.55)';
-          g.fillRect(px + L, py + U, P - L - R2, P - U - D);
-          for (let r = 0; r < 3; r++) {
-            g.fillStyle = (r + x) % 2 ? 'rgba(104,146,64,0.9)' : 'rgba(132,164,72,0.9)';
-            g.fillRect(px + L + 1, py + 2 + r * 3.5, P - L - R2 - 2 + (R2 ? 0 : 2) + (L ? 0 : 1), 2);
+          g.fillStyle = 'rgba(104,82,50,0.6)';
+          g.fillRect(px + L * e, py + U * e, P - (L + R2) * e, P - (U + D) * e);
+          // ridges of dug earth between the rows, lit along one side
+          g.fillStyle = 'rgba(70,52,30,0.35)';
+          for (let r = 0; r < 3; r++) g.fillRect(px + L * e, py + (3.2 + r * 3.5) * k1, P - (L + R2) * e, 0.8 * k1);
+          if (!snow || snow < 0.6) {
+            for (let r = 0; r < 3; r++) {
+              const rw = P - (L + R2) * e - 2 * k1 + (R2 ? 0 : 2 * k1) + (L ? 0 : k1);
+              if (spring || (autumn > 0.3 && h(i * 3 + r, 41) < 0.5)) {
+                // single plants along the row (seedlings, or what is left after lifting)
+                g.fillStyle = ROW[(r + x) % 2];
+                const m = Math.max(3, Math.round(rw / (2.4 * k1)));
+                for (let q = 0; q < m; q++) {
+                  g.beginPath();
+                  g.arc(px + L * e + k1 + (q + 0.5) * (rw / m), py + (2.8 + r * 3.5) * k1, k1 * (spring ? 0.7 : 0.9), 0, Math.PI * 2);
+                  g.fill();
+                }
+              } else if (!(autumn > 0.3)) {
+                g.fillStyle = ROW[(r + x) % 2];
+                g.fillRect(px + L * e + k1, py + (2 + r * 3.5) * k1, rw, 2 * k1);
+                if (P >= 24) {
+                  // leaves catching the light along the top of each row
+                  g.fillStyle = 'rgba(190,214,120,0.35)';
+                  g.fillRect(px + L * e + k1, py + (2 + r * 3.5) * k1, rw, 0.6 * k1);
+                }
+              }
+            }
           }
+          snowFill.push([px, py, 0]);
         } else if (u === 1) {
-          // an orchard: trees in rows, a little off true
-          g.fillStyle = 'rgba(92,120,60,0.4)';
+          // an orchard: grass under the trees, the trees in rows a little off true (drawn after, so crowns can overlap)
+          g.fillStyle = 'rgba(92,120,60,0.35)';
           g.fillRect(px, py, P, P);
-          g.fillStyle = 'rgba(30,50,25,0.3)';
-          g.beginPath();
-          g.arc(px + P * 0.5 + 1.5, py + P * 0.5 + 2, P * 0.3, 0, Math.PI * 2);
-          g.fill();
-          g.fillStyle = (x + y) % 3 ? 'rgba(58,98,46,0.95)' : 'rgba(74,112,52,0.95)';
-          g.beginPath();
-          g.arc(px + P * (0.45 + (h(x * 7 + y, 9) - 0.5) * 0.2), py + P * (0.45 + (h(x + y * 5, 9) - 0.5) * 0.2), P * 0.3, 0, Math.PI * 2);
-          g.fill();
+          trees.push([px + P * (0.45 + (h(x * 7 + y, 9) - 0.5) * 0.2), py + P * (0.45 + (h(x + y * 5, 9) - 0.5) * 0.2), P * (0.28 + h(i, 12) * 0.06), i, x, y]);
+          snowFill.push([px, py, 1]);
         } else {
           // a paddock: grazed grass with a fence round the whole plot, posts at the corners and along it
           g.fillStyle = 'rgba(128,146,84,0.35)';
           g.fillRect(px, py, P, P);
-          g.strokeStyle = 'rgba(96,72,44,0.75)';
-          g.lineWidth = 1;
-          g.beginPath();
-          if (U) { g.moveTo(px, py + 0.5); g.lineTo(px + P, py + 0.5); }
-          if (D) { g.moveTo(px, py + P - 0.5); g.lineTo(px + P, py + P - 0.5); }
-          if (L) { g.moveTo(px + 0.5, py); g.lineTo(px + 0.5, py + P); }
-          if (R2) { g.moveTo(px + P - 0.5, py); g.lineTo(px + P - 0.5, py + P); }
-          g.stroke();
-          g.fillStyle = 'rgba(80,58,36,0.9)';
-          for (const [on, ax, ay] of [[U && L, 0, 0], [U, P / 2, 0], [D, P / 2, P - 2], [L, 0, P / 2], [R2, P - 2, P / 2], [D && R2, P - 2, P - 2]]) if (on) g.fillRect(px + ax, py + ay, 2, 2);
+          snowFill.push([px, py, 2, L, R2, U, D]);
         }
       }
-    const out = { key, c, x0, y0, n };
+    // snow lies over the plots (the garden ridges and the grazed grass showing through a little)
+    if (snow > 0.05) {
+      for (const [px, py, u] of snowFill) {
+        g.fillStyle = `rgba(218,224,232,${Math.min(0.8, snow * (u === 0 ? 0.9 : 1.0))})`;
+        g.fillRect(px, py, P, P);
+        if (u === 0) {
+          g.fillStyle = `rgba(150,140,130,${0.35 * snow})`;
+          for (let r = 0; r < 3; r++) g.fillRect(px, py + (3.2 + r * 3.5) * k1, P, 0.7 * k1);
+        }
+      }
+    }
+    // paddock fences on top of the snow
+    for (const f of snowFill) {
+      if (f[2] !== 2) continue;
+      const [px, py, , L, R2, U, D] = f;
+      g.strokeStyle = 'rgba(96,72,44,0.8)';
+      g.lineWidth = Math.max(1, k1 * 0.8);
+      const hw = g.lineWidth / 2;
+      g.beginPath();
+      if (U) { g.moveTo(px, py + hw); g.lineTo(px + P, py + hw); }
+      if (D) { g.moveTo(px, py + P - hw); g.lineTo(px + P, py + P - hw); }
+      if (L) { g.moveTo(px + hw, py); g.lineTo(px + hw, py + P); }
+      if (R2) { g.moveTo(px + P - hw, py); g.lineTo(px + P - hw, py + P); }
+      g.stroke();
+      g.fillStyle = 'rgba(70,50,30,0.95)';
+      const q = Math.max(2, k1 * 1.6);
+      for (const [on, ax, ay] of [[U && L, 0, 0], [U, P / 2, 0], [D, P / 2, P - q], [L, 0, P / 2], [R2, P - q, P / 2], [D && R2, P - q, P - q]]) if (on) g.fillRect(px + ax, py + ay, q, q);
+    }
+    // the orchard trees: a shadow, then a crown in clumps lit from the top left (fruit in late summer,
+    // turning in autumn), or bare limbs in winter
+    for (const [cx, cy, rad, i, x, y] of trees) {
+      if (se.bare >= 0.5) {
+        const was = gs;
+        gs = se; // the bare limbs carry snow by the season
+        drawBareTree(g, cx, cy, rad, i);
+        gs = was;
+        continue;
+      }
+      g.fillStyle = 'rgba(10,25,10,0.3)';
+      g.beginPath();
+      g.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
+      g.fill();
+      let base = CROWN_SHADE[0][(h(i, 65) * 2) | 0];
+      if (autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 2) | 0], x, y, i, autumn);
+      for (let layer = 0; layer < 3; layer++) {
+        g.fillStyle = base[layer];
+        const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
+        for (let k = 0; k < 5; k++) {
+          const a = (k / 5) * Math.PI * 2 + h(i, 66 + k) * 1.2, d = rad * 0.42 * shrink;
+          g.beginPath();
+          g.arc(cx + off + Math.cos(a) * d, cy + off + Math.sin(a) * d, rad * 0.55 * shrink, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      if (spring && P >= 20) {
+        // blossom
+        g.fillStyle = 'rgba(250,232,240,0.9)';
+        for (let k = 0; k < 7; k++) {
+          const a = h(i, 120 + k) * 6.283, d = rad * 0.75 * Math.sqrt(h(i, 130 + k));
+          g.beginPath();
+          g.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * 0.11, 0, Math.PI * 2);
+          g.fill();
+        }
+      } else if (snap.season === 1 && P >= 20) {
+        // fruit
+        g.fillStyle = h(st.id, 3) < 0.5 ? '#c8462e' : '#d8b03a';
+        for (let k = 0; k < 4; k++) {
+          const a = h(i, 120 + k) * 6.283, d = rad * 0.7 * Math.sqrt(h(i, 130 + k));
+          g.beginPath();
+          g.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * 0.09, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    }
+    const out = { key, c, x0, y0, n, P: CP };
     croftCache.set(st.id, out);
     return out;
   }
@@ -2407,13 +2511,23 @@ const TribeMap = (() => {
       if (!pl || !st.pop) continue;
       const x = sx(st.x), y = sy(st.y), R = (pl.R + 2) * s;
       if (x < -R || y < -R || x > W + R || y > H + R) continue;
-      const cr = croftsOf(st, pl);
+      const cr = croftsOf(st, pl, croftPx(s)), CP = cr.P;
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(cr.c, sx(cr.x0), sy(cr.y0), cr.n * s, cr.n * s);
+      // only the part on screen (a big town's plots, sharp up close, are a large picture)
+      const tx0 = Math.max(cr.x0, Math.floor(cam.x - W / 2 / s)), ty0 = Math.max(cr.y0, Math.floor(cam.y - H / 2 / s));
+      const tx1 = Math.min(cr.x0 + cr.n, Math.ceil(cam.x + W / 2 / s) + 1), ty1 = Math.min(cr.y0 + cr.n, Math.ceil(cam.y + H / 2 / s) + 1);
+      if (tx1 <= tx0 || ty1 <= ty0) continue;
+      ctx.drawImage(cr.c, (tx0 - cr.x0) * CP, (ty0 - cr.y0) * CP, (tx1 - tx0) * CP, (ty1 - ty0) * CP, sx(tx0), sy(ty0), (tx1 - tx0) * s, (ty1 - ty0) * s);
     }
   }
 
   let snowNow = 0;
+  // a grassy colour under the season's snow (lit parts a touch brighter)
+  function snowyHex(c0, lift) {
+    if (snowNow <= 0.02) return c0;
+    const a = hex(c0), k = Math.min(0.88, snowNow * 1.1);
+    return `rgb(${[0, 1, 2].map((j) => Math.round(mix(a[j], [222, 228, 236][j] + lift, k))).join(',')})`;
+  }
   function roofSnow(b, cx, cy, s) {
     if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
     ctx.save();
@@ -3034,30 +3148,69 @@ const TribeMap = (() => {
     }
     fog = cloudify(fog);
   }
-  // Unknown land under cloud: the soft mask of what is known, given a billowing edge and a cloud texture
-  // (pale tops, grey-blue hollows), two pixels a tile, so it reads as mist over the map and not as a stain.
+  // Unknown land under cloud: the soft mask of what is known, given a billowing edge and a cloud deck over it,
+  // two pixels a tile. The deck (heaps of cloud lit from the top left, grey-blue hollows between) is worked
+  // out once per world; each change in what is known only redraws the mask over it.
+  let cloudDeck = null;
+  function cloudField(cw, chh, K) {
+    if (cloudDeck && cloudDeck.cw === cw && cloudDeck.chh === chh) return cloudDeck;
+    const n = new Float32Array(cw * chh);
+    // turned octaves and a slow warp, so the heaps don't line up with the map's grid
+    const ROT = [0, 0.7, 1.9, 2.6, 4.1].map((r) => [Math.cos(r), Math.sin(r)]);
+    for (let y = 0; y < chh; y++)
+      for (let x = 0; x < cw; x++) {
+        const fx = (x + 0.5) / K, fy = (y + 0.5) / K;
+        const px = fx + (vnoise(fx * 0.05, fy * 0.05, 140) - 0.5) * 8, py = fy + (vnoise(fx * 0.05, fy * 0.05, 141) - 0.5) * 8;
+        let v = 0, amp = 0.5, f = 0.045, tot = 0;
+        for (let o = 0; o < 5; o++) {
+          const [c, sn] = ROT[o];
+          v += vnoise((px * c - py * sn) * f + o * 17.3, (px * sn + py * c) * f, 131 + o) * amp;
+          tot += amp;
+          amp *= 0.5;
+          f *= 2.03;
+        }
+        n[y * cw + x] = v / tot;
+      }
+    const col = new Uint8ClampedArray(cw * chh * 3);
+    const sm = (e0, e1, v) => { const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    for (let y = 0; y < chh; y++)
+      for (let x = 0; x < cw; x++) {
+        const k = y * cw + x, v = n[k];
+        // the light falls from the top left: a heap is bright on that side and shaded on the far side
+        const up = n[Math.max(0, y - 2) * cw + Math.max(0, x - 2)];
+        const lit = Math.max(-1, Math.min(1, (v - up) * 9));
+        const top = sm(0.36, 0.72, v);
+        const r = mix(78, 226, top) + lit * 26, g = mix(90, 232, top) + lit * 24, bl = mix(112, 242, top) + lit * 18;
+        col[k * 3] = r;
+        col[k * 3 + 1] = g;
+        col[k * 3 + 2] = bl;
+      }
+    return (cloudDeck = { cw, chh, n, col });
+  }
   function cloudify(mask) {
     const mw = mask.width, mh = mask.height, a = mask.getContext('2d').getImageData(0, 0, mw, mh).data;
     const K = 2, cw = mw * K, chh = mh * K;
+    const deck = cloudField(cw, chh, K);
     const c = document.createElement('canvas');
     c.width = cw;
     c.height = chh;
     const g = c.getContext('2d'), img = g.createImageData(cw, chh), d = img.data;
+    const at = (xx, yy) => a[(yy * mw + xx) * 4 + 3] / 255;
     for (let y = 0; y < chh; y++)
       for (let x = 0; x < cw; x++) {
         const fx = (x + 0.5) / K, fy = (y + 0.5) / K;
         // the known-world mask, read smoothly between its pixels
         const gx = Math.max(0, Math.min(mw - 1.001, fx - 0.5)), gy = Math.max(0, Math.min(mh - 1.001, fy - 0.5)), x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0;
-        const at = (xx, yy) => a[(yy * mw + xx) * 4 + 3] / 255;
         const m = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
         if (m < 0.02) continue;
-        const n = vnoise(fx * 0.08, fy * 0.08, 131) * 0.55 + vnoise(fx * 0.19, fy * 0.19, 132) * 0.3 + vnoise(fx * 0.41, fy * 0.41, 133) * 0.15;
-        const al = Math.max(0, Math.min(1, (m - 0.25 + (n - 0.5) * 0.7) / 0.4));
+        const q = y * cw + x, v = deck.n[q];
+        // the edge follows the heaps: thick cloud reaches out over the known land, the hollows thin first
+        const al = Math.max(0, Math.min(1, (m - 0.3 + (v - 0.5) * 1.1) / 0.3));
         if (al <= 0) continue;
-        const lit = Math.max(0, Math.min(1, (n - 0.35) / 0.4)), k = (y * cw + x) * 4;
-        d[k] = 92 + lit * 118;
-        d[k + 1] = 100 + lit * 114;
-        d[k + 2] = 116 + lit * 108;
+        const k = q * 4;
+        d[k] = deck.col[q * 3];
+        d[k + 1] = deck.col[q * 3 + 1];
+        d[k + 2] = deck.col[q * 3 + 2];
         d[k + 3] = al * 255;
       }
     g.putImageData(img, 0, 0);
@@ -3341,6 +3494,19 @@ const TribeMap = (() => {
           ctx.lineWidth = Math.max(1, s * 0.8 * k);
           path(list);
           ctx.stroke();
+          if (snowNow > 0.02) {
+            // trodden snow and slush down the street, the ruts darker
+            ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`;
+            ctx.lineWidth = Math.max(1, s * 0.8 * k);
+            path(list);
+            ctx.stroke();
+            ctx.strokeStyle = `rgba(150,136,118,${snowNow * 0.45})`;
+            ctx.lineWidth = Math.max(0.6, s * 0.06);
+            ctx.setLineDash([s * 0.5, s * 0.3]);
+            path(list);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
         }
       }
       // the square
@@ -3348,6 +3514,7 @@ const TribeMap = (() => {
       if (sqLv) {
         circle(x, y, s * (pl.sq + 0.2), LOOK[sqLv][0]);
         circle(x, y, s * pl.sq, LOOK[sqLv][1]);
+        if (snowNow > 0.02) circle(x, y, s * pl.sq, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
       } else {
         ctx.strokeStyle = 'rgba(96,74,46,0.6)';
         ctx.lineWidth = Math.max(1, s * 0.1);
@@ -3948,7 +4115,69 @@ const TribeMap = (() => {
   }
   // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
   // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
-  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.45, 0.62, 0.8];
+  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.5, 0.62, 0.74];
+  // repeating textures for worn ground up close (40 px = one tile): salt dries into white blooms and crazed
+  // plates with grey earth between; washed-out soil shows pebbles and darker runnels
+  let erodeTex = null;
+  function erodeTextures() {
+    if (erodeTex) return erodeTex;
+    const N = 160, mk = (paint) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = N;
+      paint(c.getContext('2d'));
+      return ctx.createPattern(c, 'repeat');
+    };
+    const blob = (g, x, y, r, k) => {
+      g.beginPath();
+      for (let a = 0; a < 9; a++) {
+        const an = (a / 9) * 6.283, rr = r * (0.65 + h(k * 9 + a, 171) * 0.6);
+        // wrap round the tile so the texture repeats without a seam
+        g.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
+      }
+      g.closePath();
+      g.fill();
+    };
+    const wrap = (g, x, y, r, k) => {
+      for (const ox of [-N, 0, N]) for (const oy of [-N, 0, N]) if (x + ox > -r && x + ox < N + r && y + oy > -r && y + oy < N + r) blob(g, x + ox, y + oy, r, k);
+    };
+    const salt = mk((g) => {
+      g.fillStyle = '#8a8270';
+      g.fillRect(0, 0, N, N);
+      for (let k = 0; k < 46; k++) {
+        g.fillStyle = h(k, 172) < 0.5 ? '#e4e0d4' : '#c8c2b0';
+        wrap(g, h(k, 173) * N, h(k, 174) * N, 4 + h(k, 175) * 11, k);
+      }
+      g.fillStyle = 'rgba(255,255,255,0.8)';
+      for (let k = 0; k < 220; k++) g.fillRect(h(k, 176) * N, h(k, 177) * N, 1.5, 1.5);
+      g.strokeStyle = 'rgba(120,110,96,0.45)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let k = 0; k < 26; k++) {
+        let x = h(k, 178) * N, y = h(k, 179) * N;
+        g.moveTo(x, y);
+        for (let j = 0; j < 3; j++) {
+          x += (h(k * 3 + j, 180) - 0.5) * 30;
+          y += (h(k * 3 + j, 181) - 0.5) * 30;
+          g.lineTo(x, y);
+        }
+      }
+      g.stroke();
+    });
+    const soil = mk((g) => {
+      g.fillStyle = 'rgba(0,0,0,0)';
+      for (let k = 0; k < 40; k++) {
+        g.fillStyle = h(k, 182) < 0.5 ? 'rgba(120,84,54,0.35)' : 'rgba(176,138,98,0.3)';
+        wrap(g, h(k, 183) * N, h(k, 184) * N, 8 + h(k, 185) * 16, k + 100);
+      }
+      for (let k = 0; k < 90; k++) {
+        g.fillStyle = h(k, 186) < 0.5 ? 'rgba(150,140,124,0.9)' : 'rgba(104,90,74,0.9)';
+        g.beginPath();
+        g.arc(h(k, 187) * N, h(k, 188) * N, 0.8 + h(k, 189) * 1.6, 0, 6.283);
+        g.fill();
+      }
+    });
+    return (erodeTex = { salt, soil });
+  }
   function drawErosion(s) {
     if (!erodeCanvas) return;
     const near = Math.max(0, Math.min(1, (s - 9) / 4));
@@ -3999,9 +4228,19 @@ const TribeMap = (() => {
       }
       if (seen.length) {
         const SUB = ['', '#a47450', '#9a6844', '#8e5c3a'];
+        const tex = erodeTextures(), m = new DOMMatrix([s / 40, 0, 0, s / 40, sx(0), sy(0)]);
+        tex.salt.setTransform(m);
+        tex.soil.setTransform(m);
         for (let l = 1; l <= 6; l++) {
           ctx.globalAlpha = near * under * ERODE_A[l];
-          ctx.fillStyle = l >= 4 ? '#e2ded0' : SUB[l];
+          // a soft rim (the edge thins out into the grass), then the textured crust or bare earth
+          ctx.save();
+          ctx.shadowColor = l >= 4 ? 'rgba(150,144,126,0.7)' : 'rgba(150,112,76,0.8)';
+          ctx.shadowBlur = Math.max(2, s * 0.35);
+          ctx.fillStyle = l >= 4 ? '#968e7c' : SUB[l];
+          ctx.fill(patch[l]);
+          ctx.restore();
+          ctx.fillStyle = l >= 4 ? tex.salt : tex.soil;
           ctx.fill(patch[l]);
         }
         ctx.globalAlpha = near * under;
