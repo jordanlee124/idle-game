@@ -17,7 +17,7 @@ const TribeMap = (() => {
   let canvas, ctx, W = 0, H = 0, dpr = 1;
   // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
   // graphics card; labels, clouds and weather go into uiCanvas above it
-  let wctx = null, uiCanvas = null, uctx = null, glCanvas = null, lightCanvas = null, lctx = null, glOn = false;
+  let wctx = null, uiCanvas = null, uctx = null, glCanvas = null, lightCanvas = null, lctx = null, glOn = false, objCanvas = null, octx = null;
   let world = null;
   let terrain = null, tctx = null;
   let snap = null, prevPos = new Map(), curPos = new Map(), snapAt = 0;
@@ -267,16 +267,27 @@ const TribeMap = (() => {
     out[o + 3] = 255;
   }
 
-  function drawTree(c, x, y, i, r, P = TPX) {
+  // where a tree stands in its tile and how big it is (tile units)
+  function treeShape(x, y, i, r) {
     // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
-    const cx = (x + 0.5 + (h(i, 61) - 0.5) * 0.5) * P, cy = (y + 0.5 + (h(i, 62) - 0.5) * 0.5) * P;
-    const rad = P * (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16); // a young or cut-back tree is smaller
-    const conifer = h(i, 64) < 0.3;
+    return [x + 0.5 + (h(i, 61) - 0.5) * 0.5, y + 0.5 + (h(i, 62) - 0.5) * 0.5, 0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16, h(i, 64) < 0.3]; // a young or cut-back tree is smaller
+  }
+  function drawTree(c, x, y, i, r, P = TPX) {
+    const [tx, ty, tr, conifer] = treeShape(x, y, i, r), cx = tx * P, cy = ty * P, rad = tr * P;
     if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
     c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
     c.fill();
+    let base = null;
+    if (!conifer) {
+      base = crownPalette(x, y, i);
+      if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
+    }
+    treeBody(c, cx, cy, rad, i, conifer, base);
+  }
+  // a tree's crown (no shadow): a pine's star of branches, or a broadleaf's clumps in the colours given
+  function treeBody(c, cx, cy, rad, i, conifer, base) {
     if (conifer) {
       // a pine seen from above: a dark star of branches
       c.fillStyle = '#1f4a2c';
@@ -311,8 +322,6 @@ const TribeMap = (() => {
       return;
     }
     // a broadleaf crown: a few overlapping clumps, lit from the top left
-    let base = crownPalette(x, y, i);
-    if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
     for (let layer = 0; layer < 3; layer++) {
       c.fillStyle = base[layer];
       const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
@@ -338,12 +347,19 @@ const TribeMap = (() => {
     const [r, g, b] = hex(c);
     return `rgb(${Math.round(r * f)},${Math.round(g * f)},${Math.round(b * f)})`;
   })));
-  function crownPalette(x, y, i) {
+  function crownPick(x, y, i) {
     const u = vnoise(x * 0.3, y * 0.3, 72) * 0.75 + h(i, 65) * 0.25;
     let n = 0;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && tileAt(x + dx, y + dy) === T.TREE) n++;
-    const deep = n >= 8 ? 2 : n >= 6 ? 1 : 0;
-    return CROWN_SHADE[deep][u < 0.32 ? 0 : u < 0.55 ? 1 : u < 0.75 ? 2 : 3];
+    return [n >= 8 ? 2 : n >= 6 ? 1 : 0, u < 0.32 ? 0 : u < 0.55 ? 1 : u < 0.75 ? 2 : 3];
+  }
+  function crownPalette(x, y, i) {
+    const [deep, k] = crownPick(x, y, i);
+    return CROWN_SHADE[deep][k];
+  }
+  function autumnPick(x, y, i) {
+    const u = vnoise(x * 0.35, y * 0.35, 70) * 0.7 + h(i, 67) * 0.3;
+    return u < 0.3 ? 0 : u < 0.5 ? 1 : u < 0.64 ? 2 : u < 0.8 ? 3 : 4;
   }
   // autumn colours for one broadleaf crown: whole stands turn together (slow noise), each tree a little its own way,
   // mostly yellows, ochres and browns with some still green and a few russet reds
@@ -354,9 +370,8 @@ const TribeMap = (() => {
     ['#6a4024', '#8e5a30', '#b07a44'], // brown
     ['#6e2c1a', '#964226', '#bc6236'], // russet
   ];
-  function autumnCrown(base, x, y, i, amt) {
-    const u = vnoise(x * 0.35, y * 0.35, 70) * 0.7 + h(i, 67) * 0.3;
-    const pal = AUTUMN[u < 0.3 ? 0 : u < 0.5 ? 1 : u < 0.64 ? 2 : u < 0.8 ? 3 : 4];
+  function autumnCrown(base, x, y, i, amt, pick) {
+    const pal = AUTUMN[pick === undefined ? autumnPick(x, y, i) : pick];
     return base.map((c0, k) => {
       const a = hex(c0), b = hex(pal[k]);
       return `rgb(${Math.round(mix(a[0], b[0], amt))},${Math.round(mix(a[1], b[1], amt))},${Math.round(mix(a[2], b[2], amt))})`;
@@ -501,7 +516,7 @@ const TribeMap = (() => {
           if (world.tiles[i] !== kind) continue;
           if (kind === T.FIELD) drawField(c, x, y, i, world.res[i], P);
           else if (kind === T.BUSH) drawBush(c, x, y, i, world.res[i], P);
-          else drawTree(c, x, y, i, world.res[i], P);
+          else if (c === tctx || !waterHoles) drawTree(c, x, y, i, world.res[i], P); // up close the GPU draws the trees
         }
     c.restore();
   }
@@ -832,8 +847,8 @@ const TribeMap = (() => {
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     if (uiCanvas) {
-      uiCanvas.width = canvas.width;
-      uiCanvas.height = canvas.height;
+      uiCanvas.width = objCanvas.width = canvas.width;
+      uiCanvas.height = objCanvas.height = canvas.height;
       lightCanvas.width = Math.max(1, Math.ceil(W / 4));
       lightCanvas.height = Math.max(1, Math.ceil(H / 4));
     }
@@ -3108,9 +3123,11 @@ const TribeMap = (() => {
     uiCanvas = mk('mapui');
     glCanvas = mk('mapgl'); // inserted second, so it sits between the map and the labels
     uctx = uiCanvas.getContext('2d');
+    objCanvas = document.createElement('canvas'); // everything built and alive, over the GPU's trees
+    octx = objCanvas.getContext('2d');
     lightCanvas = document.createElement('canvas');
     lctx = lightCanvas.getContext('2d');
-    MapGL.init(glCanvas, canvas, lightCanvas).then((on) => {
+    MapGL.init(glCanvas, canvas, objCanvas, lightCanvas).then((on) => {
       glOn = on;
       canvas.parentNode.classList.toggle('gl-on', on);
       if (on) {
@@ -3150,6 +3167,97 @@ const TribeMap = (() => {
       over = null;
     }
   }
+  // from here on the frame draws into the objects layer (over the ground, the water and the GPU's trees)
+  function toObjects() {
+    if (!glOn) return;
+    ctx = octx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, objCanvas.width, objCanvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  // ---- trees on the GPU: pictures for each kind in the season, one sprite per tree up close ----
+  const TCELL = 128, TR0 = 44; // a cell's size, and a crown's radius in it
+  let treeAtlasSK = null, treeMode = 'summer', treeKey = '', treeAtlasVer = 0;
+  function treeAtlas() {
+    const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
+    const sk = detailSK + '|' + (snap.season === undefined ? '' : snap.season);
+    if (sk === treeAtlasSK) return;
+    treeAtlasSK = sk;
+    treeMode = se.bare >= 0.5 ? 'bare' : se.autumn > 0 ? 'autumn' : 'summer';
+    // cells: 0 the shadow, 1-4 pines, then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 6
+    const n = 5 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : 6), cols = 10;
+    const c = document.createElement('canvas');
+    c.width = cols * TCELL;
+    c.height = Math.ceil(n / cols) * TCELL;
+    const g = c.getContext('2d');
+    const at = (k) => [(k % cols) * TCELL + TCELL / 2, Math.floor(k / cols) * TCELL + TCELL / 2];
+    // the shadow: a soft dark pool, a crown's width
+    {
+      const [x, y] = at(0), gr = g.createRadialGradient(x, y, TR0 * 0.2, x, y, TR0 * 1.05);
+      gr.addColorStop(0, 'rgba(10,25,10,0.42)');
+      gr.addColorStop(0.7, 'rgba(10,25,10,0.3)');
+      gr.addColorStop(1, 'rgba(10,25,10,0)');
+      g.fillStyle = gr;
+      g.fillRect(x - TCELL / 2, y - TCELL / 2, TCELL, TCELL);
+    }
+    const was = gs;
+    gs = se;
+    const SHAPES = [101, 2203, 3307, 4409, 5501, 6607];
+    for (let k = 0; k < 4; k++) treeBody(g, ...at(1 + k), TR0, SHAPES[k], true, null);
+    if (treeMode === 'summer') {
+      for (let v = 0; v < 12; v++) for (let k = 0; k < 4; k++) treeBody(g, ...at(5 + v * 4 + k), TR0, SHAPES[k], false, CROWN_SHADE[(v / 4) | 0][v % 4]);
+    } else if (treeMode === 'autumn') {
+      for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(5 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], false, autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
+    } else {
+      for (let k = 0; k < 6; k++) drawBareTree(g, ...at(5 + k), TR0, SHAPES[k]);
+    }
+    gs = was;
+    MapGL.setTreeAtlas(c, TCELL, n);
+    treeAtlasVer++;
+  }
+  function treeCell(x, y, i, conifer) {
+    const shape = (h(i, 66) * 4) | 0;
+    if (conifer) return 1 + shape;
+    if (treeMode === 'bare') return 5 + ((h(i, 66) * 6) | 0);
+    if (treeMode === 'autumn') return 5 + (((h(i, 65) * 4) | 0) * 5 + autumnPick(x, y, i)) * 4 + shape;
+    const [deep, k] = crownPick(x, y, i);
+    return 5 + (deep * 4 + k) * 4 + shape;
+  }
+  // the trees of the close-up squares that are painted (the others still show the baked map's trees)
+  function gpuTrees(s) {
+    if (!detailWant(s)) return false;
+    treeAtlas();
+    const [cx0, cx1, cy0, cy1] = detailRange(s), ready = [];
+    for (let cy = cy0; cy <= cy1; cy++)
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const e = detail.get(cy * 4096 + cx);
+        if (e && !e.dirty && e.P === detailP && e.sk === detailSK) ready.push(cy * 4096 + cx);
+      }
+    const key = ready.join(',') + '|' + treeAtlasVer + '|' + detailP;
+    if (key !== treeKey) {
+      treeKey = key;
+      const list = [];
+      for (const k of ready) {
+        const x0 = (k % 4096) * CH, y0 = Math.floor(k / 4096) * CH;
+        for (let y = y0; y < Math.min(world.H, y0 + CH); y++)
+          for (let x = x0; x < Math.min(world.W, x0 + CH); x++) {
+            const i = y * world.W + x;
+            if (world.tiles[i] !== T.TREE) continue;
+            const [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]);
+            list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283]);
+          }
+      }
+      MapGL.setTrees(list);
+    }
+    return true;
+  }
+  // which way the shadows fall (tile units for a crown of radius 1), from the time of day
+  function sunShadow(tod) {
+    const f = Math.max(0, Math.min(1, (tod - 0.06) / 0.64)), elev = Math.sin(Math.PI * f);
+    const long = 1 + 1.3 * (1 - elev);
+    return [-(1 - 2 * f) * 0.55 * long, (0.22 + 0.18 * (1 - elev)) * long];
+  }
+
   // from here on the frame draws into the label layer, over the lit world
   function toUI(s, close) {
     frameS = s;
@@ -3199,7 +3307,8 @@ const TribeMap = (() => {
     if (dark > 0) paintLights(frameS, dark);
     const t0 = performance.now();
     const on = MapGL.present({
-      worldCanvas: canvas, lightCanvas, dpr, W, H, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      groundCanvas: canvas, objCanvas, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
+      sun: sunShadow(snap.tod), shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
       ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
@@ -6273,6 +6382,7 @@ const TribeMap = (() => {
     drawErosion(s);
     drawGrain(s);
     drawLodes(s);
+    toObjects();
     drawClamps(s, t);
     drawBands(s, t);
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;

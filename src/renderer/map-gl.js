@@ -21,7 +21,7 @@ void main() {
   vUV = aUV;
 }`;
 
-  const fragment = `#version 300 es
+  const groundFrag = `#version 300 es
 precision highp float;
 in vec2 vUV;
 out vec4 finalColor;
@@ -79,8 +79,88 @@ vec3 waterAt(vec2 world, float s, float t, float day) {
   float brk = noise(world * 1.7 + vec2(t * 0.3, 0.0));
   float edge = smoothstep(0.16, 0.02, sd - (brk - 0.5) * 0.08);
   float swell = sin(sd * 8.0 - t * 1.5 + noise(world * 0.5) * 6.0);
-  float band = smoothstep(0.8, 0.97, swell) * smoothstep(1.1, 0.2, sd) * smoothstep(0.35, 0.6, brk) * smoothstep(0.3, 0.5, open);
-  float foam = max(edge * 0.7, band * 0.5 * clamp((s - 4.0) / 6.0, 0.0, 1.0));
+  float band = smoothstep(0.8, 0.97, swell) * smoothstep(1.1, 0.2, sd) * smoothstep(0.35, 0.6, brk) * smoothstep(0.5, 0.7, open);
+  float foam = max(edge * 0.7, band * 0.35 * clamp((s - 4.0) / 6.0, 0.0, 1.0));
+  c = mix(c, vec3(0.84, 0.91, 0.92), foam);
+  // a slow sheen across open water
+  c *= 1.0 + (fbm(world * 0.15 + vec2(t * 0.02, 0.0)) - 0.5) * 0.12;
+  // winter: open water dark and still
+  c *= 1.0 - uMood2.w * 0.25;
+  return c;
+}
+
+void main() {
+  vec2 px = vUV * uView.xy;
+  float s = uCam.z, t = uCam.w;
+  vec2 world = uCam.xy + (px - uView.xy * 0.5) / s;
+  float day = 1.0 - uMood.x;
+  // the 2D ground leaves the water clear; the water itself is drawn here, under it
+  vec4 base = texture(uTexture, vUV);
+  vec3 col = base.rgb;
+  if (base.a < 0.999 && uMood.w > 0.0) col += waterAt(world, s, t, day) * (1.0 - base.a);
+  finalColor = vec4(col, 1.0);
+}`;
+
+  const postFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture; // the 2D map picture
+uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
+uniform sampler2D uShore;   // four texels a tile: r the distance from the shore (tiles, +3 .. -3, water positive)
+uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
+uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
+uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
+uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
+uniform vec4 uMood2; // vignette, night ambient (how dark the unlit land gets), glint strength, winter
+
+float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 r = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int k = 0; k < 5; k++) { v += a * noise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
+  return v;
+}
+
+float wave(vec2 p, float t) {
+  return noise(p + vec2(t * 0.30, t * 0.15)) * 0.6 + noise(p * 2.3 - vec2(t * 0.21, -t * 0.34)) * 0.3 + noise(p * 5.1 + vec2(-t * 0.5, t * 0.4)) * 0.1;
+}
+vec3 waterAt(vec2 world, float s, float t, float day) {
+  vec2 wuv = world / uView.zw;
+  float sd = texture(uShore, wuv).r * 6.0 - 3.0;
+  vec3 wf = texture(uWater, wuv).rgb;
+  float fish = wf.g, open = wf.b;
+  // turquoise shallows by the shore, deep blue further out; fished-out water is greyer
+  float d = clamp(0.12 + max(sd, 0.0) / 2.6, 0.0, 1.0), depth = d * (2.0 - d);
+  vec3 c = mix(vec3(0.306, 0.588, 0.612), vec3(0.11, 0.29, 0.44), depth);
+  float avg = (c.r + c.g + c.b) / 3.0;
+  c = mix(c, vec3(avg, avg, avg + 0.02), (1.0 - fish) * 0.45);
+  // the surface: moving swells, lit from the top left like the rest of the map
+  // (the swells keep to a dozen pixels or more across when far out, so open sea doesn't turn to grain)
+  vec2 p = world * clamp(s / 12.0, 0.2, 0.9);
+  float e = 0.2;
+  float hx = wave(p - vec2(e, 0.0), t) - wave(p + vec2(e, 0.0), t);
+  float hy = wave(p - vec2(0.0, e), t) - wave(p + vec2(0.0, e), t);
+  vec3 n = normalize(vec3(hx, hy, e * 2.4));
+  vec3 L = normalize(vec3(-0.5, -0.6, 0.62));
+  c *= 1.0 + (max(dot(n, L), 0.0) - 0.64) * 0.22 * clamp((s - 2.0) / 8.0, 0.35, 1.0);
+  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 140.0);
+  c += vec3(1.0, 0.97, 0.88) * spec * 0.3 * uMood2.z * (0.25 + 0.75 * day) * clamp((s - 2.0) / 5.0, 0.0, 1.0);
+  // sunlight dancing on the bottom in the shallows
+  float sh = 1.0 - smoothstep(0.0, 1.1, sd);
+  float ca = abs(noise(world * 2.4 + t * 0.35) - noise(world * 3.1 - t * 0.28));
+  c += vec3(0.03, 0.04, 0.03) * smoothstep(0.08, 0.0, ca) * sh * day * clamp((s - 5.0) / 6.0, 0.0, 1.0);
+  // foam: a broken line along the shore, and on open coasts the swells breaking as they come in
+  float brk = noise(world * 1.7 + vec2(t * 0.3, 0.0));
+  float edge = smoothstep(0.16, 0.02, sd - (brk - 0.5) * 0.08);
+  float swell = sin(sd * 8.0 - t * 1.5 + noise(world * 0.5) * 6.0);
+  float band = smoothstep(0.8, 0.97, swell) * smoothstep(1.1, 0.2, sd) * smoothstep(0.35, 0.6, brk) * smoothstep(0.5, 0.7, open);
+  float foam = max(edge * 0.7, band * 0.35 * clamp((s - 4.0) / 6.0, 0.0, 1.0));
   c = mix(c, vec3(0.84, 0.91, 0.92), foam);
   // a slow sheen across open water
   c *= 1.0 + (fbm(world * 0.15 + vec2(t * 0.02, 0.0)) - 0.5) * 0.12;
@@ -96,10 +176,8 @@ void main() {
   float dark = uMood.x;
   float day = 1.0 - dark;
 
-  // the 2D picture leaves the water clear; the water itself is drawn here, under it
-  vec4 base = texture(uTexture, vUV);
-  vec3 col = base.rgb;
-  if (base.a < 0.999 && uMood.w > 0.0) col += waterAt(world, s, t, day) * (1.0 - base.a);
+  // the whole scene (ground and water, tree shadows and crowns, everything built), lit and graded here
+  vec3 col = texture(uTexture, vUV).rgb;
 
   // the shadows of clouds drifting over the land and sea, by day
   if (uMood.z > 0.0) {
@@ -131,44 +209,55 @@ void main() {
   finalColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
-  async function init(glCanvas, worldCanvas, lightCanvas) {
+
+  let objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
+  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
+  async function init(glCanvas, groundCanvas, objCanvas, lightCanvas) {
     if (ok || failed) return ok;
     try {
       if (!window.PIXI) throw new Error('PixiJS not loaded');
       const P = window.PIXI;
+      // the browser build of the no-eval add-on patches its own copy of the particle buffer, not PixiJS's
+      if (P.ParticleBuffer && P.generateParticleUpdatePolyfill) P.ParticleBuffer.prototype.generateParticleUpdate = P.generateParticleUpdatePolyfill;
       app = new P.Application();
       await app.init({ canvas: glCanvas, preference: 'webgl', autoStart: false, backgroundAlpha: 0, antialias: false, resolution: window.devicePixelRatio || 1, autoDensity: false, width: 2, height: 2 });
       if (!app.renderer || app.renderer.type !== P.RendererType.WEBGL) throw new Error('no WebGL');
-      worldTex = P.Texture.from(worldCanvas);
+      worldTex = P.Texture.from(groundCanvas);
+      objTex = P.Texture.from(objCanvas);
       lightTex = P.Texture.from(lightCanvas);
-      waterCanvas = document.createElement('canvas');
-      waterCanvas.width = waterCanvas.height = 2;
+      const blank = () => {
+        const c = document.createElement('canvas');
+        c.width = c.height = 2;
+        return c;
+      };
+      waterCanvas = blank();
       waterTex = P.Texture.from(waterCanvas);
-      shoreCanvas = document.createElement('canvas');
-      shoreCanvas.width = shoreCanvas.height = 2;
+      shoreCanvas = blank();
       shoreTex = P.Texture.from(shoreCanvas);
-      shader = P.Shader.from({
-        gl: { vertex, fragment },
-        resources: {
-          uTexture: worldTex.source,
-          uWater: waterTex.source,
-          uLight: lightTex.source,
-          uShore: shoreTex.source,
-          mood: new P.UniformGroup({
-            uCam: { value: new Float32Array(4), type: 'vec4<f32>' },
-            uView: { value: new Float32Array(4), type: 'vec4<f32>' },
-            uMood: { value: new Float32Array(4), type: 'vec4<f32>' },
-            uMood2: { value: new Float32Array(4), type: 'vec4<f32>' },
-          }),
-        },
+      mood = new P.UniformGroup({
+        uCam: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uView: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uMood: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uMood2: { value: new Float32Array(4), type: 'vec4<f32>' },
       });
-      const geometry = new P.MeshGeometry({
+      const quad = () => new P.MeshGeometry({
         positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
         uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
       });
-      mesh = new P.Mesh({ geometry, shader });
-      app.stage.addChild(mesh);
+      // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
+      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, mood } });
+      groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
+      shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
+      crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
+      objSprite = new P.Sprite(objTex);
+      scene = new P.Container();
+      scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
+      sceneRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      // then the light and the grade over the whole scene
+      postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, mood } });
+      postMesh = new P.Mesh({ geometry: quad(), shader: postShader });
+      app.stage.addChild(postMesh);
       ok = true;
     } catch (e) {
       console.warn('map GPU layer off:', e && e.message);
@@ -178,6 +267,41 @@ void main() {
       app = null;
     }
     return ok;
+  }
+
+  // the trees' pictures: one cell each, drawn by tribe-map.js in the season (shadow in cell 0)
+  function setTreeAtlas(canvas, cell, n) {
+    if (!ok) return;
+    const P = window.PIXI;
+    if (!atlasTex) atlasTex = P.Texture.from(canvas);
+    atlasTex.source.resize(canvas.width, canvas.height);
+    atlasTex.source.update();
+    const cols = Math.floor(canvas.width / cell);
+    cellTex = [];
+    for (let k = 0; k < n; k++) cellTex.push(new P.Texture({ source: atlasTex.source, frame: new P.Rectangle((k % cols) * cell, Math.floor(k / cols) * cell, cell, cell) }));
+    shadowTex = cellTex[0];
+    for (const t of trees) {
+      t.crown.texture = cellTex[t.cell] || cellTex[1];
+      t.shadow.texture = shadowTex;
+    }
+    crownPC.update();
+    shadowPC.update();
+  }
+  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase]
+  function setTrees(list) {
+    if (!ok || !cellTex.length) return;
+    const P = window.PIXI;
+    crownPC.removeParticles();
+    shadowPC.removeParticles();
+    trees = list.map(([x, y, rad, cell, ph]) => ({
+      x, y, rad, cell, ph,
+      crown: new P.Particle({ texture: cellTex[cell] || cellTex[1], anchorX: 0.5, anchorY: 0.5 }),
+      shadow: new P.Particle({ texture: shadowTex, anchorX: 0.5, anchorY: 0.5 }),
+    }));
+    for (let k = 0; k < trees.length; k += 2000) {
+      shadowPC.addParticle(...trees.slice(k, k + 2000).map((t) => t.shadow));
+      crownPC.addParticle(...trees.slice(k, k + 2000).map((t) => t.crown));
+    }
   }
 
   // where the water is (one pixel a tile, smoothed by the GPU between tiles): r water, g fish, b open water
@@ -233,18 +357,46 @@ void main() {
       const r = o.dpr;
       if (o.W !== lastW || o.H !== lastH || r !== lastR) {
         app.renderer.resize(o.W, o.H, r);
+        sceneRT.resize(o.W, o.H, r);
         lastW = o.W;
         lastH = o.H;
         lastR = r;
       }
-      worldTex.source.resize(o.worldCanvas.width, o.worldCanvas.height);
+      worldTex.source.resize(o.groundCanvas.width, o.groundCanvas.height);
       worldTex.source.update();
+      objTex.source.resize(o.objCanvas.width, o.objCanvas.height);
+      objTex.source.update();
       if (o.dark > 0) {
         lightTex.source.resize(o.lightCanvas.width, o.lightCanvas.height);
         lightTex.source.update();
       }
-      mesh.scale.set(o.W, o.H);
-      const u = shader.resources.mood.uniforms;
+      groundMesh.scale.set(o.W, o.H);
+      postMesh.scale.set(o.W, o.H);
+      objSprite.width = o.W;
+      objSprite.height = o.H;
+      // the trees: each crown sways a little in the wind; its shadow falls away from the sun
+      const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s, t = o.time;
+      const on = o.trees && trees.length;
+      crownPC.visible = shadowPC.visible = !!on;
+      if (on) {
+        const cell = o.treeCell, k = 1 / o.treeR; // the crown's radius in the cell, in cell pixels
+        const [sdx, sdy] = o.sun, slen = Math.hypot(sdx, sdy), sang = Math.atan2(sdy, sdx);
+        shadowPC.alpha = o.shadowA;
+        for (const tr of trees) {
+          const sc = tr.rad * s * k, w = o.wind;
+          const sway = Math.sin(t * (1.3 + w) + tr.ph) * 0.5 + Math.sin(t * (2.1 + w) + tr.ph * 1.7) * 0.25;
+          const px = cx + tr.x * s, py = cy + tr.y * s;
+          tr.crown.x = px + sway * tr.rad * s * 0.05 * (0.5 + w);
+          tr.crown.y = py + sway * tr.rad * s * 0.02 * (0.5 + w);
+          tr.crown.scaleX = tr.crown.scaleY = sc;
+          tr.shadow.x = px + sdx * tr.rad * s;
+          tr.shadow.y = py + sdy * tr.rad * s;
+          tr.shadow.rotation = sang;
+          tr.shadow.scaleX = sc * (1 + slen * 0.9);
+          tr.shadow.scaleY = sc * 0.92;
+        }
+      }
+      const u = mood.uniforms;
       u.uCam[0] = o.camX;
       u.uCam[1] = o.camY;
       u.uCam[2] = o.s;
@@ -261,6 +413,7 @@ void main() {
       u.uMood2[1] = o.ambient;
       u.uMood2[2] = o.glint;
       u.uMood2[3] = o.winter || 0;
+      app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render(app.stage);
       return true;
     } catch (e) {
@@ -271,5 +424,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, present, get on() { return ok; } };
+  return { init, setWater, setShore, setTreeAtlas, setTrees, present, get on() { return ok; } };
 })();
