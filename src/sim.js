@@ -3309,7 +3309,17 @@ function supplyDay(s) {
 // give them), draws no newcomers and sends families off to new land; once the land is all taken,
 // the population stops growing. A group that trades moves food between its places, so towns and
 // cities can outgrow their own fields while the villages around them have spare.
-const reachOf = (c) => (c.techs.plough ? 17 : 15);
+const reachOf = (c) => (c.techs.plough ? (c.techs.heavyplough ? 19 : 17) : 15); // the heavy plough's teams break ground further out
+// Better farming feeds more mouths from the same land: iron hoes and shares work the ground deeper,
+// beans and fallow rest it and put back what the grain takes, and three fields more so.
+const farmMul = (c) => (c.techs.irontools ? FARM_IRON : 1) * (c.techs.legumes ? FARM_BEANS : 1) * (c.techs.rotation ? FARM_THREE : 1);
+const FARM_IRON = +(process.env.FARM_IRON || 1.15), FARM_BEANS = +(process.env.FARM_BEANS || 1.2), FARM_THREE = +(process.env.FARM_THREE || 1.25);
+// Infields: with muck and infields, the dung of the byres and the waste of every household go onto
+// the fields nearest home, which bear far more and never wear out. The ring is wider round a big
+// place and one with many beasts.
+const INFIELD = +(process.env.INFIELD || 1.6);
+const infieldR = (s, c, st) => (c.techs.manuring && st.pop && !st.nomad ? 3 + 0.5 * Math.sqrt(st.pop) + Math.min(3, (st.herd || 0) / 15) : 0);
+const infieldMul = (s, c, st, x, y) => { const r = infieldR(s, c, st); return r && Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) <= r ? INFIELD : 1; };
 // Low, flat ground near the water: heavy wet clay that the old scratch plough could hardly break.
 // With the heavy plough it is the best land there is.
 const heavyW = new WeakMap();
@@ -3329,9 +3339,9 @@ function heavyLand(s) {
   heavyW.set(s, m);
   return m;
 }
-const HEAVY_YIELD = 1.3;
+const HEAVY_YIELD = +(process.env.HEAVY_YIELD || 1.5);
 const heavyOf = (s, c, i) => (c.techs.heavyplough && heavyLand(s)[i] ? HEAVY_YIELD : 1);
-function tileYield(s, c, fx, i, soil, fert, fishy) {
+function tileYield(s, c, fx, i, soil, fert, fishy, farmF = 1) {
   const t = s.tiles[i];
   if (t === T.WATER) return 0;
   let y = t === T.SAND ? 0.003 : 0;
@@ -3343,7 +3353,7 @@ function tileYield(s, c, fx, i, soil, fert, fishy) {
     y += 0.02 * (K > 0.5 ? Math.min(1, (s.game ? s.game[b] : K) / K) : 0);
   }
   if (t === T.GRASS || t === T.FIELD) {
-    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) + (c.techs.husbandry ? 0.008 : 0);
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) * farmF + (c.techs.husbandry ? 0.008 : 0);
     else y += 0.012;
   }
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
@@ -3370,7 +3380,8 @@ function capacityDay(s) {
   for (let i = 0; i < W * H; i++) {
     if (!who[i]) continue;
     const st = s.settlements[who[i] - 1], c = clanOfSt(s, st);
-    cap[st.id] = (cap[st.id] || 0) + tileYield(s, c, fxOf(c), i, soil, fert, fishy);
+    const fm = c.techs.irontools || c.techs.manuring ? farmMul(c) * (bd[i] <= infieldR(s, c, st) ? INFIELD : 1) : 1;
+    cap[st.id] = (cap[st.id] || 0) + tileYield(s, c, fxOf(c), i, soil, fert, fishy, fm);
   }
   for (const st of s.settlements) st.cap = st.pop ? Math.max(1, Math.round(cap[st.id] || 0)) : 0;
   for (const c of s.clans) {
@@ -7473,11 +7484,23 @@ function fertOf(s) {
 }
 function soilDay(s) {
   const f = fertOf(s), own = landOwner(s);
-  const rot = s.settlements.map((st) => !!(st.pop && clanOfSt(s, st).techs.rotation));
+  // fields rest under three fields (or beans and fallow) and come back faster
+  const rot = s.settlements.map((st) => (st.pop ? (clanOfSt(s, st).techs.rotation ? 1.5 : clanOfSt(s, st).techs.legumes ? 1 : 0.5) : 0.5));
   for (let i = 0; i < f.length; i++) {
     if (f[i] >= 100) continue;
     const t = s.tiles[i];
-    f[i] = Math.min(100, f[i] + (t === T.FIELD ? (own[i] && rot[own[i] - 1] ? 1.5 : 0.5) : t === T.GRASS ? 4 : 2));
+    f[i] = Math.min(100, f[i] + (t === T.FIELD ? (own[i] ? rot[own[i] - 1] : 0.5) : t === T.GRASS ? 4 : 2));
+  }
+  // muck carted onto the infields
+  for (const st of s.settlements) {
+    if (!st.pop || st.nomad) continue;
+    const r = infieldR(s, clanOfSt(s, st), st);
+    if (!r) continue;
+    for (let y = Math.max(0, Math.floor(st.y - r)); y <= Math.min(H - 1, Math.ceil(st.y + r)); y++)
+      for (let x = Math.max(0, Math.floor(st.x - r)); x <= Math.min(W - 1, Math.ceil(st.x + r)); x++) {
+        const i = y * W + x;
+        if (s.tiles[i] === T.FIELD && f[i] < 100 && own[i] === st.id && Math.hypot(x + 0.5 - st.x, y + 0.5 - st.y) <= r) f[i] = Math.min(100, f[i] + 3);
+      }
   }
   // flocks graze the fallow and manure it
   for (const st of s.settlements) {
@@ -10358,12 +10381,12 @@ function act(s, p, task) {
         if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i), left = ripeLeft(s.res[task.i]);
+          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
           p.carry = { kind: 'food', n: full * left, field: task.i };
           st.reaped = (st.reaped || 0) + full * left;
           if (left < 1) grainLost(s, st, full * (1 - left), seasonOf(s) === 3 ? 'winter' : st.reapWhy);
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
-          f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10) * (kx.techs.rotation ? 0.5 : 1));
+          f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10) * (kx.techs.rotation ? 0.5 : kx.techs.legumes ? 0.7 : 1));
           erodeField(s, kx, task.i);
           saltField(s, kx, task.i);
           if (saltAt(s, task.i) >= SALT_QUIT) {
