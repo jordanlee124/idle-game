@@ -3145,8 +3145,78 @@ const TribeMap = (() => {
     MapGL.setLand(world.W, world.H, world.hills, (i) => (snowy ? 0 : world.tiles[i] === T.GRASS ? 1 : world.tiles[i] === T.FIELD ? 2 : world.tiles[i] === T.BUSH ? 0.4 : 0));
     glWaterAt = performance.now();
     glWaterDirty = false;
+    glGround();
     if (shore || glShoreDirty) glShore();
     glShoreDirty = false;
+  }
+  // what the ground is made of, for the GPU's close-up relief: grass, bare earth (fields, worn tracks, washed-out
+  // ground, the floor under trees) or sand. Water takes the mean of the land round it, so shores blend smoothly.
+  let glMatDirty = false, glMatAt = 0, glMat = null;
+  function glGround() {
+    glMatAt = performance.now();
+    glMatDirty = false;
+    if (!glOn || !world) return;
+    const WW = world.W, HH = world.H, n = WW * HH;
+    if (!glMat || glMat.length !== n * 3) glMat = new Float32Array(n * 3);
+    const m = glMat;
+    for (let i = 0; i < n; i++) {
+      const t = world.tiles[i];
+      let g = 0, e = 0, sd = 0;
+      if (t === T.GRASS) g = 1;
+      else if (t === T.BUSH) {
+        g = 0.8;
+        e = 0.2;
+      } else if (t === T.TREE) {
+        g = 0.5;
+        e = 0.5;
+      }
+      else if (t === T.FIELD) e = 1;
+      else if (t === T.SAND) sd = 1;
+      if (wearLvl && wearLvl[i] && t !== T.WATER) {
+        const w = Math.min(1, wearLvl[i] * 0.25);
+        e += (g + sd * 0.5) * w;
+        g -= g * w;
+        sd -= sd * 0.5 * w;
+      }
+      m[i * 3] = g;
+      m[i * 3 + 1] = e;
+      m[i * 3 + 2] = sd;
+    }
+    for (let k = 0; k < erodeList.length; k += 2) {
+      const i = erodeList[k], l = erodeList[k + 1];
+      if (world.tiles[i] === T.WATER) continue;
+      const w = l >= 4 ? (l - 3) * 0.25 : l * 0.28, to = l >= 4 ? 2 : 1;
+      for (let c = 0; c < 3; c++) {
+        if (c === to) continue;
+        m[i * 3 + to] += m[i * 3 + c] * w;
+        m[i * 3 + c] *= 1 - w;
+      }
+    }
+    MapGL.setGround(WW, HH, (d) => {
+      for (let y = 0; y < HH; y++)
+        for (let x = 0; x < WW; x++) {
+          const i = y * WW + x, k = i * 4;
+          if (world.tiles[i] !== T.WATER) {
+            for (let c = 0; c < 3; c++) d[k + c] = Math.min(255, m[i * 3 + c] * 255);
+          } else {
+            let a = 0, b = 0, c2 = 0, cnt = 0;
+            for (let dy = -1; dy <= 1; dy++)
+              for (let dx = -1; dx <= 1; dx++) {
+                const xx = x + dx, yy = y + dy, j = yy * WW + xx;
+                if (xx < 0 || yy < 0 || xx >= WW || yy >= HH || world.tiles[j] === T.WATER) continue;
+                a += m[j * 3];
+                b += m[j * 3 + 1];
+                c2 += m[j * 3 + 2];
+                cnt++;
+              }
+            if (!cnt) c2 = cnt = 1;
+            d[k] = (a / cnt) * 255;
+            d[k + 1] = (b / cnt) * 255;
+            d[k + 2] = (c2 / cnt) * 255;
+          }
+          d[k + 3] = 255;
+        }
+    });
   }
   function glShore() {
     if (!glOn || !world || !shoreUp) return;
@@ -3311,6 +3381,7 @@ const TribeMap = (() => {
   function presentGL(now) {
     if (!glOn) return;
     if (glWaterDirty && now - glWaterAt > 3000) glWater(false);
+    else if (glMatDirty && now - glMatAt > 3000) glGround();
     const dark = frameClose ? darkAt(snap.tod) : 0;
     glNight = dark;
     if (dark > 0) paintLights(frameS, dark);
@@ -3903,6 +3974,7 @@ const TribeMap = (() => {
     const WW = world.W, HH = world.H;
     wearLvl = new Uint8Array(WW * HH);
     for (let k = 0; k < list.length; k += 2) wearLvl[list[k]] = list[k + 1];
+    glMatDirty = true;
     const lv = (x, y) => (x < 0 || y < 0 || x >= WW || y >= HH ? 0 : wearLvl[y * WW + x]);
     // which worn tiles a track runs between: side by side, or corner to corner where it doesn't
     // already turn through a side tile
@@ -3992,6 +4064,7 @@ const TribeMap = (() => {
     g.putImageData(img, 0, 0);
     erodeCanvas = list.length ? c : null;
     erodeList = list;
+    glMatDirty = true;
   }
   let erodeList = [];
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
@@ -6754,6 +6827,7 @@ const TribeMap = (() => {
       if (w.wear) setWear(w.wear);
       erodeCanvas = null;
       if (w.erode) setErode(w.erode);
+      glGround();
       seenGrid = null;
       fogKey = '';
       if (w.seen) setSeen(w.seen);

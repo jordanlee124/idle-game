@@ -29,6 +29,9 @@ uniform sampler2D uTexture; // the 2D map picture
 uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
 uniform sampler2D uShore;   // four texels a tile: r the distance from the shore (tiles, +3 .. -3, water positive)
 uniform sampler2D uLand;    // one texel a tile: r the lie of the land (hills), g grass or crops, b crops
+uniform sampler2D uMat;     // one texel a tile: how much of the ground is r grass, g bare earth, b sand
+uniform sampler2D uDetail;  // tiling close-up relief, four tiles a repeat: r grass blades, g earth clods, b sand grain
+uniform sampler2D uSnowD;   // tiling snow, five tiles a repeat: r soft drifts, g sparkle
 uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
 uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
 uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
@@ -116,6 +119,42 @@ void main() {
       float gust = fbm(world * 0.07 - wdir * t * 0.12);
       float stir = noise(world * 1.6 - wdir * t * 1.3);
       col *= 1.0 + ((gust - 0.5) * 0.16 + (stir - 0.5) * 0.05 * (1.0 + land.b)) * g * uMood2.z;
+    }
+  }
+  // up close, the ground itself: grass blades, clods and pebbles in bare earth, grain in the sand, drifted snow.
+  // Only the brightness is touched (the colour of the season, the soil and the wear stays the 2D map's), and the
+  // relief is lit by the same sun as the hills and the trees' shadows. Fixed to the world, so it never swims.
+  float zf = smoothstep(10.0, 25.0, s);
+  if (base.a > 0.0 && zf > 0.0) {
+    vec2 wuv = world / uView.zw;
+    vec3 m = texture(uMat, wuv).rgb;
+    float snow = clamp(uMood2.w * 1.1, 0.0, 1.0);
+    vec3 w = m * vec3(1.15, 1.0, 0.7) / max(m.r + m.g + m.b, 1.0) * (1.0 - snow * 0.85);
+    // patchy, so the repeat doesn't show: the relief comes and goes a little over a few tiles
+    w *= 0.75 + 0.5 * noise(world * 0.31 + 5.3);
+    vec2 duv = world * 0.25, ex = vec2(1.0 / 256.0, 0.0), ey = vec2(0.0, 1.0 / 256.0);
+    vec3 d0 = texture(uDetail, duv).rgb - 0.5;
+    vec3 gx = texture(uDetail, duv + ex).rgb - texture(uDetail, duv - ex).rgb;
+    vec3 gy = texture(uDetail, duv + ey).rgb - texture(uDetail, duv - ey).rgb;
+    // a second, turned and larger copy under it, for the tone only
+    vec3 d1 = texture(uDetail, mat2(0.8, -0.6, 0.6, 0.8) * world * 0.13 + 0.37).rgb - 0.5;
+    float hgt = dot(w, d0 * 0.75 + d1 * 0.35);
+    vec3 wl = w * vec3(0.55, 1.0, 0.8); // blades show more by their tone than their relief
+    vec2 grad = vec2(dot(wl, gx), dot(wl, gy));
+    // snow: soft drifts, lit the same way
+    vec2 suv = world * 0.2, sx = vec2(1.5 / 256.0, 0.0), sy = vec2(0.0, 1.5 / 256.0);
+    vec2 sn = texture(uSnowD, suv).rg;
+    if (snow > 0.0) {
+      hgt += (sn.r - 0.5) * 0.35 * snow;
+      grad += vec2(texture(uSnowD, suv + sx).r - texture(uSnowD, suv - sx).r, texture(uSnowD, suv + sy).r - texture(uSnowD, suv - sy).r) * 0.5 * snow;
+    }
+    vec3 L = normalize(vec3(uSun.x, uSun.y, 0.35 + uSun.z));
+    float lit = clamp(-(grad.x * L.x + grad.y * L.y) * 3.2 / L.z, -0.6, 0.6);
+    col *= 1.0 + (hgt * 0.42 + lit * 0.32 * uSun.w) * zf;
+    // the snow glitters here and there in the sun
+    if (snow > 0.0) {
+      float tw = smoothstep(0.45, 0.8, noise(world * 3.7 + vec2(t * 0.5, -t * 0.3)));
+      col += vec3(0.95, 0.97, 1.0) * sn.g * tw * snow * day * 0.45 * zf;
     }
   }
   if (base.a < 0.999 && uMood.w > 0.0) col += waterAt(world, s, t, day) * (1.0 - base.a);
@@ -235,6 +274,152 @@ void main() {
 
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
+  let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
+
+  // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
+  // Everything is drawn wrapped round the edges, so the pictures tile without a seam.
+  const DN = 256;
+  function rng(seed) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let r = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  // tiling value noise, -1..1, with cells across the picture
+  function tnoise(cells, rnd) {
+    const lat = new Float32Array(cells * cells).map(() => rnd() * 2 - 1), out = new Float32Array(DN * DN);
+    for (let y = 0; y < DN; y++)
+      for (let x = 0; x < DN; x++) {
+        const fx = (x / DN) * cells, fy = (y / DN) * cells, ix = Math.floor(fx), iy = Math.floor(fy);
+        let u = fx - ix, v = fy - iy;
+        u = u * u * (3 - 2 * u);
+        v = v * v * (3 - 2 * v);
+        const a = lat[iy * cells + ix], b = lat[iy * cells + ((ix + 1) % cells)];
+        const c = lat[((iy + 1) % cells) * cells + ix], d = lat[((iy + 1) % cells) * cells + ((ix + 1) % cells)];
+        out[y * DN + x] = (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+      }
+    return out;
+  }
+  function grayCanvas(base) {
+    const c = document.createElement('canvas');
+    c.width = c.height = DN;
+    const g = c.getContext('2d'), img = g.createImageData(DN, DN);
+    for (let i = 0; i < DN * DN; i++) {
+      const v = Math.max(0, Math.min(255, 128 + base(i)));
+      img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
+      img.data[i * 4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    return g;
+  }
+  // draw something at (x, y), and again across each edge it crosses
+  function wrapped(x, y, r, fn) {
+    for (const ox of [-DN, 0, DN])
+      for (const oy of [-DN, 0, DN]) if (x + ox > -r && x + ox < DN + r && y + oy > -r && y + oy < DN + r) fn(x + ox, y + oy);
+  }
+  const grey = (v) => `rgb(${v | 0},${v | 0},${v | 0})`;
+  function makeDetail() {
+    const rnd = rng(9137);
+    // grass: tufts of short blades fanning out from their roots, darker ground showing between, and loose blades
+    const n1 = tnoise(8, rnd), n2 = tnoise(24, rnd);
+    const gr = grayCanvas((i) => n1[i] * 18 + n2[i] * 8 - 34);
+    gr.lineCap = 'round';
+    const blade = (x, y, a, l, v, wd) =>
+      wrapped(x, y, 12, (px, py) => {
+        const bx = px + Math.cos(a) * l, by = py + Math.sin(a) * l;
+        gr.strokeStyle = grey(v * 0.72);
+        gr.lineWidth = wd * 1.25;
+        gr.beginPath();
+        gr.moveTo(px, py);
+        gr.lineTo((px + bx) / 2, (py + by) / 2);
+        gr.stroke();
+        gr.strokeStyle = grey(v);
+        gr.lineWidth = wd;
+        gr.beginPath();
+        gr.moveTo((px * 2 + bx) / 3, (py * 2 + by) / 3);
+        gr.quadraticCurveTo((px + bx) / 2 + 0.8, (py + by) / 2, bx, by);
+        gr.stroke();
+      });
+    for (let k = 0; k < 760; k++) {
+      const x = rnd() * DN, y = rnd() * DN, nb = 4 + ((rnd() * 6) | 0), lean = (rnd() - 0.5) * 0.8, v0 = 150 + rnd() * 50;
+      for (let b = 0; b < nb; b++) {
+        const a = -Math.PI / 2 + lean + (rnd() - 0.5) * 2.0;
+        blade(x + (rnd() - 0.5) * 2, y + (rnd() - 0.5) * 1.5, a, 3.5 + rnd() * 5.5, v0 + rnd() * 50, 0.7 + rnd() * 0.6);
+      }
+    }
+    for (let k = 0; k < 1400; k++) blade(rnd() * DN, rnd() * DN, -Math.PI / 2 + (rnd() - 0.5) * 2.4, 2.5 + rnd() * 4, 135 + rnd() * 70, 0.7 + rnd() * 0.5);
+    // bare earth: lumpy clods with dark cracks between, small stones lying on it
+    const e1 = tnoise(16, rnd), e2 = tnoise(48, rnd), e3 = tnoise(6, rnd);
+    const ea = grayCanvas((i) => e3[i] * 14 + e1[i] * 20 + e2[i] * 12);
+    for (let k = 0; k < 520; k++) {
+      const x = rnd() * DN, y = rnd() * DN, r = 2 + rnd() * 5, v = 130 + rnd() * 60;
+      wrapped(x, y, r + 1, (px, py) => {
+        const gd = ea.createRadialGradient(px - r * 0.2, py - r * 0.2, 0, px, py, r);
+        gd.addColorStop(0, grey(v));
+        gd.addColorStop(1, 'rgba(128,128,128,0)');
+        ea.fillStyle = gd;
+        ea.fillRect(px - r, py - r, r * 2, r * 2);
+      });
+    }
+    ea.fillStyle = grey(70);
+    for (let k = 0; k < 900; k++) wrapped(rnd() * DN, rnd() * DN, 2, (px, py) => ea.fillRect(px, py, 1, 1));
+    for (let k = 0; k < 150; k++) {
+      const x = rnd() * DN, y = rnd() * DN, r = 0.9 + rnd() * 1.8, v = 205 + rnd() * 50, q = 0.6 + rnd() * 0.4, rot = rnd() * 3;
+      wrapped(x, y, r + 1, (px, py) => {
+        ea.fillStyle = grey(v);
+        ea.beginPath();
+        ea.ellipse(px, py, r, r * q, rot, 0, Math.PI * 2);
+        ea.fill();
+      });
+    }
+    // sand: a fine grain, faint ripples laid by the wind, a few pebbles
+    const s1 = tnoise(8, rnd), s2 = tnoise(4, rnd);
+    const sa = grayCanvas((i) => {
+      const x = i % DN, y = (i / DN) | 0;
+      return (rnd() - 0.5) * 34 + s1[i] * 10 + Math.sin(((y + x * 0.25) / DN) * Math.PI * 2 * 22 + s2[i] * 3) * 8;
+    });
+    for (let k = 0; k < 40; k++) {
+      const x = rnd() * DN, y = rnd() * DN, r = 0.8 + rnd() * 1.3, v = 200 + rnd() * 40;
+      wrapped(x, y, r + 1, (px, py) => {
+        sa.fillStyle = grey(v);
+        sa.beginPath();
+        sa.arc(px, py, r, 0, Math.PI * 2);
+        sa.fill();
+      });
+    }
+    // snow: soft drifts, and here and there a crystal catching the light
+    const w1 = tnoise(4, rnd), w2 = tnoise(10, rnd);
+    const sw = grayCanvas((i) => w1[i] * 40 + w2[i] * 16);
+    const merge = (chs, fill) => {
+      const c = document.createElement('canvas');
+      c.width = c.height = DN;
+      const g = c.getContext('2d'), img = g.createImageData(DN, DN), src = chs.map((x) => x && x.getImageData(0, 0, DN, DN).data);
+      // each relief averages mid grey, so it never makes the ground lighter or darker on the whole
+      const mid = src.map((d) => {
+        if (!d) return 0;
+        let a = 0;
+        for (let i = 0; i < DN * DN; i++) a += d[i * 4];
+        return 128 - a / (DN * DN);
+      });
+      for (let i = 0; i < DN * DN; i++) {
+        for (let k = 0; k < 3; k++) img.data[i * 4 + k] = src[k] ? src[k][i * 4] + mid[k] : 0;
+        img.data[i * 4 + 3] = 255;
+      }
+      if (fill) fill(img.data);
+      g.putImageData(img, 0, 0);
+      return c;
+    };
+    const detail = merge([gr, ea, sa]);
+    const snowC = merge([sw, null, null], (d) => {
+      for (let k = 0; k < 700; k++) {
+        const x = (rnd() * DN) | 0, y = (rnd() * DN) | 0, v = 140 + rnd() * 115;
+        for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) d[(((y + dy) % DN) * DN + ((x + dx) % DN)) * 4 + 1] = v;
+      }
+    });
+    return [detail, snowC];
+  }
   async function init(glCanvas, groundCanvas, objCanvas, lightCanvas) {
     if (ok || failed) return ok;
     try {
@@ -259,6 +444,13 @@ void main() {
       shoreTex = P.Texture.from(shoreCanvas);
       landCanvas = blank();
       landTex = P.Texture.from(landCanvas);
+      matCanvas = blank();
+      matTex = P.Texture.from(matCanvas);
+      // the ground's relief repeats across the world: wrapped, smoothed, with mipmaps so it doesn't shimmer further out
+      const tiling = (c) => new P.Texture({ source: new P.CanvasSource({ resource: c, addressMode: 'repeat', scaleMode: 'linear', mipmapFilter: 'linear', autoGenerateMipmaps: true, maxAnisotropy: 4 }) });
+      const [detailC, snowC] = makeDetail();
+      detailTex = tiling(detailC);
+      snowTex = tiling(snowC);
       mood = new P.UniformGroup({
         uSun: { value: new Float32Array(4), type: 'vec4<f32>' },
         uCam: { value: new Float32Array(4), type: 'vec4<f32>' },
@@ -272,7 +464,7 @@ void main() {
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
       });
       // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
-      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, mood } });
+      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, mood } });
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
@@ -381,6 +573,17 @@ void main() {
     landTex.source.resize(W, H);
     landTex.source.update();
   }
+  // what the ground is made of, one texel a tile: fill writes r grass, g bare earth, b sand (0..255)
+  function setGround(W, H, fill) {
+    if (!ok) return;
+    matCanvas.width = W;
+    matCanvas.height = H;
+    const g = matCanvas.getContext('2d'), img = g.createImageData(W, H);
+    fill(img.data);
+    g.putImageData(img, 0, 0);
+    matTex.source.resize(W, H);
+    matTex.source.update();
+  }
   // the distance from the shore, four texels a tile, as the 2D map works it out (so the foam meets its beaches)
   function setShore(w, h, fill) {
     if (!ok) return;
@@ -471,5 +674,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, setLand, setTreeAtlas, setTrees, present, get on() { return ok; } };
+  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, present, get on() { return ok; } };
 })();
