@@ -370,6 +370,7 @@ void main() {
 
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
+  let maskTex = null;
   let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
@@ -517,7 +518,49 @@ void main() {
     });
     return [detail, snowC];
   }
-  async function init(glCanvas, groundCanvas, objCanvas, lightCanvas) {
+  // Everything built and alive, from the 2D objects picture, with the sun on it: shadows cast from the height
+  // mask (how tall what stands there is) away from the sun, long in the morning and evening and short at noon,
+  // falling on the ground and on anything lower; and the edges facing the sun a little lit, those away shaded.
+  const objFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture; // the objects picture (premultiplied)
+uniform sampler2D uMask;    // alpha: height, 1 = HMAX tiles
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uSun;   // towards the sun (x, y), elevation, strength
+uniform vec4 uShade; // which way shadows fall (tiles across per tile of height), shadow strength, edge light strength
+const float HMAX = ${1.4};
+float hAt(vec2 uv) { return texture(uMask, uv).a * HMAX; }
+void main() {
+  vec4 o = texture(uTexture, vUV);
+  float here = hAt(vUV);
+  // in shadow if something along the line towards the sun stands taller than the distance to it allows
+  vec2 px = vec2(0.6 / uView.x, 0.0), py = vec2(0.0, 0.6 / uView.y); // about a pixel of the mask
+  vec2 per = uShade.xy * 1.7 * uCam.z / uView.xy; // uv the shadow moves for each tile of height
+  float sh = 0.0;
+  if (uShade.z > 0.01 && length(per) > 0.0) {
+    // a little jitter between pixels turns the steps between samples into a fine grain, which the blur of the mask hides
+    float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    for (int k = 1; k <= 16; k++) {
+      float d = (float(k) + j * 0.9) / 16.0 * HMAX;
+      vec2 p = vUV - per * d;
+      float m = (hAt(p) * 2.0 + hAt(p + px) + hAt(p - px) + hAt(p + py) + hAt(p - py)) / 6.0;
+      // the shadow softens toward its far end
+      sh = max(sh, smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * float(k) / 16.0));
+    }
+  }
+  sh *= uShade.z;
+  // edge light: the slope of the mask (blurred over a fifth of a tile) against the sun
+  float e = 0.2 * uCam.z;
+  vec2 dx = vec2(e / uView.x, 0.0), dy = vec2(0.0, e / uView.y);
+  vec2 g = vec2(hAt(vUV + dx) - hAt(vUV - dx), hAt(vUV + dy) - hAt(vUV - dy));
+  float lit = 1.0 - clamp(dot(g, uSun.xy) * 1.6, -1.0, 1.0) * uShade.w * step(0.01, here);
+  vec3 rgb = o.rgb * lit * (1.0 - sh * 0.5);
+  finalColor = vec4(rgb, o.a + sh * 0.5 * (1.0 - o.a));
+}`;
+  async function init(glCanvas, groundCanvas, objCanvas, lightCanvas, maskCanvas) {
     if (ok || failed) return ok;
     try {
       if (!window.PIXI) throw new Error('PixiJS not loaded');
@@ -530,6 +573,7 @@ void main() {
       worldTex = P.Texture.from(groundCanvas);
       objTex = P.Texture.from(objCanvas);
       lightTex = P.Texture.from(lightCanvas);
+      maskTex = P.Texture.from(maskCanvas);
       const blank = () => {
         const c = document.createElement('canvas');
         c.width = c.height = 2;
@@ -556,6 +600,7 @@ void main() {
         uMood2: { value: new Float32Array(4), type: 'vec4<f32>' },
         uWeather: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMoon: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uShade: { value: new Float32Array(4), type: 'vec4<f32>' },
       });
       const quad = () => new P.MeshGeometry({
         positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
@@ -567,7 +612,7 @@ void main() {
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
-      objSprite = new P.Sprite(objTex);
+      objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
       scene = new P.Container();
       scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
       initFx(P);
@@ -1055,8 +1100,11 @@ void main() {
       }
       groundMesh.scale.set(o.W, o.H);
       postMesh.scale.set(o.W, o.H);
-      objSprite.width = o.W;
-      objSprite.height = o.H;
+      objSprite.scale.set(o.W, o.H);
+      if (o.maskCanvas) {
+        maskTex.source.resize(o.maskCanvas.width, o.maskCanvas.height);
+        maskTex.source.update();
+      }
       // the trees: each crown sways a little in the wind; its shadow falls away from the sun
       const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s, t = o.time;
       const on = o.trees && trees.length;
@@ -1104,6 +1152,10 @@ void main() {
       u.uSun[2] = o.light[2];
       // by night the sun's shading gives way to the moon's (from the upper right of the view), and the glow grows
       u.uSun[3] = o.light[3] * (1 - 0.7 * o.dark);
+      u.uShade[0] = o.sun[0];
+      u.uShade[1] = o.sun[1];
+      u.uShade[2] = o.maskCanvas ? o.shadowA * (o.close ? 1 : 0.8) : 0;
+      u.uShade[3] = 0.16 * (1 - o.dark);
       u.uMoon[0] = 0.62;
       u.uMoon[1] = -0.5;
       u.uMoon[2] = o.dark;

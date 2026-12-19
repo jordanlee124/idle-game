@@ -17,6 +17,14 @@ const TribeMap = (() => {
   let canvas, ctx, W = 0, H = 0, dpr = 1;
   // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
   // graphics card; labels, clouds and weather go into uiCanvas above it
+  // the height mask: half the view's size; alpha 1 is MASK_H tiles tall
+  let maskCanvas = null, mctx = null;
+  const MK = 0.5, MASK_H = 1.4;
+  function maskStamp(fn, height) {
+    if (!glOn || !mctx) return;
+    mctx.globalAlpha = Math.min(1, height / MASK_H);
+    fn(mctx);
+  }
   let wctx = null, uiCanvas = null, uctx = null, glCanvas = null, lightCanvas = null, lctx = null, glOn = false, objCanvas = null, octx = null;
   let world = null;
   let terrain = null, tctx = null;
@@ -858,11 +866,18 @@ const TribeMap = (() => {
       uiCanvas.height = objCanvas.height = canvas.height;
       lightCanvas.width = Math.max(1, Math.ceil(W / 4));
       lightCanvas.height = Math.max(1, Math.ceil(H / 4));
+      maskCanvas.width = Math.max(1, Math.ceil(W * MK));
+      maskCanvas.height = Math.max(1, Math.ceil(H * MK));
     }
   }
   const sx = (x) => W / 2 + (x - cam.x) * cam.s;
   const sy = (y) => H / 2 + (y - cam.y) * cam.s;
+  // With the GPU layer on, the sun casts the shadows of buildings and people (from the height mask), so the
+  // fixed shadows the 2D drawings bake in, down and to the right, are left out while noBaked is set.
+  let noBaked = false;
+  const BAKED = new Set(['rgba(0,0,0,0.25)', 'rgba(0,0,0,0.28)', 'rgba(0,0,0,0.3)', 'rgba(0,0,0,0.35)']);
   function circle(x, y, r, c) {
+    if (noBaked && BAKED.has(c)) return;
     ctx.fillStyle = c;
     ctx.beginPath();
     ctx.arc(x, y, Math.max(0.3, r), 0, Math.PI * 2);
@@ -1184,7 +1199,8 @@ const TribeMap = (() => {
       const f = foeDir(pr, x, y), md = f ? [f.dx, f.dy] : gt && mv > 0.05 ? [fx, fy] : [1, 0];
       drawMount(px, py, r, md[0], md[1], t, id, mv > 0.05 || (f && f.B[4] >= 2), pr[15] === 7 ? clanColor(f ? (f.atk ? f.B[7] : f.B[8]) : 0) : null);
     }
-    circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
+    if (glOn) maskStamp((m) => { m.beginPath(); m.arc(px, py, r * 0.9, 0, Math.PI * 2); m.fill(); }, age < 12 ? 0.3 : 0.45);
+    else circle(px + r * 0.15, py + r * 0.2, r, 'rgba(0,0,0,0.25)');
     const limbs = gt && r >= 2.6 && boat !== 1 && boat !== 2;
     if (limbs) {
       // feet, one ahead and one behind as they walk, together when they stand
@@ -1311,7 +1327,11 @@ const TribeMap = (() => {
   const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36', windmill: '#c8b48a', monastery: '#b8ae98', castle: '#8d8a82', guildhall: '#d8c8a0', university: '#a8956e', cathedral: '#c8c2b2' };
   const PLACE_NAME = { well: 'Well', shrine: 'Shrine', granary: 'Granary', kiln: 'Kiln', forge: 'Forge', hall: 'Hall', temple: 'Temple', market: 'Market', mill: 'Watermill', school: 'School', windmill: 'Windmill', monastery: 'Monastery', castle: 'Castle', guildhall: 'Guildhall', university: 'University', cathedral: 'Cathedral', barrow: 'Long barrow, a grave for the dead', mound: "Round barrow, a chief's grave", henge: 'Great stones, where a people meets at midsummer', spring: 'Holy spring', tomb: "Prophet's tomb" };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
-  function rect(x, y, w, hh, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, hh); }
+  function rect(x, y, w, hh, c) {
+    if (noBaked && BAKED.has(c)) return;
+    ctx.fillStyle = c;
+    ctx.fillRect(x, y, w, hh);
+  }
   function roofPitched(cx, cy, w, hh, c1, c2) {
     // seen from above: two roof halves split along a ridge, the lit one and the shaded one, hipped at the
     // gable ends, with courses of thatch or tiles running along them and a dark ridge
@@ -2985,7 +3005,7 @@ const TribeMap = (() => {
   function homePic(b, f, s) {
     const snowQ = Math.round(snowNow * 12) / 12;
     const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP))); // device pixels a tile, a step up
-    const key = b.kind + '|' + b.style + '|' + (b.w || 0) + '|' + (f.town ? 1 : 0) + '|' + f.r.toFixed(3) + '|' + (f.wing ? 1 : 0) + '|' + snowQ + '|' + sq.toFixed(2);
+    const key = b.kind + '|' + b.style + '|' + (b.w || 0) + '|' + (f.town ? 1 : 0) + '|' + f.r.toFixed(3) + '|' + (f.wing ? 1 : 0) + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0);
     let e = homePics.get(b.id);
     if (!e || e.key !== key) {
       const R = 1.25; // tiles from the middle to the picture's edge (the house, its back wing and shadow)
@@ -2998,6 +3018,7 @@ const TribeMap = (() => {
       g.setTransform(1, 0, 0, 1, n / 2, n / 2);
       ctx = g;
       snowNow = snowQ;
+      noBaked = glOn;
       try {
         if (f.town) drawTownHome(b, 0, 0, sq, f.r, f.wing);
         else {
@@ -3007,6 +3028,7 @@ const TribeMap = (() => {
       } finally {
         ctx = keep;
         snowNow = keepSnow;
+        noBaked = false;
       }
       e = { key, c, sq, R: n / 2 / sq };
       homePics.set(b.id, e);
@@ -3027,6 +3049,8 @@ const TribeMap = (() => {
     }
   }
 
+  // how tall each kind of public building stands (tiles), for the shadows the sun casts
+  const CIVIC_H = { well: 0.2, shrine: 0.45, granary: 0.6, kiln: 0.5, forge: 0.55, hall: 0.9, temple: 1.0, market: 0.35, mill: 0.7, school: 0.7, windmill: 1.2, monastery: 0.9, castle: 1.4, guildhall: 0.95, university: 1.0, cathedral: 1.4, mound: 0.3, henge: 0.45, tomb: 0.5 };
   function drawHut(b, s, t) {
     // where the fit put it: its middle, turn and size (see fitSettlement)
     const f = fit.at.get(b.id) || { x: b.x + 0.5, y: b.y + 0.5, r: 0, k: 1, kb: 1, box: [0.5, 0.5, 0, 0] };
@@ -3086,6 +3110,7 @@ const TribeMap = (() => {
     if ((f.town || b.kind === 'hut') && !window.__noHomePics) {
       const e = homePic(b, f, s), r = e.R * s * f.k;
       ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2);
+      maskStamp((m) => m.drawImage(e.c, cx - r, cy - r, r * 2, r * 2), f.town ? (b.w === 2 ? 0.75 : 0.6) : b.style === 'hide' ? 0.4 : 0.5);
       return;
     }
     ctx.save();
@@ -3107,7 +3132,23 @@ const TribeMap = (() => {
         ctx.arc(0, 0, R, 0, Math.PI * 2);
         ctx.fill();
       }
+      noBaked = glOn;
       drawCivic(b, 0, 0, s, t);
+      noBaked = false;
+      // its bulk in the height mask: the fitted footprint, as tall as its kind
+      const ht = CIVIC_H[b.kind] || 0;
+      if (ht) maskStamp((m) => {
+        m.save();
+        m.translate(cx, cy);
+        m.rotate(f.r);
+        m.translate(ox, oy);
+        const k = f.k, round = b.kind === 'granary' || b.kind === 'kiln' || b.kind === 'shrine' || b.kind === 'well' || b.kind === 'windmill';
+        m.beginPath();
+        if (round) m.arc(0, 0, Math.min(hx, hy) * 0.85 * k, 0, Math.PI * 2);
+        else m.rect(-hx * 0.85 * k, -hy * 0.85 * k, hx * 1.7 * k, hy * 1.7 * k);
+        m.fill();
+        m.restore();
+      }, ht);
       if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, s);
     }
     ctx.restore();
@@ -3191,7 +3232,9 @@ const TribeMap = (() => {
     octx = objCanvas.getContext('2d');
     lightCanvas = document.createElement('canvas');
     lctx = lightCanvas.getContext('2d');
-    MapGL.init(glCanvas, canvas, objCanvas, lightCanvas).then((on) => {
+    maskCanvas = document.createElement('canvas'); // how tall what stands on the ground is (alpha), at half size
+    mctx = maskCanvas.getContext('2d');
+    MapGL.init(glCanvas, canvas, objCanvas, lightCanvas, maskCanvas).then((on) => {
       glOn = on;
       canvas.parentNode.classList.toggle('gl-on', on);
       if (on) {
@@ -3312,6 +3355,10 @@ const TribeMap = (() => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, objCanvas.width, objCanvas.height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    mctx.setTransform(1, 0, 0, 1, 0, 0);
+    mctx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+    mctx.setTransform(MK, 0, 0, MK, 0, 0);
+    mctx.fillStyle = '#fff';
   }
   // ---- trees on the GPU: pictures for each kind in the season, one sprite per tree up close ----
   const TCELL = 128, TR0 = 44; // a cell's size, and a crown's radius in it
@@ -3507,7 +3554,7 @@ const TribeMap = (() => {
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, groundSame, objCanvas, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), light: sunLight(snap.tod), shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
       ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
