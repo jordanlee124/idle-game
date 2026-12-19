@@ -1332,7 +1332,261 @@ const TribeMap = (() => {
     ctx.fillStyle = c;
     ctx.fillRect(x, y, w, hh);
   }
-  function roofPitched(cx, cy, w, hh, c1, c2) {
+  // ---- material detail: thatch, tiles, slate and lead on roofs, coursed stone, weathering ----
+  // Painted into the cached pictures of homes and public buildings (homePic, civicPic), so it costs nothing
+  // per frame. The fine strokes only go in when the picture is sharp enough (device pixels a tile), so the
+  // far zoom stays clean, and they fade under the season's snow.
+  let painting = false; // true while a cached picture is painted (s is then device pixels a tile)
+  const fine = (s, at = 24) => s * (painting ? 1 : dpr) >= at;
+  const matFade = () => 1 - Math.min(0.85, snowNow) * 0.95;
+  function polyPath(P) {
+    ctx.beginPath();
+    ctx.moveTo(P[0][0], P[0][1]);
+    for (let k = 1; k < P.length; k++) ctx.lineTo(P[k][0], P[k][1]);
+    ctx.closePath();
+  }
+  // one face of a roof (polygon P), its courses running along the eave; fall is the way the face slopes
+  // down: 0 up the screen, 1 right, 2 down, 3 left. mat: thatch | tile | slate | lead
+  function roofFace(P, fall, mat, seed, s, fade) {
+    if (fade < 0.05) return;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const [x, y] of P) {
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    }
+    const vert = fall === 0 || fall === 2, sg = fall === 0 || fall === 3 ? -1 : 1;
+    // work in (u along the eave, v down the slope); m maps back to the picture
+    const u0 = vert ? x0 : y0, u1 = vert ? x1 : y1, v0 = vert ? y0 : x0, v1 = vert ? y1 : x1;
+    const m = (u, v) => (vert ? [u, v] : [v, u]);
+    const line = (ua, va, ub, vb) => {
+      const a = m(ua, va), b = m(ub, vb);
+      ctx.moveTo(a[0], a[1]);
+      ctx.lineTo(b[0], b[1]);
+    };
+    const box = (u, v, du, dv) => {
+      const a = m(u, v), b = m(u + du, v + dv);
+      ctx.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]));
+    };
+    let q = 0;
+    const r = () => h(seed, 300 + q++);
+    ctx.save();
+    polyPath(P);
+    ctx.clip();
+    const px = Math.max(1, s * 0.012); // a hairline
+    if (mat === 'thatch') {
+      // bundles of straw laid in courses: strands down the slope, light and dark, a shadow under each course
+      const c = Math.max(3, s * 0.075), du = Math.max(1.6, s * 0.028);
+      const nc = Math.ceil((v1 - v0) / c);
+      ctx.lineWidth = px;
+      for (const [col, a] of [['rgba(255,236,180,', 0.2], ['rgba(70,46,18,', 0.2]]) {
+        ctx.strokeStyle = col + (a * fade).toFixed(3) + ')';
+        ctx.beginPath();
+        for (let i = 0; i < nc; i++) {
+          const v = v0 + i * c;
+          for (let u = u0 + r() * du; u < u1; u += du * (0.6 + r() * 0.9)) {
+            const l = c * (0.6 + r() * 0.7), o = r() * c * 0.3;
+            line(u, v + o, u + (r() - 0.5) * du * 0.6, v + o + l);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.fillStyle = `rgba(60,40,16,${(0.13 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      for (let i = 1; i < nc; i++) box(u0, sg > 0 ? v0 + i * c : v0 + i * c - c * 0.22, u1 - u0, c * 0.22);
+      ctx.fill();
+      // a patch of fresh straw where it was mended, and moss on the shaded, damp eaves
+      if (h(seed, 290) < 0.6) {
+        ctx.fillStyle = `rgba(236,206,128,${(0.28 * fade).toFixed(3)})`;
+        const pu = u0 + r() * (u1 - u0) * 0.7, pv = v0 + r() * (v1 - v0) * 0.6;
+        ctx.beginPath();
+        box(pu, pv, (u1 - u0) * (0.12 + r() * 0.12), c * (1 + Math.floor(r() * 2)));
+        ctx.fill();
+      }
+    } else if (mat === 'tile' || mat === 'slate') {
+      // overlapping courses: each course throws a thin shadow on the one below, joints staggered,
+      // a few tiles replaced in another shade
+      const slate = mat === 'slate', c = Math.max(3, s * (slate ? 0.07 : 0.085)), tw = Math.max(3, s * (slate ? 0.085 : 0.1));
+      const nc = Math.ceil((v1 - v0) / c) + 1;
+      for (let i = 0; i < nc; i++) {
+        const v = v0 + i * c, off = (i % 2) * tw * 0.5;
+        for (let u = u0 - off; u < u1; u += tw) {
+          const k = r();
+          if (k < 0.16) ctx.fillStyle = slate ? `rgba(160,170,190,${(0.22 * fade).toFixed(3)})` : `rgba(255,190,140,${(0.18 * fade).toFixed(3)})`;
+          else if (k < 0.3) ctx.fillStyle = slate ? `rgba(20,24,34,${(0.2 * fade).toFixed(3)})` : `rgba(60,16,4,${(0.18 * fade).toFixed(3)})`;
+          else continue;
+          ctx.fillRect(...(vert ? [u, v, tw, c] : [v, u, c, tw]));
+        }
+      }
+      ctx.fillStyle = slate ? `rgba(14,16,24,${(0.36 * fade).toFixed(3)})` : `rgba(56,18,8,${(0.34 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      for (let i = 1; i < nc; i++) box(u0, sg > 0 ? v0 + i * c : v0 + i * c - c * 0.24, u1 - u0, c * 0.24);
+      ctx.fill();
+      ctx.strokeStyle = slate ? `rgba(14,16,24,${(0.3 * fade).toFixed(3)})` : `rgba(56,18,8,${(0.26 * fade).toFixed(3)})`;
+      ctx.lineWidth = px;
+      ctx.beginPath();
+      for (let i = 0; i < nc; i++) {
+        const v = v0 + i * c, off = (i % 2) * tw * 0.5;
+        for (let u = u0 - off; u < u1; u += tw) line(u, v, u, v + c);
+      }
+      ctx.stroke();
+      // lichen, yellow-grey, on the old tiles
+      ctx.fillStyle = `rgba(196,190,120,${(0.4 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      const nl = Math.floor(r() * 6);
+      for (let k = 0; k < nl; k++) {
+        const [a, b] = m(u0 + r() * (u1 - u0), v0 + r() * (v1 - v0));
+        ctx.moveTo(a, b);
+        ctx.arc(a, b, Math.max(0.8, s * (0.012 + r() * 0.02)), 0, Math.PI * 2);
+      }
+      ctx.fill();
+    } else if (mat === 'lead') {
+      // sheets of lead between rolls running down the slope, darker where the rain runs
+      const tw = Math.max(4, s * 0.16);
+      ctx.lineWidth = Math.max(1, s * 0.02);
+      ctx.strokeStyle = `rgba(230,236,240,${(0.22 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      for (let u = u0 + tw * r(); u < u1; u += tw) line(u, v0, u, v1);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(20,26,32,${(0.25 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      for (let u = u0 + tw * 0.5; u < u1; u += tw * (1 + r())) line(u + ctx.lineWidth, v0, u + ctx.lineWidth, v1);
+      ctx.stroke();
+    }
+    // weathering: moss and damp in patches near the eave, the edges darker
+    if (mat !== 'lead') {
+      const n = Math.floor(h(seed, 291) * (mat === 'thatch' ? 4 : 3));
+      ctx.fillStyle = mat === 'thatch' ? `rgba(74,92,40,${(0.3 * fade).toFixed(3)})` : `rgba(70,84,44,${(0.26 * fade).toFixed(3)})`;
+      ctx.beginPath();
+      for (let k = 0; k < n; k++) {
+        const ev = sg > 0 ? v1 - (v1 - v0) * r() * 0.35 : v0 + (v1 - v0) * r() * 0.35;
+        const [a, b] = m(u0 + (u1 - u0) * (0.1 + r() * 0.8), ev), rr = s * (0.04 + r() * 0.06);
+        ctx.moveTo(a + rr, b);
+        ctx.ellipse(a, b, rr * (vert ? 1.6 : 1), rr * (vert ? 1 : 1.6), 0, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    ctx.strokeStyle = `rgba(0,0,0,${(0.16 * Math.max(fade, 0.4)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(2, s * 0.09);
+    polyPath(P);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // a ridge or hip capped: thatch bound with a woven ridge, tiles with a row of round caps
+  function ridgeCap(segs, mat, s, fade) {
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(1.5, s * 0.06);
+    // under snow the ridge is mostly buried: only a faint line of it shows
+    const ka = (0.25 + 0.75 * fade).toFixed(3);
+    ctx.strokeStyle = mat === 'thatch' ? `rgba(98,72,38,${0.75 * ka})` : mat === 'slate' ? `rgba(58,60,66,${0.85 * ka})` : mat === 'lead' ? `rgba(80,88,96,${0.85 * ka})` : `rgba(118,52,34,${0.85 * ka})`;
+    ctx.beginPath();
+    for (const [a, b, c, d] of segs) {
+      ctx.moveTo(a, b);
+      ctx.lineTo(c, d);
+    }
+    ctx.stroke();
+    ctx.lineWidth = Math.max(0.7, s * 0.018);
+    ctx.strokeStyle = `rgba(255,236,200,${(0.3 * Math.max(fade, 0.5)).toFixed(3)})`;
+    ctx.beginPath();
+    for (const [a, b, c, d] of segs) {
+      ctx.moveTo(a - s * 0.01, b - s * 0.012);
+      ctx.lineTo(c - s * 0.01, d - s * 0.012);
+    }
+    ctx.stroke();
+    if (mat !== 'lead') {
+      // the caps, or the binding of a thatch ridge, as ticks across it
+      ctx.strokeStyle = `rgba(30,18,8,${(0.35 * Math.max(fade, 0.4)).toFixed(3)})`;
+      ctx.beginPath();
+      const st = Math.max(3, s * (mat === 'thatch' ? 0.05 : 0.07)), hw = Math.max(1, s * 0.03);
+      for (const [a, b, c, d] of segs) {
+        const L = Math.hypot(c - a, d - b), ux = (c - a) / (L || 1), uy = (d - b) / (L || 1);
+        for (let l = st; l < L - st * 0.5; l += st) {
+          const x = a + ux * l, y = b + uy * l;
+          ctx.moveTo(x - uy * hw, y + ux * hw);
+          ctx.lineTo(x + uy * hw, y - ux * hw);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.lineCap = 'butt';
+  }
+  // a chimney stack seen from above: lit top and a side in shade, the flue black with soot, soot on the roof
+  function chimney(x, y, z, stone, s) {
+    const g = ctx.createRadialGradient(x, y, z * 0.3, x, y, z * 1.6);
+    g.addColorStop(0, 'rgba(24,18,12,0.4)');
+    g.addColorStop(1, 'rgba(24,18,12,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - z * 1.6, y - z * 1.6, z * 3.2, z * 3.2);
+    ctx.fillStyle = stone ? '#5e5a54' : '#6a5038';
+    ctx.fillRect(x - z / 2 + z * 0.14, y - z / 2 + z * 0.18, z, z); // its side, in shade
+    ctx.fillStyle = stone ? '#8a857c' : '#8e6c4a';
+    ctx.fillRect(x - z / 2, y - z / 2, z, z);
+    if (fine(s)) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+      ctx.lineWidth = Math.max(0.6, s * 0.01);
+      ctx.strokeRect(x - z / 2, y - z / 2, z, z);
+    }
+    if (snowNow > 0.1) {
+      ctx.fillStyle = `rgba(238,242,247,${Math.min(0.85, snowNow)})`; // snow on its rim (the flue stays warm and black)
+      ctx.fillRect(x - z / 2, y - z / 2, z, z);
+    }
+    ctx.fillStyle = '#17120e';
+    ctx.fillRect(x - z * 0.3, y - z * 0.3, z * 0.6, z * 0.6);
+    ctx.fillStyle = 'rgba(40,30,22,0.6)';
+    ctx.fillRect(x - z * 0.42, y - z * 0.42, z * 0.84, z * 0.12);
+  }
+  // a little window with shutters open either side, and a door with its step, in a front wall
+  const SHUTTER = ['#4a6a48', '#3e5a7a', '#7a3a2a', '#6e5236', '#8a7a4a'];
+  function shutteredWindow(x, y, ww, wh, seed) {
+    ctx.fillStyle = SHUTTER[(h(seed, 310) * SHUTTER.length) | 0];
+    ctx.fillRect(x - ww * 1.05, y, ww * 0.5, wh);
+    ctx.fillRect(x + ww * 0.55, y, ww * 0.5, wh);
+    ctx.fillStyle = '#20180f';
+    ctx.fillRect(x - ww / 2, y, ww, wh);
+    ctx.fillStyle = 'rgba(220,210,190,0.55)';
+    ctx.fillRect(x - ww * 0.6, y + wh, ww * 1.2, Math.max(1, wh * 0.16)); // the sill
+  }
+  function doorStep(x, y, dw, s) {
+    ctx.fillStyle = '#a49e92';
+    ctx.fillRect(x - dw * 0.15, y, dw * 1.3, Math.max(1, s * 0.035));
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(x - dw * 0.15, y, dw * 1.3, Math.max(0.5, s * 0.01));
+  }
+  // dressed stone in courses over a rect: joints staggered, a few stones paler or darker, stains
+  function stoneCourses(x, y, w, hh, s, seed, a = 1) {
+    const c = Math.max(3, s * 0.11), bw = Math.max(5, s * 0.2), fade = matFade();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, hh);
+    ctx.clip();
+    let q = 0;
+    for (let i = 0; i * c < hh; i++)
+      for (let u = x - (i % 2) * bw * 0.5; u < x + w; u += bw) {
+        const k = h(seed, 400 + q++);
+        if (k > 0.3) continue;
+        ctx.fillStyle = k < 0.15 ? `rgba(255,250,235,${0.12 * a * fade})` : `rgba(20,16,10,${0.12 * a * fade})`;
+        ctx.fillRect(u, y + i * c, bw, c);
+      }
+    ctx.strokeStyle = `rgba(30,26,20,${0.28 * a * Math.max(fade, 0.3)})`;
+    ctx.lineWidth = Math.max(0.6, s * 0.012);
+    ctx.beginPath();
+    for (let i = 1; i * c < hh; i++) {
+      ctx.moveTo(x, y + i * c);
+      ctx.lineTo(x + w, y + i * c);
+    }
+    for (let i = 0; i * c < hh; i++) for (let u = x + (i % 2 ? bw * 0.5 : bw); u < x + w; u += bw) {
+      ctx.moveTo(u, y + i * c);
+      ctx.lineTo(u, y + Math.min(hh, (i + 1) * c));
+    }
+    ctx.stroke();
+    ctx.fillStyle = `rgba(60,70,40,${0.16 * a * fade})`;
+    for (let k = 0; k < 3; k++) {
+      const px = x + h(seed, 480 + k) * w, py = y + h(seed, 490 + k) * hh, rr = s * (0.06 + h(seed, 495 + k) * 0.1);
+      ctx.beginPath();
+      ctx.ellipse(px, py, rr * 1.5, rr, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  function roofPitched(cx, cy, w, hh, c1, c2, mat, seed = 0, ts = 0) {
     // seen from above: two roof halves split along a ridge, the lit one and the shaded one, hipped at the
     // gable ends, with courses of thatch or tiles running along them and a dark ridge
     const e = Math.min(w, hh) * 0.28, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2;
@@ -1353,7 +1607,14 @@ const TribeMap = (() => {
     ctx.beginPath();
     ctx.moveTo(x0, y0); ctx.lineTo(x0, y1); ctx.lineTo(x0 + e, cy); ctx.closePath();
     ctx.fill();
-    if (hh > 14) {
+    if (mat && ts && fine(ts)) {
+      // the roof's material, face by face, then its ridge and hips capped
+      const sz = ts, fd = matFade();
+      roofFace([[x0, y0], [x1, y0], [x1 - e, cy], [x0 + e, cy]], 0, mat, seed, sz, fd);
+      roofFace([[x0, y1], [x1, y1], [x1 - e, cy], [x0 + e, cy]], 2, mat, seed + 7, sz, fd);
+      roofFace([[x1, y0], [x1, y1], [x1 - e, cy]], 1, mat, seed + 13, sz, fd);
+      roofFace([[x0, y0], [x0, y1], [x0 + e, cy]], 3, mat, seed + 19, sz, fd);
+    } else if (hh > 14) {
       ctx.strokeStyle = 'rgba(0,0,0,0.13)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -1373,6 +1634,8 @@ const TribeMap = (() => {
     ctx.moveTo(x0, y0); ctx.lineTo(x0 + e, cy); ctx.lineTo(x0, y1);
     ctx.moveTo(x1, y0); ctx.lineTo(x1 - e, cy); ctx.lineTo(x1, y1);
     ctx.stroke();
+    if (mat && ts && fine(ts)) ridgeCap([[x0 + e, cy, x1 - e, cy], [x0, y0, x0 + e, cy], [x0, y1, x0 + e, cy], [x1, y0, x1 - e, cy], [x1, y1, x1 - e, cy]], mat, ts, matFade());
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
     ctx.lineWidth = 1;
     ctx.strokeRect(x0, y0, w, hh);
   }
@@ -1409,6 +1672,36 @@ const TribeMap = (() => {
         ctx.fillRect(bx, cy - hh / 2 - bz * 0.8, bz, bz);
         ctx.fillRect(bx, cy + hh / 2 - bz * 0.2, bz, bz * 0.8);
       }
+      if (fine(s)) {
+        // the mud plaster: mottled where it was patched, a few cracks, rain-darkened along the parapet,
+        // a window with shutters beside the door and a worn step before it
+        const fd = matFade(), ix = cx - w / 2 + w * 0.08, iy = cy - hh / 2 + w * 0.08, iw = w * 0.84, ih = hh - w * 0.16;
+        for (let k = 0; k < 7; k++) {
+          ctx.fillStyle = k % 2 ? `rgba(226,190,140,${0.22 * fd})` : `rgba(120,84,48,${0.16 * fd})`;
+          ctx.beginPath();
+          ctx.ellipse(ix + h(id, 320 + k) * iw, iy + h(id, 330 + k) * ih, s * (0.06 + h(id, 340 + k) * 0.1), s * (0.04 + h(id, 350 + k) * 0.06), h(id, 360 + k) * 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = `rgba(80,52,26,${0.4 * fd})`;
+        ctx.lineWidth = Math.max(0.6, s * 0.012);
+        ctx.beginPath();
+        for (let k = 0; k < 3; k++) {
+          let x = ix + h(id, 370 + k) * iw, y = iy + h(id, 375 + k) * ih;
+          ctx.moveTo(x, y);
+          for (let j = 0; j < 3; j++) {
+            x += (h(id, 380 + k * 4 + j) - 0.5) * s * 0.16;
+            y += (h(id, 395 + k * 4 + j) - 0.3) * s * 0.12;
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(90,60,30,${0.3 * fd})`;
+        ctx.lineWidth = Math.max(1.5, s * 0.06);
+        ctx.strokeRect(ix, iy, iw, ih);
+        const wx = door < cx ? cx + w * 0.24 : cx - w * 0.26;
+        shutteredWindow(wx, cy + hh / 2 + s * 0.02, s * 0.1, s * 0.1, id);
+        doorStep(door, cy + hh / 2 + s * 0.22, w * 0.2, s);
+      }
       rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -hh * 0.25 : hh * 0.06), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
       if (lean) {
         // a lower lean-to for the goats or the stores, roofed with thatch
@@ -1435,8 +1728,15 @@ const TribeMap = (() => {
       rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, '#7a776f'); // stone front wall
       for (let k = 1; k < 4; k++) rect(cx - w / 2, cy + hh / 2 + k * s * 0.08, w, 1, 'rgba(0,0,0,0.15)');
       rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
-      roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a');
-      rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
+      if (fine(s)) {
+        stoneCourses(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, s * 0.6, id);
+        rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
+        shutteredWindow(cx + (h(id, 22) > 0.5 ? w * 0.28 : -w * 0.28), cy + hh / 2 + s * 0.08, s * 0.1, s * 0.11, id);
+        doorStep(cx - w * 0.08, cy + hh / 2 + s * 0.26, w * 0.16, s);
+      }
+      roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a', 'tile', id, s);
+      if (fine(s)) chimney(cx + w * 0.28, cy - hh * 0.32, w * 0.12, true, s);
+      else rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
       return;
     }
     // a hide tent: each one sewn from different skins, some patched, the poles not quite evenly spaced
@@ -1463,7 +1763,43 @@ const TribeMap = (() => {
       ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
       ctx.stroke();
     }
+    if (fine(s)) {
+      // the skins sewn edge to edge (stitched seams between the poles), worn paler on top, sooty round the smoke hole
+      const fd = matFade();
+      ctx.strokeStyle = `rgba(60,40,20,${0.45 * fd})`;
+      ctx.lineWidth = Math.max(0.6, s * 0.014);
+      ctx.setLineDash([Math.max(1, s * 0.03), Math.max(1, s * 0.025)]);
+      ctx.beginPath();
+      for (let k = 0; k < poles; k++) {
+        const a = ((k + 0.5) / poles) * Math.PI * 2 + turn + (h(id, 90 + k) - 0.5) * 0.3;
+        ctx.moveTo(cx + Math.cos(a) * hr * 0.3, cy + Math.sin(a) * hr * 0.3);
+        ctx.lineTo(cx + Math.cos(a) * hr * 0.97, cy + Math.sin(a) * hr * 0.97);
+      }
+      ctx.moveTo(cx + hr * 0.82, cy);
+      ctx.arc(cx, cy, hr * 0.82, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const g = ctx.createRadialGradient(cx - hr * 0.3, cy - hr * 0.3, hr * 0.1, cx, cy, hr);
+      g.addColorStop(0, `rgba(255,236,200,${0.18 * fd})`);
+      g.addColorStop(0.6, 'rgba(255,236,200,0)');
+      g.addColorStop(1, `rgba(30,18,8,${0.22 * fd})`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, hr, 0, Math.PI * 2);
+      ctx.fill();
+      circle(cx, cy, hr * 0.36, `rgba(26,18,10,${0.35 * fd})`);
+      // a hide flap tied back over the door, on the side away from the wind
+      const da = h(id, 61) * Math.PI * 2;
+      ctx.fillStyle = `rgba(90,64,36,${0.8 * Math.max(fd, 0.5)})`;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(da - 0.18) * hr * 0.55, cy + Math.sin(da - 0.18) * hr * 0.55);
+      ctx.lineTo(cx + Math.cos(da - 0.25) * hr * 1.02, cy + Math.sin(da - 0.25) * hr * 1.02);
+      ctx.lineTo(cx + Math.cos(da + 0.25) * hr * 1.02, cy + Math.sin(da + 0.25) * hr * 1.02);
+      ctx.closePath();
+      ctx.fill();
+    }
     circle(cx, cy, hr * 0.22, '#5a4228');
+    if (fine(s)) circle(cx, cy, hr * 0.14, '#1e150d');
     ctx.strokeStyle = '#a3814e';
     ctx.lineWidth = Math.max(1, s * 0.04);
     ctx.beginPath();
@@ -1471,7 +1807,112 @@ const TribeMap = (() => {
     ctx.stroke();
   }
 
+  // a round roof seen from above (a cone of thatch, boards, slate or lead), lit from the upper left
+  function coneThatch(cx, cy, R, seed, s, mat) {
+    const fd = matFade(), n = Math.max(8, Math.round((R * 2 * Math.PI) / Math.max(2, s * (mat === 'thatch' ? 0.035 : mat === 'board' ? 0.12 : mat === 'lead' ? 0.16 : 0.1))));
+    ctx.lineWidth = Math.max(0.6, s * (mat === 'board' ? 0.02 : 0.012));
+    const sets = mat === 'thatch' ? [['rgba(255,236,180,', 0.22, 0], ['rgba(90,60,20,', 0.3, 0.5]] : mat === 'lead' ? [['rgba(235,240,245,', 0.3, 0]] : [['rgba(20,14,10,', 0.35, 0]];
+    for (const [col, a, o] of sets) {
+      ctx.strokeStyle = col + (a * fd).toFixed(3) + ')';
+      ctx.beginPath();
+      for (let k = 0; k < n; k++) {
+        const an = ((k + o + (mat === 'thatch' ? h(seed, 500 + k) * 0.6 : 0)) / n) * Math.PI * 2, r0 = R * (mat === 'thatch' ? 0.2 + h(seed, 600 + k) * 0.3 : 0.12);
+        ctx.moveTo(cx + Math.cos(an) * r0, cy + Math.sin(an) * r0);
+        ctx.lineTo(cx + Math.cos(an) * R * 0.98, cy + Math.sin(an) * R * 0.98);
+      }
+      ctx.stroke();
+    }
+    if (mat === 'slate' || mat === 'thatch') {
+      // courses in rings
+      ctx.strokeStyle = mat === 'slate' ? `rgba(20,22,30,${(0.3 * fd).toFixed(3)})` : `rgba(80,54,20,${(0.25 * fd).toFixed(3)})`;
+      ctx.beginPath();
+      for (let r = R * 0.3; r < R * 0.95; r += Math.max(3, s * 0.08)) {
+        ctx.moveTo(cx + r, cy);
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+    }
+    const g = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.35, R * 0.1, cx, cy, R);
+    g.addColorStop(0, 'rgba(255,245,220,0.22)');
+    g.addColorStop(0.55, 'rgba(255,245,220,0)');
+    g.addColorStop(1, `rgba(0,0,0,${(0.24 * Math.max(fd, 0.5)).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.fill();
+    if (mat === 'thatch' && h(seed, 291) < 0.7) {
+      ctx.fillStyle = `rgba(74,92,40,${(0.3 * fd).toFixed(3)})`; // moss on the shaded side
+      ctx.beginPath();
+      const a = 0.4 + h(seed, 292) * 1.2;
+      ctx.ellipse(cx + Math.cos(a) * R * 0.75, cy + Math.sin(a) * R * 0.75, R * 0.16, R * 0.1, a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // bricks or stones laid in rings round a dome or a tower top
+  function domeBricks(cx, cy, R, seed, s, stone) {
+    const fd = matFade(), c = Math.max(3, s * (stone ? 0.1 : 0.08)), bw = Math.max(4, s * (stone ? 0.18 : 0.12));
+    ctx.strokeStyle = stone ? `rgba(30,26,20,${(0.3 * Math.max(fd, 0.3)).toFixed(3)})` : `rgba(50,20,10,${(0.35 * Math.max(fd, 0.3)).toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.6, s * 0.012);
+    ctx.beginPath();
+    let i = 0;
+    for (let r = R - c; r > R * 0.25; r -= c, i++) {
+      ctx.moveTo(cx + r, cy);
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      const n = Math.max(6, Math.round((2 * Math.PI * (r + c / 2)) / bw));
+      for (let k = 0; k < n; k++) {
+        const a = ((k + (i % 2) * 0.5) / n) * Math.PI * 2;
+        ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        ctx.lineTo(cx + Math.cos(a) * (r + c), cy + Math.sin(a) * (r + c));
+      }
+    }
+    ctx.stroke();
+  }
+  // a pyramid roof over a rect (a tower or a keep), four faces meeting at a point
+  function pyramidRoof(cx, cy, w, hh, c1, c2, mat, seed, s) {
+    const x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2, fd = matFade();
+    const F = [[[[x0, y0], [x1, y0], [cx, cy]], 0, c1], [[[x0, y0], [x0, y1], [cx, cy]], 3, c1], [[[x1, y0], [x1, y1], [cx, cy]], 1, c2], [[[x0, y1], [x1, y1], [cx, cy]], 2, c2]];
+    for (const [P, fall, c] of F) {
+      ctx.fillStyle = c;
+      polyPath(P);
+      ctx.fill();
+      roofFace(P, fall, mat, seed + fall, s, fd);
+    }
+    ridgeCap([[cx, cy, x0, y0], [cx, cy, x1, y0], [cx, cy, x0, y1], [cx, cy, x1, y1]], mat, s, fd);
+  }
+  // the roofs of four ranges round a square court: each range pitched, its ridge halfway across
+  function courtRoof(cx, cy, w, iw, c1, c2, mat, seed, s) {
+    const o = w / 2, i = iw / 2, m = (o + i) / 2, fd = matFade();
+    const P = (a) => a.map(([x, y]) => [cx + x, cy + y]);
+    const F = [
+      [[[-o, -o], [o, -o], [m, -m], [-m, -m]], 0, c1], [[[-o, -o], [-o, o], [-m, m], [-m, -m]], 3, c1],
+      [[[o, -o], [o, o], [m, m], [m, -m]], 1, c2], [[[-o, o], [o, o], [m, m], [-m, m]], 2, c2],
+      [[[-m, -m], [m, -m], [i, -i], [-i, -i]], 2, c2], [[[-m, -m], [-m, m], [-i, i], [-i, -i]], 1, c2],
+      [[[m, -m], [m, m], [i, i], [i, -i]], 3, c1], [[[-m, m], [m, m], [i, i], [-i, i]], 0, c1],
+    ];
+    for (const [Q, fall, c] of F) {
+      const R = P(Q);
+      ctx.fillStyle = c;
+      polyPath(R);
+      ctx.fill();
+      roofFace(R, fall, mat, seed + fall * 3 + Q[0][0], s, fd);
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+    ctx.lineWidth = Math.max(1, s * 0.03);
+    ctx.beginPath();
+    ctx.rect(cx - m, cy - m, m * 2, m * 2);
+    for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      ctx.moveTo(cx + ex * o, cy + ey * o);
+      ctx.lineTo(cx + ex * i, cy + ey * i);
+    }
+    ctx.stroke();
+    ridgeCap([[cx - m, cy - m, cx + m, cy - m], [cx + m, cy - m, cx + m, cy + m], [cx + m, cy + m, cx - m, cy + m], [cx - m, cy + m, cx - m, cy - m]], mat, s, fd);
+  }
+  // which parts drawCivic draws: 0 all, 1 the still parts (painted once into civicPic), 2 the moving parts
+  let civPart = 0;
+  const CIVIC_LIVE = new Set(['kiln', 'forge', 'mill', 'windmill']);
   function drawCivic(b, cx, cy, s, t) {
+    const S = civPart !== 2, L = civPart !== 1;
+    if (!S && !CIVIC_LIVE.has(b.kind)) return;
     const lw = Math.max(1, s * 0.05);
     const stone = b.style === 'stone', wall = stone ? '#8d8a82' : b.style === 'mud' ? '#c49a66' : '#8b6a3e';
     const shadow = (w, hh) => rect(cx - w / 2 + s * 0.15, cy - hh / 2 + s * 0.18, w, hh, 'rgba(0,0,0,0.3)');
@@ -1496,20 +1937,40 @@ const TribeMap = (() => {
         rect(cx - s * 0.25, cy - s * 0.15, s * 0.5, s * 0.3, '#9a958a');
         return;
       }
-      case 'granary': { // round store on stilts
+      case 'granary': { // round store on stilts, under a cone of thatch
+        if (!S) return;
         for (const [dx, dy] of [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]]) rect(cx + dx * s - s * 0.08, cy + dy * s - s * 0.08, s * 0.16, s * 0.16, '#5a4228');
         circle(cx + s * 0.18, cy + s * 0.22, s * 0.75, 'rgba(0,0,0,0.3)');
         circle(cx, cy, s * 0.75, '#d9b25a');
         circle(cx, cy, s * 0.45, '#c79c44');
+        if (fine(s)) coneThatch(cx, cy, s * 0.75, b.id, s, 'thatch');
         circle(cx, cy, s * 0.15, '#a37c30');
+        if (fine(s)) {
+          circle(cx, cy, s * 0.07, '#5a4228'); // the finial binding the top
+          circle(cx - s * 0.02, cy - s * 0.02, s * 0.025, 'rgba(255,240,200,0.6)');
+        }
         return;
       }
       case 'kiln': { // clay dome with a smoking vent
-        circle(cx + s * 0.15, cy + s * 0.18, s * 0.7, 'rgba(0,0,0,0.3)');
-        circle(cx, cy, s * 0.7, '#a6533a');
-        circle(cx, cy, s * 0.45, '#8c4430');
-        circle(cx, cy, s * 0.2, '#ff8a3a');
-        for (let k = 0; k < 3; k++) {
+        if (S) {
+          circle(cx + s * 0.15, cy + s * 0.18, s * 0.7, 'rgba(0,0,0,0.3)');
+          circle(cx, cy, s * 0.7, '#a6533a');
+          circle(cx, cy, s * 0.45, '#8c4430');
+          if (fine(s)) {
+            domeBricks(cx, cy, s * 0.7, b.id, s);
+            const g = ctx.createRadialGradient(cx, cy, s * 0.15, cx, cy, s * 0.5);
+            g.addColorStop(0, 'rgba(20,12,8,0.55)');
+            g.addColorStop(1, 'rgba(20,12,8,0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(cx, cy, s * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            rect(cx - s * 0.12, cy + s * 0.55, s * 0.24, s * 0.16, '#2a1810'); // the stoke hole
+            circle(cx, cy + s * 0.6, s * 0.06, '#ff8a3a');
+          }
+          circle(cx, cy, s * 0.2, '#ff8a3a');
+        }
+        if (L) for (let k = 0; k < 3; k++) {
           const ph = (t * 0.4 + k / 3) % 1;
           ctx.globalAlpha = 0.45 * (1 - ph);
           circle(cx + Math.sin(t + k) * s * 0.2, cy - s * (0.3 + ph * 1.6), s * (0.18 + ph * 0.35), '#cfcac2');
@@ -1519,37 +1980,96 @@ const TribeMap = (() => {
       }
       case 'forge': { // dark smithy with a glowing hearth
         const w = s * 1.7;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#4a4440');
-        roofPitched(cx, cy, w * 0.9, w * 0.9, '#5e5650', '#45403c');
-        ctx.save();
-        ctx.shadowColor = '#ff8a2a';
-        ctx.shadowBlur = s * (0.6 + 0.3 * Math.sin(t * 6));
-        circle(cx + w * 0.3, cy + w * 0.3, s * 0.2, '#ffa040');
-        ctx.restore();
+        if (S) {
+          shadow(w, w);
+          rect(cx - w / 2, cy - w / 2, w, w, '#4a4440');
+          roofPitched(cx, cy, w * 0.9, w * 0.9, '#5e5650', '#45403c', 'slate', b.id, s);
+          if (fine(s)) chimney(cx + w * 0.3, cy + w * 0.1, s * 0.28, true, s); // the hearth's stack, the roof sooted round it
+        }
+        if (L) {
+          ctx.save();
+          ctx.shadowColor = '#ff8a2a';
+          ctx.shadowBlur = s * (0.6 + 0.3 * Math.sin(t * 6));
+          circle(cx + w * 0.3, cy + w * 0.3, s * 0.2, '#ffa040');
+          ctx.restore();
+        }
         return;
       }
       case 'hall': { // the chief's long hall
         const w = s * 2.8, hh = s * 1.5;
         shadow(w, hh);
         rect(cx - w / 2, cy - hh / 2, w, hh, wall);
-        roofPitched(cx, cy, w * 0.94, hh * 0.9, stone ? '#a0543c' : '#9a7a44', stone ? '#6e3a2a' : '#7a5e32');
+        if (fine(s)) {
+          if (stone) stoneCourses(cx - w / 2, cy - hh / 2, w, hh, s * 0.8, b.id);
+          else {
+            ctx.fillStyle = 'rgba(50,34,18,0.5)'; // posts along the walls
+            for (let k = 0; k <= 10; k++) ctx.fillRect(cx - w / 2 + (k * (w - s * 0.05)) / 10, cy - hh / 2, s * 0.05, hh);
+          }
+        }
+        roofPitched(cx, cy, w * 0.94, hh * 0.9, stone ? '#a0543c' : '#9a7a44', stone ? '#6e3a2a' : '#7a5e32', stone ? 'tile' : 'thatch', b.id, s);
+        if (fine(s)) {
+          // the louvre over the hearth, on the ridge, and carved horns at the gable ends
+          const lx = cx + (h(b.id, 62) - 0.5) * w * 0.3;
+          rect(lx - s * 0.18 + s * 0.05, cy - s * 0.12 + s * 0.06, s * 0.36, s * 0.24, 'rgba(0,0,0,0.26)');
+          rect(lx - s * 0.18, cy - s * 0.12, s * 0.36, s * 0.24, stone ? '#7e3e2c' : '#6e5430');
+          ctx.fillStyle = '#1a120c';
+          for (let k = 0; k < 3; k++) ctx.fillRect(lx - s * 0.14 + k * s * 0.1, cy - s * 0.07, s * 0.06, s * 0.14);
+          ctx.strokeStyle = '#4a3420';
+          ctx.lineWidth = Math.max(1, s * 0.04);
+          ctx.beginPath();
+          for (const sg of [-1, 1]) {
+            const gx = cx + sg * (w * 0.47 - hh * 0.25);
+            ctx.moveTo(gx - sg * s * 0.02, cy);
+            ctx.lineTo(gx + sg * s * 0.2, cy - s * 0.14);
+            ctx.moveTo(gx - sg * s * 0.02, cy);
+            ctx.lineTo(gx + sg * s * 0.2, cy + s * 0.14);
+          }
+          ctx.stroke();
+          doorStep(cx - s * 0.12, cy + hh / 2 + s * 0.25, s * 0.24, s);
+        }
         rect(cx - s * 0.12, cy + hh / 2 - s * 0.05, s * 0.24, s * 0.3, '#3a2a1a');
         rect(cx - w * 0.38, cy - hh / 2 - s * 0.5, s * 0.08, s * 0.55, '#5a4228'); // banner pole
         rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5, s * 0.35, s * 0.25, clanColor((snap.settlements[b.settle - 1] || {}).clan));
+        if (fine(s)) rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5 + s * 0.2, s * 0.35, s * 0.05, 'rgba(0,0,0,0.26)');
         return;
       }
       case 'temple': { // stone platform with columns and a raised centre
         const w = s * 2.2;
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#c8c2b2');
+        if (fine(s)) {
+          stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.3, b.id, 0.8); // flagstones
+          ctx.fillStyle = 'rgba(0,0,0,0.12)'; // steps down at the front
+          for (let k = 1; k <= 3; k++) ctx.fillRect(cx - w / 2, cy + w / 2 - k * s * 0.07, w, Math.max(1, s * 0.015));
+        }
         rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#e2dccb');
+        if (fine(s)) {
+          stoneCourses(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, s * 0.9, b.id + 5, 0.6);
+          ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+          ctx.lineWidth = Math.max(1, s * 0.04);
+          ctx.strokeRect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6);
+          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+          ctx.lineWidth = Math.max(0.6, s * 0.015);
+          ctx.beginPath();
+          ctx.moveTo(cx - w * 0.3, cy + w * 0.3);
+          ctx.lineTo(cx - w * 0.3, cy - w * 0.3);
+          ctx.lineTo(cx + w * 0.3, cy - w * 0.3);
+          ctx.stroke();
+        }
         for (let k = 0; k < 4; k++) {
-          const off = -w * 0.42 + k * w * 0.28;
-          for (const yy of [-w * 0.42, w * 0.42]) circle(cx + off, cy + yy, s * 0.1, '#f4efe2');
-          for (const xx of [-w * 0.42, w * 0.42]) circle(cx + xx, cy + off, s * 0.1, '#f4efe2');
+          const off = -w * 0.42 + k * w * 0.28, cols = [];
+          for (const yy of [-w * 0.42, w * 0.42]) cols.push([cx + off, cy + yy]);
+          for (const xx of [-w * 0.42, w * 0.42]) cols.push([cx + xx, cy + off]);
+          for (const [x, y] of cols) {
+            if (fine(s)) {
+              circle(x + s * 0.03, y + s * 0.04, s * 0.12, 'rgba(0,0,0,0.26)'); // fluted columns, shaded round
+              circle(x, y, s * 0.13, '#d8d2c2');
+            }
+            circle(x, y, s * 0.1, '#f4efe2');
+          }
         }
         circle(cx, cy, s * 0.18, '#d8a84a');
+        if (fine(s)) circle(cx - s * 0.05, cy - s * 0.05, s * 0.07, 'rgba(255,240,190,0.7)');
         return;
       }
       case 'market': { // a cluster of striped awnings
@@ -1558,44 +2078,106 @@ const TribeMap = (() => {
           const dx = (k % 2 ? 0.5 : -0.5) * s, dy = (k < 2 ? -0.5 : 0.5) * s;
           rect(cx + dx - s * 0.4 + s * 0.1, cy + dy - s * 0.35 + s * 0.12, s * 0.8, s * 0.7, 'rgba(0,0,0,0.25)');
           rect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7, cols[(k + b.id) % 4]);
+          if (fine(s)) {
+            // the canvas in stripes, sagging between its poles (shaded towards the edges), its hem scalloped
+            ctx.fillStyle = 'rgba(250,244,230,0.5)';
+            for (let j = 0; j < 4; j++) ctx.fillRect(cx + dx - s * 0.4 + (j * 2 + 1) * s * 0.1, cy + dy - s * 0.35, s * 0.1, s * 0.7);
+            const g = ctx.createLinearGradient(0, cy + dy - s * 0.35, 0, cy + dy + s * 0.35);
+            g.addColorStop(0, 'rgba(255,255,255,0.18)');
+            g.addColorStop(0.5, 'rgba(0,0,0,0.04)');
+            g.addColorStop(1, 'rgba(0,0,0,0.22)');
+            ctx.fillStyle = g;
+            ctx.fillRect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7);
+            ctx.fillStyle = cols[(k + b.id) % 4];
+            for (let j = 0; j < 8; j++) {
+              ctx.beginPath();
+              ctx.arc(cx + dx - s * 0.35 + j * s * 0.1, cy + dy + s * 0.35, s * 0.05, 0, Math.PI);
+              ctx.fill();
+            }
+          }
           rect(cx + dx - s * 0.4, cy + dy - s * 0.05, s * 0.8, s * 0.1, '#f4efe2');
+        }
+        if (fine(s)) {
+          // baskets and crates of goods set out between the stalls
+          const G = ['#c8462e', '#d8b03a', '#6a8a3a', '#b88a5a', '#8a4a8a'];
+          for (let k = 0; k < 6; k++) {
+            const a = h(b.id, 520 + k) * Math.PI * 2, d = s * (0.1 + h(b.id, 530 + k) * 0.12), x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+            circle(x, y, s * 0.075, '#7a5a34');
+            circle(x, y, s * 0.055, G[(b.id + k) % 5]);
+          }
         }
         return;
       }
       case 'mill': { // mill house with a turning water wheel at its side
         const w = s * 1.3, mx = cx - s * 0.3;
-        rect(mx - w / 2 + s * 0.15, cy - w / 2 + s * 0.18, w, w, 'rgba(0,0,0,0.3)');
-        rect(mx - w / 2, cy - w / 2, w, w, wall);
-        roofPitched(mx, cy, w * 0.9, w * 0.9, '#9a7a44', '#7a5e32');
         const wx = mx + w / 2 + s * 0.45, wy = cy, wr = s * 0.55;
-        ctx.strokeStyle = '#5a4228';
-        ctx.lineWidth = Math.max(1, s * 0.1);
-        ctx.beginPath();
-        ctx.arc(wx, wy, wr, 0, Math.PI * 2);
-        ctx.stroke();
-        for (let k = 0; k < 6; k++) {
-          const a = t * 1.5 + (k / 6) * Math.PI * 2;
+        if (S) {
+          rect(mx - w / 2 + s * 0.15, cy - w / 2 + s * 0.18, w, w, 'rgba(0,0,0,0.3)');
+          rect(mx - w / 2, cy - w / 2, w, w, wall);
+          if (fine(s)) {
+            // the race the wheel turns in, lined with stone
+            rect(wx - s * 0.18, wy - wr * 1.15, s * 0.36, wr * 2.3, '#6e6a62');
+            rect(wx - s * 0.12, wy - wr * 1.15, s * 0.24, wr * 2.3, '#3e5a6e');
+            ctx.fillStyle = 'rgba(200,225,240,0.35)';
+            for (let k = 0; k < 5; k++) ctx.fillRect(wx - s * 0.08 + h(b.id, 540 + k) * s * 0.12, wy - wr + k * wr * 0.45, s * 0.03, s * 0.12);
+          }
+          roofPitched(mx, cy, w * 0.9, w * 0.9, '#9a7a44', '#7a5e32', 'thatch', b.id, s);
+          if (fine(s)) rect(mx + w / 2 - s * 0.02, wy - s * 0.06, s * 0.45, s * 0.12, '#4a3420'); // the axle
+        }
+        if (L) {
+          ctx.strokeStyle = '#5a4228';
+          ctx.lineWidth = Math.max(1, s * 0.1);
           ctx.beginPath();
-          ctx.moveTo(wx, wy);
-          ctx.lineTo(wx + Math.cos(a) * wr, wy + Math.sin(a) * wr);
+          ctx.arc(wx, wy, wr, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = t * 1.5 + (k / 6) * Math.PI * 2;
+            ctx.moveTo(wx, wy);
+            ctx.lineTo(wx + Math.cos(a) * wr, wy + Math.sin(a) * wr);
+          }
+          ctx.stroke();
+          if (fine(s)) {
+            // the paddles round the rim
+            ctx.strokeStyle = '#7a5a36';
+            ctx.lineWidth = Math.max(1, s * 0.06);
+            ctx.beginPath();
+            for (let k = 0; k < 12; k++) {
+              const a = t * 1.5 + (k / 12) * Math.PI * 2;
+              ctx.moveTo(wx + Math.cos(a) * wr * 0.85, wy + Math.sin(a) * wr * 0.85);
+              ctx.lineTo(wx + Math.cos(a) * wr * 1.12, wy + Math.sin(a) * wr * 1.12);
+            }
+            ctx.stroke();
+          }
         }
         return;
       }
       case 'windmill': { // a round tower with four sails turning in the wind
-        circle(cx + s * 0.12, cy + s * 0.16, s * 0.5, 'rgba(0,0,0,0.3)');
-        circle(cx, cy, s * 0.48, '#c8b48a');
-        circle(cx, cy, s * 0.3, '#8a6a42');
-        ctx.save();
-        ctx.translate(cx, cy - s * 0.05);
-        ctx.rotate(t * 0.8 + b.id);
-        for (let k = 0; k < 4; k++) {
-          ctx.rotate(Math.PI / 2);
-          rect(-s * 0.04, 0, s * 0.08, s * 1.15, '#5a4228');
-          rect(s * 0.04, s * 0.3, s * 0.22, s * 0.8, 'rgba(236,228,207,0.85)');
+        if (S) {
+          circle(cx + s * 0.12, cy + s * 0.16, s * 0.5, 'rgba(0,0,0,0.3)');
+          circle(cx, cy, s * 0.48, '#c8b48a');
+          if (fine(s)) domeBricks(cx, cy, s * 0.48, b.id, s, true);
+          circle(cx, cy, s * 0.3, '#8a6a42');
+          if (fine(s)) coneThatch(cx, cy, s * 0.3, b.id + 3, s, 'board');
         }
-        ctx.restore();
-        circle(cx, cy - s * 0.05, s * 0.09, '#3a2a1a');
+        if (L) {
+          ctx.save();
+          ctx.translate(cx, cy - s * 0.05);
+          ctx.rotate(t * 0.8 + b.id);
+          const fs = fine(s);
+          for (let k = 0; k < 4; k++) {
+            ctx.rotate(Math.PI / 2);
+            rect(-s * 0.04, 0, s * 0.08, s * 1.15, '#5a4228');
+            rect(s * 0.04, s * 0.3, s * 0.22, s * 0.8, 'rgba(236,228,207,0.85)');
+            if (fs) {
+              // the lattice under the sailcloth
+              ctx.fillStyle = 'rgba(90,66,40,0.5)';
+              for (let j = 0; j < 5; j++) ctx.fillRect(s * 0.04, s * (0.32 + j * 0.19), s * 0.22, Math.max(0.6, s * 0.02));
+            }
+          }
+          ctx.restore();
+          circle(cx, cy - s * 0.05, s * 0.09, '#3a2a1a');
+        }
         return;
       }
       case 'barrow': { // a long grassy mound with a forecourt of great stones at its east end
@@ -1698,10 +2280,25 @@ const TribeMap = (() => {
         const w = s * 2.4;
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#b8ae98');
+        if (fine(s)) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.1, b.id, 0.7);
         rect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52, '#6f8f48');
+        if (fine(s)) {
+          // the cloister walk round the garth, its arcade of pillars, paths crossing the grass to the well
+          ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+          ctx.lineWidth = Math.max(1, s * 0.05);
+          ctx.strokeRect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52);
+          ctx.fillStyle = 'rgba(220,210,180,0.75)';
+          ctx.fillRect(cx - s * 0.04, cy - w * 0.18, s * 0.08, w * 0.52);
+          ctx.fillRect(cx - w * 0.3, cy + w * 0.08 - s * 0.04, w * 0.6, s * 0.08);
+          ctx.fillStyle = '#e2dccb';
+          for (let k = 0; k <= 8; k++) for (const [x, y] of [[cx - w * 0.3 + (k * w * 0.6) / 8, cy - w * 0.18], [cx - w * 0.3 + (k * w * 0.6) / 8, cy + w * 0.34]]) ctx.fillRect(x - s * 0.03, y - s * 0.03, s * 0.06, s * 0.06);
+          for (let k = 0; k <= 7; k++) for (const x of [cx - w * 0.3, cx + w * 0.3]) ctx.fillRect(x - s * 0.03, cy - w * 0.18 + (k * w * 0.52) / 7 - s * 0.03, s * 0.06, s * 0.06);
+        }
         circle(cx, cy + w * 0.08, s * 0.14, '#8d8a82');
-        roofPitched(cx, cy - w * 0.36, w * 0.98, w * 0.26, '#8a5a3c', '#6a4430');
+        if (fine(s)) circle(cx, cy + w * 0.08, s * 0.08, '#2a3a48');
+        roofPitched(cx, cy - w * 0.36, w * 0.98, w * 0.26, '#8a5a3c', '#6a4430', 'tile', b.id, s);
         rect(cx + w * 0.34, cy - w * 0.5, w * 0.16, w * 0.2, '#9c968b');
+        if (fine(s)) pyramidRoof(cx + w * 0.42, cy - w * 0.4, w * 0.16, w * 0.2, '#7a7e86', '#5a5e66', 'slate', b.id + 9, s);
         circle(cx + w * 0.42, cy - w * 0.4, s * 0.08, '#d8a84a');
         ctx.strokeStyle = 'rgba(0,0,0,0.3)';
         ctx.lineWidth = lw;
@@ -1709,23 +2306,54 @@ const TribeMap = (() => {
         return;
       }
       case 'castle': { // a curtain wall with round towers at the corners, a square keep, the ruler's banner
-        const w = s * 2.6, tw = s * 0.34;
+        const w = s * 2.6, tw = s * 0.34, fs = fine(s);
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#8d8a82');
+        if (fs) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 0.9, b.id);
         rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, '#a49c88'); // the bailey
+        if (fs) {
+          // the bailey trodden to bare earth and gravel, the wall-walk's inner edge in shadow, lean-to sheds against the wall
+          for (let k = 0; k < 40; k++) circle(cx + (h(b.id, 600 + k) - 0.5) * (w - s * 0.5), cy + (h(b.id, 650 + k) - 0.5) * (w - s * 0.5), s * (0.015 + h(b.id, 700 + k) * 0.03), k % 2 ? 'rgba(90,80,64,0.35)' : 'rgba(220,210,190,0.35)');
+          ctx.fillStyle = 'rgba(0,0,0,0.2)';
+          ctx.fillRect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, s * 0.07);
+          ctx.fillRect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, s * 0.07, w - s * 0.44);
+          for (const [sx2, sy2, sw, sh] of [[-0.95, -0.95, 0.5, 0.25], [0.5, -0.95, 0.45, 0.25], [-0.95, 0.5, 0.25, 0.45]]) roofPitched(cx + (sx2 + sw / 2) * s, cy + (sy2 + sh / 2) * s, sw * s, sh * s, '#8a5a3c', '#6a4430', 'tile', b.id + sx2 * 10, s);
+        }
         for (let k = 0; k < 10; k++) for (const [ex, ey] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
           const f = -0.4 + (k / 9) * 0.8;
           rect(cx + (ex ? ex * w * 0.5 : f * w) - s * 0.05, cy + (ey ? ey * w * 0.5 : f * w) - s * 0.05, s * 0.1, s * 0.1, '#6e6b64');
+          if (fs) rect(cx + (ex ? ex * w * 0.5 : f * w) - s * 0.05, cy + (ey ? ey * w * 0.5 : f * w) - s * 0.05, s * 0.1, s * 0.03, 'rgba(255,255,255,0.22)');
         }
         for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
           circle(cx + ex * w * 0.5 + s * 0.06, cy + ey * w * 0.5 + s * 0.08, tw, 'rgba(0,0,0,0.3)');
           circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, '#9c968b');
-          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.55, '#6e6b64');
+          if (fs) {
+            domeBricks(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, b.id + ex * 3 + ey, s, true);
+            coneThatch(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.8, b.id + ex * 5 + ey, s, 'slate');
+          } else circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.55, '#6e6b64');
         }
         rect(cx - s * 0.62 + s * 0.12, cy - s * 0.62 + s * 0.15, s * 1.24, s * 1.24, 'rgba(0,0,0,0.3)');
         rect(cx - s * 0.62, cy - s * 0.62, s * 1.24, s * 1.24, '#7d7a72');
-        rect(cx - s * 0.45, cy - s * 0.45, s * 0.9, s * 0.9, '#6a675f');
+        if (fs) {
+          stoneCourses(cx - s * 0.62, cy - s * 0.62, s * 1.24, s * 1.24, s * 0.8, b.id + 2);
+          pyramidRoof(cx, cy, s * 0.9, s * 0.9, '#7a7e86', '#5a5e66', 'lead', b.id + 4, s);
+          ctx.fillStyle = '#6e6b64'; // the keep's battlements
+          for (let k = 0; k < 6; k++) for (const [ex, ey] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) {
+            const f = -0.52 + (k / 5) * 1.04;
+            ctx.fillRect(cx + (ex ? ex * 0.56 : f) * s - s * 0.04, cy + (ey ? ey * 0.56 : f) * s - s * 0.04, s * 0.08, s * 0.08);
+          }
+        } else rect(cx - s * 0.45, cy - s * 0.45, s * 0.9, s * 0.9, '#6a675f');
         rect(cx - s * 0.18, cy + w / 2 - s * 0.12, s * 0.36, s * 0.24, '#3a2a1a'); // the gate
+        if (fs) {
+          ctx.strokeStyle = 'rgba(160,150,130,0.7)'; // the portcullis
+          ctx.lineWidth = Math.max(0.6, s * 0.015);
+          ctx.beginPath();
+          for (let k = 1; k < 5; k++) {
+            ctx.moveTo(cx - s * 0.18 + k * s * 0.072, cy + w / 2 - s * 0.12);
+            ctx.lineTo(cx - s * 0.18 + k * s * 0.072, cy + w / 2 + s * 0.12);
+          }
+          ctx.stroke();
+        }
         rect(cx - s * 0.03, cy - s * 1.05, s * 0.06, s * 0.6, '#3a2a1a');
         rect(cx + s * 0.03, cy - s * 1.05, s * 0.42, s * 0.26, clanColor((snap.settlements[b.settle - 1] || {}).clan));
         return;
@@ -1743,16 +2371,39 @@ const TribeMap = (() => {
           ctx.lineTo(cx - w / 2 + (k * w) / 5, cy + hh / 2);
           ctx.stroke();
         }
-        roofPitched(cx, cy - hh * 0.12, w * 0.96, hh * 0.7, '#7a3a2a', '#5a2a1e');
+        if (fine(s)) {
+          // braces across the panels and leaded windows in the jettied front showing under the eaves
+          ctx.lineWidth = Math.max(1, s * 0.045);
+          ctx.beginPath();
+          for (let k = 0; k < 5; k++) {
+            const x0 = cx - w / 2 + (k * w) / 5, y0 = cy + hh * 0.23, sg = k % 2 ? 1 : -1;
+            ctx.moveTo(x0 + (sg > 0 ? 0 : w / 5), y0);
+            ctx.lineTo(x0 + (sg > 0 ? w / 5 : 0), cy + hh / 2);
+          }
+          ctx.stroke();
+          for (let k = 0; k < 5; k++) {
+            const x0 = cx - w / 2 + ((k + 0.5) * w) / 5;
+            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.12, '#2a3038');
+            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.025, 'rgba(200,220,240,0.4)');
+            rect(x0 - s * 0.005, cy + hh * 0.3, s * 0.01, s * 0.12, '#4a3420');
+          }
+        }
+        roofPitched(cx, cy - hh * 0.12, w * 0.96, hh * 0.7, '#7a3a2a', '#5a2a1e', 'tile', b.id, s);
+        if (fine(s)) chimney(cx - w * 0.3, cy - hh * 0.12, s * 0.2, true, s);
         rect(cx + w * 0.5, cy + hh * 0.1, s * 0.3, s * 0.06, '#3a2a1a');
         circle(cx + w * 0.5 + s * 0.26, cy + hh * 0.1 + s * 0.2, s * 0.15, '#d8a84a');
         return;
       }
-      case 'university': { // a stone quadrangle with a gate tower
-        const w = s * 2.6;
+      case 'university': { // a stone quadrangle under slate, a lawn with crossing paths, a gate tower
+        const w = s * 2.6, fs = fine(s);
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#a8956e');
+        if (fs) courtRoof(cx, cy, w, w * 0.6, '#9a907e', '#7a7060', 'slate', b.id, s);
         rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#7a9a4a');
+        if (fs) {
+          ctx.fillStyle = 'rgba(40,60,20,0.2)'; // the lawn mown in stripes
+          for (let k = 0; k < 6; k += 2) ctx.fillRect(cx - w * 0.3 + (k * w * 0.6) / 6, cy - w * 0.3, (w * 0.6) / 6, w * 0.6);
+        }
         ctx.strokeStyle = 'rgba(240,232,210,0.7)';
         ctx.lineWidth = Math.max(1, s * 0.06);
         ctx.beginPath();
@@ -1762,34 +2413,84 @@ const TribeMap = (() => {
         ctx.lineTo(cx, cy + w * 0.3);
         ctx.stroke();
         rect(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, '#8a7650');
+        if (fs) {
+          stoneCourses(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, s * 0.7, b.id + 1);
+          ctx.fillStyle = '#6a5a3a'; // the gate tower's battlements
+          for (let k = 0; k < 4; k++) for (const yy of [-0.5, 0.1]) ctx.fillRect(cx - s * 0.3 + k * s * 0.18, cy + w / 2 + yy * s, s * 0.08, s * 0.06);
+        }
         circle(cx, cy + w / 2 - s * 0.18, s * 0.16, '#3a2a1a');
-        for (const ex of [-1, 1]) circle(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, '#6a5a3a');
+        for (const ex of [-1, 1]) {
+          circle(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, '#6a5a3a');
+          if (fs) coneThatch(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, b.id + ex, s, 'slate');
+        }
         ctx.strokeStyle = 'rgba(0,0,0,0.35)';
         ctx.lineWidth = lw;
         ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
         return;
       }
       case 'cathedral': { // a cross of nave and transepts under grey lead, a great tower and a rose window
-        const L = s * 2.9, nw = s * 0.95, tl = s * 2.0;
+        const L = s * 2.9, nw = s * 0.95, tl = s * 2.0, fs = fine(s);
         rect(cx - L / 2 + s * 0.15, cy - nw / 2 + s * 0.18, L, nw, 'rgba(0,0,0,0.3)');
         rect(cx + s * 0.15 - nw / 2 + s * 0.15, cy - tl / 2 + s * 0.18, nw, tl, 'rgba(0,0,0,0.3)');
         rect(cx - L / 2, cy - nw / 2, L, nw, '#c8c2b2');
         rect(cx + s * 0.15 - nw / 2, cy - tl / 2, nw, tl, '#c8c2b2');
-        roofPitched(cx, cy, L * 0.98, nw * 0.9, '#7f8a92', '#5f6a72');
-        roofPitched(cx + s * 0.15, cy, nw * 0.9, tl * 0.98, '#7f8a92', '#5f6a72');
+        if (fs) {
+          // buttresses standing out along the nave walls between the windows
+          for (let k = 1; k < 9; k++) {
+            const x = cx - L / 2 + (k * L) / 9;
+            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
+            for (const sg of [-1, 1]) rect(x - s * 0.05 + s * 0.03, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0) + s * 0.04, s * 0.1, s * 0.12, 'rgba(0,0,0,0.26)');
+          }
+          ctx.fillStyle = '#b0aa9a';
+          for (let k = 1; k < 9; k++) {
+            const x = cx - L / 2 + (k * L) / 9;
+            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
+            for (const sg of [-1, 1]) ctx.fillRect(x - s * 0.05, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0), s * 0.1, s * 0.12);
+          }
+        }
+        roofPitched(cx, cy, L * 0.98, nw * 0.9, '#7f8a92', '#5f6a72', 'lead', b.id, s);
+        roofPitched(cx + s * 0.15, cy, nw * 0.9, tl * 0.98, '#7f8a92', '#5f6a72', 'lead', b.id + 1, s);
         circle(cx + L / 2 - s * 0.08, cy, nw * 0.46, '#b8b2a2'); // the round east end
+        if (fs) coneThatch(cx + L / 2 - s * 0.08, cy, nw * 0.4, b.id + 2, s, 'lead');
         rect(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, '#b0aa9a'); // the west tower
+        if (fs) {
+          stoneCourses(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, s * 0.7, b.id + 3);
+          ctx.fillStyle = '#9a9484'; // pinnacles at its corners
+          for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) ctx.fillRect(cx - L / 2 + s * 0.2 + ex * s * 0.4 - s * 0.07 - (ex > 0 ? s * 0.0 : 0), cy + ey * s * 0.5 - s * 0.07, s * 0.14, s * 0.14);
+        }
         circle(cx - L / 2 + s * 0.2, cy, s * 0.26, '#8d8a82');
+        if (fs) coneThatch(cx - L / 2 + s * 0.2, cy, s * 0.26, b.id + 4, s, 'slate');
         circle(cx - L / 2 + s * 0.2, cy, s * 0.1, '#d8a84a');
         circle(cx - L / 2 + s * 0.68, cy, s * 0.16, 'rgba(120,150,210,0.8)'); // the rose window
+        if (fs) {
+          ctx.strokeStyle = 'rgba(70,62,52,0.8)'; // its tracery
+          ctx.lineWidth = Math.max(0.6, s * 0.015);
+          ctx.beginPath();
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2;
+            ctx.moveTo(cx - L / 2 + s * 0.68, cy);
+            ctx.lineTo(cx - L / 2 + s * 0.68 + Math.cos(a) * s * 0.16, cy + Math.sin(a) * s * 0.16);
+          }
+          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.16, cy);
+          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.16, 0, Math.PI * 2);
+          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.07, cy);
+          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.07, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         return;
       }
-      case 'school': { // courtyard building
+      case 'school': { // courtyard building, its ranges under tiles round a yard with a tree
         const w = s * 2;
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#8a4a36');
+        if (fine(s)) courtRoof(cx, cy, w, w * 0.56, '#a0543c', '#7a3a2a', 'tile', b.id, s);
         rect(cx - w * 0.28, cy - w * 0.28, w * 0.56, w * 0.56, '#7a9a4a'); // yard
         circle(cx, cy, s * 0.2, '#5a7a3a');
+        if (fine(s)) {
+          circle(cx - s * 0.06, cy - s * 0.06, s * 0.12, '#6e9048');
+          doorStep(cx - s * 0.12, cy + w / 2 + s * 0.01, s * 0.24, s);
+          rect(cx - s * 0.12, cy + w / 2 - s * 0.1, s * 0.24, s * 0.12, '#3a2a1a');
+        }
         ctx.strokeStyle = 'rgba(0,0,0,0.35)';
         ctx.lineWidth = lw;
         ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
@@ -2198,7 +2899,9 @@ const TribeMap = (() => {
   // (combed in courses along the eaves), red tiles in rows on a stone one; the door shows under the front eave
   function hipRoof(b, w, v, s) {
     const stone = b.style === 'stone', e = w / 2, r = w * (0.12 + 0.12 * h(b.id, 48));
-    const base = stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
+    // a stone house is roofed with clay tiles, or (one in four) with grey slate; others with thatch
+    const slate = stone && h(b.id, 61) < 0.25, mat = slate ? 'slate' : stone ? 'tile' : 'thatch', fn = fine(s);
+    const base = slate ? [108, 112, 120] : stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
     // snow lies on the slopes in winter, still lit and shaded by the way each one faces (thinner on the steep tiles)
     const sn = Math.min(0.85, snowNow * (stone ? 0.95 : 1.05));
     const col = (d) => {
@@ -2208,7 +2911,22 @@ const TribeMap = (() => {
     };
     // the walls just show at the front, with the door
     rect(-e, e - w * 0.1, w, w * 0.14, stone ? '#8f8b82' : `rgb(${150 + v},${112 + v},${72 + v})`);
-    rect(-w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
+    const dx = -w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4;
+    if (fn) {
+      // the front wall: a window or two with shutters either side of the door, and the step before it
+      if (stone) stoneCourses(-e, e - w * 0.1, w, w * 0.14, s * 0.55, b.id, 0.8);
+      else {
+        ctx.fillStyle = 'rgba(70,48,26,0.55)'; // timber framing in the daub
+        for (let k = 0; k <= 4; k++) ctx.fillRect(-e + (k * (w - s * 0.03)) / 4, e - w * 0.1, Math.max(1, s * 0.03), w * 0.14);
+      }
+      const n = (b.w || 0) > 0 ? 2 : 1;
+      for (let k = 0; k < n; k++) {
+        const wx = dx < 0 ? w * (0.22 + k * 0.17) : -w * (0.22 + k * 0.17);
+        shutteredWindow(wx, e - w * 0.06, w * 0.07, w * 0.065, b.id + k * 7);
+      }
+      doorStep(dx, e + w * 0.035, w * 0.15, s);
+    }
+    rect(dx, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
     const faces = [
       [[-e, -e], [e, -e], [r, 0], [-r, 0], 16], // back slope, toward the light
       [[-e, -e], [-r, 0], [-e, e * 0.86], 6], // left
@@ -2221,8 +2939,12 @@ const TribeMap = (() => {
       for (let k = 0; k < f.length - 1; k++) ctx.lineTo(f[k][0], f[k][1]);
       ctx.closePath();
       ctx.fill();
+      if (fn) {
+        const P = f.slice(0, -1), fall = f === faces[0] ? 0 : f === faces[1] ? 3 : f === faces[2] ? 1 : 2;
+        roofFace(P, fall, mat, b.id * 4 + fall, s, 1 - sn * 0.95);
+      }
     }
-    if (s >= 18) {
+    if (s >= 18 && !fn) {
       // courses of thatch or rows of tiles, running along the eaves of the back and front slopes
       ctx.strokeStyle = stone ? 'rgba(70,30,20,0.28)' : 'rgba(90,64,30,0.22)';
       ctx.lineWidth = Math.max(0.6, s * 0.018);
@@ -2250,8 +2972,10 @@ const TribeMap = (() => {
       ctx.lineTo(-a, c);
     }
     ctx.stroke();
-    // a smoke hole or a chimney on the ridge
-    if (h(b.id, 47) > 0.4) rect((h(b.id, 49) - 0.5) * r * 1.6 - w * 0.05, -w * 0.05, w * 0.1, w * 0.1, stone ? '#6e6a62' : '#5a4430');
+    if (fn) ridgeCap([[-r, 0, r, 0], [-r, 0, -e, -e], [r, 0, e, -e], [-r, 0, -e, e * 0.86], [r, 0, e, e * 0.86]], mat, s, 1 - sn * 0.95);
+    // a chimney on the ridge where the hearth is (every home whose fire smokes), its flue black with soot
+    if (fn && h(b.id, 47) >= 0.3) chimney((h(b.id, 49) - 0.5) * r * 1.6, 0, w * 0.15, stone, s);
+    else if (h(b.id, 47) > 0.4) rect((h(b.id, 49) - 0.5) * r * 1.6 - w * 0.05, -w * 0.05, w * 0.1, w * 0.1, stone ? '#6e6a62' : '#5a4430');
   }
   function drawTownHome(b, cx, cy, s, rot, wing) {
     // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
@@ -3019,6 +3743,7 @@ const TribeMap = (() => {
       ctx = g;
       snowNow = snowQ;
       noBaked = glOn;
+      painting = true;
       try {
         if (f.town) drawTownHome(b, 0, 0, sq, f.r, f.wing);
         else {
@@ -3029,6 +3754,47 @@ const TribeMap = (() => {
         ctx = keep;
         snowNow = keepSnow;
         noBaked = false;
+        painting = false;
+      }
+      e = { key, c, sq, R: n / 2 / sq };
+      homePics.set(b.id, e);
+      homePicBytes += n * n * 4;
+    }
+    e.used = homePicFrame;
+    return e;
+  }
+  // Public buildings the same way: their still parts (walls, roofs, the snow on them) painted once into a
+  // picture kept with the homes' (same budget), the moving parts (sails, wheel, smoke, the forge's glow)
+  // drawn over it each frame. Everything that changes the still look is in the key.
+  function civicPic(b, s) {
+    const snowQ = Math.round(snowNow * 12) / 12;
+    const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP)));
+    const flag = b.kind === 'hall' || b.kind === 'castle' ? clanColor((snap.settlements[b.settle - 1] || {}).clan) : '';
+    const key = 'c|' + b.kind + '|' + b.style + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0) + '|' + flag;
+    let e = homePics.get(b.id);
+    if (!e || e.key !== key) {
+      const R = 1.9; // tiles from the middle to the picture's edge: the widest kinds (cathedral, castle, henge) with their shadow
+      const n = Math.max(4, Math.ceil(sq * R * 2));
+      if (e) homePicBytes -= e.c.width * e.c.height * 4;
+      const c = e && e.c.width === n ? e.c : document.createElement('canvas');
+      c.width = c.height = n;
+      const g = c.getContext('2d'), keep = ctx, keepSnow = snowNow;
+      g.clearRect(0, 0, n, n);
+      g.setTransform(1, 0, 0, 1, n / 2, n / 2);
+      ctx = g;
+      snowNow = snowQ;
+      noBaked = glOn;
+      painting = true;
+      civPart = 1;
+      try {
+        drawCivic(b, 0, 0, sq, 0);
+        if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, sq);
+      } finally {
+        ctx = keep;
+        snowNow = keepSnow;
+        noBaked = false;
+        painting = false;
+        civPart = 0;
       }
       e = { key, c, sq, R: n / 2 / sq };
       homePics.set(b.id, e);
@@ -3132,9 +3898,17 @@ const TribeMap = (() => {
         ctx.arc(0, 0, R, 0, Math.PI * 2);
         ctx.fill();
       }
+      const pic = b.kind !== 'spring' && !window.__noHomePics;
+      if (pic) {
+        // the still parts from the cached picture, the moving parts live on top
+        const e = civicPic(b, s), r = e.R * s;
+        ctx.drawImage(e.c, -r, -r, r * 2, r * 2);
+        civPart = 2;
+      }
       noBaked = glOn;
       drawCivic(b, 0, 0, s, t);
       noBaked = false;
+      civPart = 0;
       // its bulk in the height mask: the fitted footprint, as tall as its kind
       const ht = CIVIC_H[b.kind] || 0;
       if (ht) maskStamp((m) => {
@@ -3149,7 +3923,7 @@ const TribeMap = (() => {
         m.fill();
         m.restore();
       }, ht);
-      if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, s);
+      if (!pic && b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, s);
     }
     ctx.restore();
   }
