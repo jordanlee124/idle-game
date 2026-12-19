@@ -3378,6 +3378,41 @@ const TribeMap = (() => {
     }
     for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
   }
+  // what gives off smoke and sparks on screen, for the GPU: [x, y (tiles), kind, puffs a second] four floats each
+  // (kind 0 the town fire, 1 a home's chimney, 2 a forge or kiln, 3 a building on fire)
+  const fxBuf = new Float32Array(4 * 700);
+  function glFx(s) {
+    if (!frameClose || s < 10) return 0;
+    const tod = snap.tod ?? 0.5, winter = snap.season === undefined ? 0 : seasonAmounts().snow;
+    const eve = tod > 0.6 ? Math.min(1, (tod - 0.6) / 0.1) : tod < 0.08 ? 1 : tod < 0.2 ? 0.6 : 0; // supper fires, and the morning's
+    const cold = 1 + winter * 1.2 + eve * 0.8 + winter * eve * 0.8;
+    let n = 0;
+    const add = (x, y, kind, rate) => {
+      if (n >= 700) return;
+      const px = sx(x), py = sy(y);
+      if (px < -s * 4 || px > W + s * 2 || py < -s * 2 || py > H + s * 4) return;
+      fxBuf[n * 4] = x;
+      fxBuf[n * 4 + 1] = y;
+      fxBuf[n * 4 + 2] = kind;
+      fxBuf[n * 4 + 3] = rate;
+      n++;
+    };
+    for (const st of snap.settlements) if (st.pop && st.fire) add(st.x, st.y - 0.1, 0, 2.4 * (1 + winter * 0.5));
+    for (const b of snap.buildings) {
+      if (b.fire) {
+        add(b.x + 0.5, b.y + 0.2, 3, 4.5);
+        continue;
+      }
+      if (!b.built) continue;
+      const home = b.kind === 'hut' || b.kind === 'hall', work = b.kind === 'forge' || b.kind === 'kiln';
+      if (!home && !work) continue;
+      if (home && h(b.id, 47) < 0.3) continue; // not every home has its fire lit
+      const f = fit.at.get(b.id), x = (f ? f.x : b.x + 0.5) + (h(b.id, 49) - 0.5) * 0.4, y = (f ? f.y : b.y + 0.5) - 0.25;
+      if (work) add(x, y, 2, 0.9);
+      else add(x, y, 1, (b.kind === 'hall' ? 0.8 : 0.5) * cold * (0.6 + h(b.id, 48) * 0.8));
+    }
+    return n;
+  }
   function presentGL(now) {
     if (!glOn) return;
     if (glWaterDirty && now - glWaterAt > 3000) glWater(false);
@@ -3392,6 +3427,8 @@ const TribeMap = (() => {
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
       ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
+      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: snap.rain ? 1 : snap.weather === 'flood' ? 0.8 : 0,
+      snow: snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5) ? (snap.weather === 'harsh' ? 1 : 0.45) : 0,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -6669,7 +6706,8 @@ const TribeMap = (() => {
     drawWar(s, t, mid < 0.5);
     drawSky(s, t);
 
-    if (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5)) {
+    // falling snow and rain (on the GPU when it is on)
+    if (!glOn && (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5))) {
       // falling snow
       const n = snap.weather === 'harsh' ? flakes.length : flakes.length * 0.45;
       ctx.fillStyle = 'rgba(255,255,255,0.8)';
@@ -6681,7 +6719,7 @@ const TribeMap = (() => {
         ctx.fillRect(x, y, d.w > 3 ? 2 : 1.5, d.w > 3 ? 2 : 1.5);
       }
     }
-    if (snap.rain || snap.weather === 'flood') {
+    if (!glOn && (snap.rain || snap.weather === 'flood')) {
       ctx.strokeStyle = 'rgba(180,210,255,0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
