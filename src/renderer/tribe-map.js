@@ -74,6 +74,7 @@ const TribeMap = (() => {
   // Tile centres always stay on their own side, so nothing standing on land is drawn in the water.
   const SU = 4; // shore samples per tile
   let shoreRaw = null, shoreUp = null;
+  let waterHoles = false; // the GPU layer draws the water, so the 2D ground leaves it clear
   function chamfer(d, w, hh) {
     const D = Math.SQRT2;
     for (let y = 0; y < hh; y++)
@@ -175,7 +176,7 @@ const TribeMap = (() => {
   function groundPixel(fx, fy, out, o) {
     const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
     const sd = shoreAt(fx, fy, n2);
-    let r, g, b;
+    let r, g, b, iceA = 0;
     if (sd > 0) {
       // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
       const d = Math.min(1, 0.12 + sd / 2.6), depth = d * (2 - d);
@@ -220,6 +221,7 @@ const TribeMap = (() => {
         if (gs.snow > 0) {
           // ice along the shore, ragged at its edge, with a dusting of snow on it; open water dark and still
           const ice = Math.max(0, Math.min(1, (0.75 + (n1 - 0.5) * 0.7 - sd) / 0.25)) * Math.min(1, gs.snow * 1.25);
+          iceA = ice;
           const frost = vnoise(fx * 1.6, fy * 1.6, 57);
           r = mix(r * 0.85, 206 + frost * 30, ice);
           g = mix(g * 0.9, 220 + frost * 24, ice);
@@ -243,6 +245,21 @@ const TribeMap = (() => {
           b = mix(b, 252 - sh * 18, cover);
         }
       }
+    }
+    if (waterHoles && sd > 0) {
+      // the GPU draws the water: leave it clear, with a soft wet-sand edge and any shore ice
+      const edge = Math.max(0, Math.min(1, 1 - sd / 0.07));
+      if (edge > iceA) {
+        const k = edge > 0 ? (edge - iceA) / edge : 0;
+        r = mix(r, 172, k);
+        g = mix(g, 158, k);
+        b = mix(b, 116, k);
+      }
+      out[o] = r * (1 + grain);
+      out[o + 1] = g * (1 + grain);
+      out[o + 2] = b * (1 + grain);
+      out[o + 3] = Math.max(edge, iceA) * 255;
+      return;
     }
     out[o] = r * (1 + grain);
     out[o + 1] = g * (1 + grain);
@@ -755,6 +772,7 @@ const TribeMap = (() => {
   }
   // the edge of the world: the land fades out into open sea over a few tiles, so no straight line shows
   function drawWorldEdge(s) {
+    if (waterHoles) return; // the GPU's sea runs on past the edge of the map
     const L = sx(0), T0 = sy(0), R = sx(world.W), B = sy(world.H), d = Math.min(14 * s, 160);
     if (L < -d && T0 < -d && R > W + d && B > H + d) return;
     ctx.save();
@@ -3095,11 +3113,42 @@ const TribeMap = (() => {
     MapGL.init(glCanvas, canvas, lightCanvas).then((on) => {
       glOn = on;
       canvas.parentNode.classList.toggle('gl-on', on);
-      if (on) glWater();
+      if (on) {
+        glWater();
+        setWaterHoles(true);
+      }
     });
   }
-  function glWater() {
-    if (glOn && world) MapGL.setWater(world.W, world.H, world.tiles, T.WATER);
+  let glWaterAt = 0, glWaterDirty = false, glShoreDirty = false;
+  function glWater(shore = true) {
+    if (!glOn || !world) return;
+    MapGL.setWater(world.W, world.H, world.tiles, T.WATER, (i) => (world.tiles[i] === T.WATER ? Math.min(5, world.res[i]) / 5 : 1));
+    glWaterAt = performance.now();
+    glWaterDirty = false;
+    if (shore || glShoreDirty) glShore();
+    glShoreDirty = false;
+  }
+  function glShore() {
+    if (!glOn || !world || !shoreUp) return;
+    const w = world.W * SU, h = world.H * SU;
+    MapGL.setShore(w, h, (d) => {
+      for (let v = 0; v < h; v++)
+        for (let u = 0; u < w; u++) {
+          const fx = (u + 0.5) / SU, fy = (v + 0.5) / SU;
+          const sd = shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)), k = (v * w + u) * 4;
+          d[k] = Math.max(0, Math.min(255, ((sd + 3) / 6) * 255));
+          d[k + 3] = 255;
+        }
+    });
+  }
+  // the water left clear for the GPU (on) or painted in 2D (off): the ground is painted again either way
+  function setWaterHoles(on) {
+    if (waterHoles === on) return;
+    waterHoles = on;
+    if (world) {
+      buildTerrain();
+      over = null;
+    }
   }
   // from here on the frame draws into the label layer, over the lit world
   function toUI(s, close) {
@@ -3144,6 +3193,7 @@ const TribeMap = (() => {
   }
   function presentGL(now) {
     if (!glOn) return;
+    if (glWaterDirty && now - glWaterAt > 3000) glWater(false);
     const dark = frameClose ? darkAt(snap.tod) : 0;
     glNight = dark;
     if (dark > 0) paintLights(frameS, dark);
@@ -3152,7 +3202,7 @@ const TribeMap = (() => {
       worldCanvas: canvas, lightCanvas, dpr, W, H, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
-      ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1,
+      ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -3163,6 +3213,7 @@ const TribeMap = (() => {
         console.warn('map GPU layer off: too slow here', med.toFixed(1), 'ms');
         glOn = false;
         canvas.parentNode.classList.remove('gl-on');
+        setWaterHoles(false);
         return;
       }
     }
@@ -3170,6 +3221,7 @@ const TribeMap = (() => {
       // the GPU layer stopped: back to the plain picture
       glOn = false;
       canvas.parentNode.classList.remove('gl-on');
+      setWaterHoles(false);
     }
   }
 
@@ -6202,8 +6254,13 @@ const TribeMap = (() => {
     routeBudget = 1; // ways worked out for new trade routes, at most one a frame
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#1c4a70';
-    ctx.fillRect(0, 0, W, H);
+    if (waterHoles) {
+      // off the map is open sea too, drawn by the GPU
+      ctx.clearRect(0, 0, W, H);
+    } else {
+      ctx.fillStyle = '#1c4a70';
+      ctx.fillRect(0, 0, W, H);
+    }
     ctx.imageSmoothingEnabled = true;
     seasonForDetail();
     if (!detailCovers(s)) ctx.drawImage(terrain, sx(0), sy(0), world.W * s, world.H * s);
@@ -6602,6 +6659,8 @@ const TribeMap = (() => {
           world.res[i] = r;
           paintTile(i);
         }
+        if (s.tileChanges.length) glWaterDirty = true;
+        if (wet.length) glShoreDirty = true;
         if (wet.length) {
           // land won from the water or lost to it: the shore field changes for a few tiles round
           buildShoreRaw();
