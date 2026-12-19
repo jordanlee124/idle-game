@@ -3279,34 +3279,53 @@ const TribeMap = (() => {
     onUI = true;
   }
   // firelight and lit doorways, a quarter of the screen's size: the GPU lights the ground and houses with it
+  // (each light is a soft round sprite, made once for each colour, so a town full of doors stays cheap)
+  const glowSprites = new Map();
+  function glowSprite(c) {
+    let g = glowSprites.get(c);
+    if (g) return g;
+    g = document.createElement('canvas');
+    g.width = g.height = 64;
+    const x = g.getContext('2d'), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, `rgba(${c},1)`);
+    gr.addColorStop(0.35, `rgba(${c},0.55)`);
+    gr.addColorStop(1, `rgba(${c},0)`);
+    x.fillStyle = gr;
+    x.fillRect(0, 0, 64, 64);
+    glowSprites.set(c, g);
+    return g;
+  }
   function paintLights(s, dark) {
     const k = lightCanvas.width / W;
     lctx.setTransform(1, 0, 0, 1, 0, 0);
     lctx.globalCompositeOperation = 'source-over';
+    lctx.globalAlpha = 1;
     lctx.fillStyle = '#000';
     lctx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
     if (dark <= 0 || !snap.hasFire) return;
     lctx.globalCompositeOperation = 'lighter';
     const glow = (x, y, r, c, a) => {
       if (x < -r || y < -r || x > W + r || y > H + r) return;
-      const g = lctx.createRadialGradient(x * k, y * k, 0, x * k, y * k, r * k);
-      g.addColorStop(0, `rgba(${c},${a})`);
-      g.addColorStop(0.35, `rgba(${c},${a * 0.55})`);
-      g.addColorStop(1, `rgba(${c},0)`);
-      lctx.fillStyle = g;
-      lctx.fillRect((x - r) * k, (y - r) * k, r * 2 * k, r * 2 * k);
+      lctx.globalAlpha = Math.min(1, a);
+      lctx.drawImage(glowSprite(c), (x - r) * k, (y - r) * k, r * 2 * k, r * 2 * k);
     };
+    const now = performance.now();
     for (const st of snap.settlements) {
       if (!st.pop || !st.fire) continue;
       // the fire flickers a little
-      const f = 0.92 + 0.08 * Math.sin(performance.now() / 130 + st.id) * Math.sin(performance.now() / 77 + st.id * 3);
+      const f = 0.92 + 0.08 * Math.sin(now / 130 + st.id) * Math.sin(now / 77 + st.id * 3);
       glow(sx(st.x), sy(st.y), s * 6.5 * f, '255,146,60', 0.75);
     }
     for (const b of snap.buildings) {
       if (!b.built) continue;
-      glow(sx(b.x + 0.5), sy(b.y + 0.5) + s * 0.4, s * 2.1, '255,180,96', b.kind === 'hut' ? 0.3 : 0.42);
+      // the lamps and hearths inside flicker, each house in its own time, and a small warm light spills from the door
+      const ph = b.x * 7.3 + b.y * 3.1, f = 0.9 + 0.1 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7);
+      const px = sx(b.x + 0.5), py = sy(b.y + 0.5) + s * 0.4;
+      glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
+      glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
     }
     for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
+    lctx.globalAlpha = 1;
   }
   function presentGL(now) {
     if (!glOn) return;
