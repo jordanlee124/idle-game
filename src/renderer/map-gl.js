@@ -1012,6 +1012,7 @@ void main() {
   }
 
   let lastW = 0, lastH = 0, lastR = 0;
+  let groundW = 0, groundH = 0;
   function present(o) {
     if (!ok) return false;
     try {
@@ -1039,8 +1040,13 @@ void main() {
         lastH = o.H;
         lastR = r;
       }
-      worldTex.source.resize(o.groundCanvas.width, o.groundCanvas.height);
-      worldTex.source.update();
+      // the ground picture is sent only when it was drawn again (or the canvas changed size)
+      if (!o.groundSame || groundW !== o.groundCanvas.width || groundH !== o.groundCanvas.height) {
+        groundW = o.groundCanvas.width;
+        groundH = o.groundCanvas.height;
+        worldTex.source.resize(o.groundCanvas.width, o.groundCanvas.height);
+        worldTex.source.update();
+      }
       objTex.source.resize(o.objCanvas.width, o.objCanvas.height);
       objTex.source.update();
       if (o.dark > 0) {
