@@ -136,6 +136,7 @@ uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
 uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
 uniform vec4 uMood2; // vignette, night ambient (how dark the unlit land gets), glint strength, winter
+uniform vec4 uWeather; // rain (0..1), falling snow (0..1)
 
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
@@ -221,6 +222,13 @@ void main() {
     col = lit / (1.0 + max(lit - 0.75, 0.0) * 1.2);
   }
 
+  // under rain the light goes grey and cool; in falling snow a pale haze lies over the land
+  if (uWeather.x > 0.0) {
+    float wl = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(col, wl * vec3(0.86, 0.93, 1.06), 0.3 * uWeather.x) * (1.0 - 0.13 * uWeather.x);
+  }
+  if (uWeather.y > 0.0) col = mix(col, vec3(0.8, 0.84, 0.92) * (0.35 + 0.65 * day), 0.07 * uWeather.y);
+
   // a light grade: a touch more colour and depth
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(vec3(lum), col, 1.07);
@@ -265,6 +273,7 @@ void main() {
         uView: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMood: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMood2: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uWeather: { value: new Float32Array(4), type: 'vec4<f32>' },
       });
       const quad = () => new P.MeshGeometry({
         positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
@@ -279,11 +288,13 @@ void main() {
       objSprite = new P.Sprite(objTex);
       scene = new P.Container();
       scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
+      initFx(P);
+      scene.addChild(smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
       sceneRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       // then the light and the grade over the whole scene
       postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, mood } });
       postMesh = new P.Mesh({ geometry: quad(), shader: postShader });
-      app.stage.addChild(postMesh);
+      app.stage.addChild(postMesh, weatherPC, emberPC); // rain, snow and sparks over the lit scene
       ok = true;
     } catch (e) {
       console.warn('map GPU layer off:', e && e.message);
@@ -355,6 +366,10 @@ void main() {
         if (y >= 0) img.data[(y * W + x) * 4 + 2] = Math.min(255, (acc / ((2 * R + 1) * (2 * R + 1))) * 255);
       }
     }
+    wetW = W;
+    wetH = H;
+    wetMap = new Uint8Array(W * H);
+    for (let i = 0; i < W * H; i++) wetMap[i] = wet[i];
     for (let i = 0; i < W * H; i++) {
       img.data[i * 4] = wet[i] * 255;
       img.data[i * 4 + 1] = (fish ? fish(i) : 1) * 255;
@@ -391,6 +406,306 @@ void main() {
     g.putImageData(img, 0, 0);
     shoreTex.source.resize(w, h);
     shoreTex.source.update();
+  }
+
+  // ---- weather and particles: rain, splashes, snow, chimney and fire smoke, sparks ----
+  // Every particle lives in a fixed pool, made once; a spent one is just made clear (alpha 0) until it is reused.
+  // Smoke and sparks are kept in world tiles so they stay with the ground; rain and snow fill the screen,
+  // nearer drops and flakes moving more as the view pans.
+  let smokePC = null, weatherPC = null, emberPC = null, wetMap = null, wetW = 0, wetH = 0;
+  let fxRain = 0, fxSnow = 0, fxT = -1, fxCamX = 0, fxCamY = 0;
+  const RAIN_N = 1100, SPLASH_N = 220, SNOW_N = 1000, SMOKE_N = 2500, EMBER_N = 500;
+  const rain = [], splash = [], snow = [], smoke = [], ember = [];
+  let splashAt = 0, splashCur = 0, splashLive = 0, smokeAt = 0, emberAt = 0, rainTint = -1;
+  const PUFF = 64, RING = 64, DOT = 32, STREAK = [8, 64]; // sizes of the pictures in the little atlas
+  function fxAtlas() {
+    const c = document.createElement('canvas');
+    c.width = PUFF + RING + DOT + STREAK[0];
+    c.height = 64;
+    const g = c.getContext('2d');
+    // a soft puff: a few overlapping blobs so it isn't a perfect disc
+    const blob = (x, y, r, a) => {
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(255,255,255,${a})`);
+      gr.addColorStop(0.55, `rgba(255,255,255,${a * 0.55})`);
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    blob(32, 33, 26, 0.6);
+    blob(24, 27, 15, 0.4);
+    blob(41, 29, 14, 0.38);
+    blob(33, 40, 15, 0.32);
+    // a ring for splashes and ripples
+    g.strokeStyle = 'rgba(255,255,255,0.9)';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(PUFF + 32, 32, 26, 0, Math.PI * 2);
+    g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,0.3)';
+    g.lineWidth = 6;
+    g.stroke();
+    // a soft dot for flakes and sparks
+    {
+      const x = PUFF + RING + 16, gr = g.createRadialGradient(x, 32, 0, x, 32, 14);
+      gr.addColorStop(0, 'rgba(255,255,255,1)');
+      gr.addColorStop(0.4, 'rgba(255,255,255,0.8)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr;
+      g.fillRect(x - 16, 16, 32, 32);
+    }
+    // a rain streak: thin, brightest at its head (the bottom)
+    {
+      const x = PUFF + RING + DOT, gr = g.createLinearGradient(0, 0, 0, 64);
+      gr.addColorStop(0, 'rgba(255,255,255,0)');
+      gr.addColorStop(0.8, 'rgba(255,255,255,0.75)');
+      gr.addColorStop(1, 'rgba(255,255,255,1)');
+      g.fillStyle = gr;
+      g.fillRect(x + 3, 0, 2, 64);
+      g.fillStyle = 'rgba(255,255,255,0.2)';
+      g.fillRect(x + 2, 40, 4, 24);
+    }
+    return c;
+  }
+  function initFx(P) {
+    const src = P.Texture.from(fxAtlas()).source;
+    const tex = (x, w, h) => new P.Texture({ source: src, frame: new P.Rectangle(x, 0, w, h) });
+    const tPuff = tex(0, PUFF, 64), tRing = tex(PUFF, RING, 64), tDot = tex(PUFF + RING, DOT, 64), tStreak = tex(PUFF + RING + DOT, STREAK[0], STREAK[1]);
+    const dyn = { position: true, vertex: true, rotation: true, color: true };
+    smokePC = new P.ParticleContainer({ dynamicProperties: dyn });
+    weatherPC = new P.ParticleContainer({ dynamicProperties: dyn });
+    emberPC = new P.ParticleContainer({ dynamicProperties: dyn });
+    emberPC.blendMode = 'add';
+    const fill = (pool, n, pc, t, ay, f) => {
+      const ps = [];
+      for (let k = 0; k < n; k++) {
+        const p = new P.Particle({ texture: t, anchorX: 0.5, anchorY: ay, alpha: 0 });
+        pool.push(Object.assign({ p, on: false, age: 0, life: 1, x: 0, y: 0, vx: 0, vy: 0, z: 0, r: 0, ph: 0, a: 0 }, f ? f(k) : null));
+        ps.push(p);
+      }
+      pc.addParticle(...ps);
+    };
+    fill(smoke, SMOKE_N, smokePC, tPuff, 0.5);
+    fill(splash, SPLASH_N, weatherPC, tRing, 0.5);
+    fill(rain, RAIN_N, weatherPC, tStreak, 1, () => ({ x: Math.random(), y: Math.random(), z: Math.random() }));
+    // snow in three layers: far (small, slow, nearly with the ground), middle, near (big, quick, moving most when panned)
+    fill(snow, SNOW_N, weatherPC, tDot, 0.5, (k) => ({ x: Math.random(), y: Math.random(), z: (k % 3) / 2 + Math.random() * 0.15, ph: Math.random() * 6.283 }));
+    fill(ember, EMBER_N, emberPC, tDot, 0.5);
+    for (const d of snow) d.p.tint = 0xffffff;
+  }
+  const off = (d) => {
+    if (d.on || d.p.alpha) {
+      d.on = false;
+      d.p.alpha = 0;
+    }
+  };
+  // the next slot in a pool (the oldest is taken over when all are in use)
+  function take(pool, cur) {
+    const n = pool.length;
+    for (let k = 0; k < 8; k++) {
+      const d = pool[(cur + k) % n];
+      if (!d.on) return (cur + k) % n;
+    }
+    return cur % n;
+  }
+  // o.fx: emitters [x, y (tiles), kind (0 town fire, 1 home, 2 forge or kiln, 3 a building burning), rate], o.fxN of them
+  function stepFx(o) {
+    const t = o.time, dt = fxT < 0 ? 0 : Math.max(0, Math.min(0.1, t - fxT));
+    fxT = t;
+    const s = o.s, W = o.W, H = o.H, cx = W / 2 - o.camX * s, cy = H / 2 - o.camY * s, wind = o.wind || 0.35;
+    let pdx = (o.camX - fxCamX) * s, pdy = (o.camY - fxCamY) * s; // how far the view panned, in pixels
+    fxCamX = o.camX;
+    fxCamY = o.camY;
+    if (Math.abs(pdx) > W || Math.abs(pdy) > H) pdx = pdy = 0;
+    const close = !!o.close;
+    const night = o.dark || 0;
+    // rain and snow come and go over a second or two, and darken the light with them
+    const rainTo = close ? o.rain || 0 : 0, snowTo = close ? o.snow || 0 : 0;
+    fxRain += Math.max(-dt * 0.7, Math.min(dt * 0.7, rainTo - fxRain));
+    fxSnow += Math.max(-dt * 0.7, Math.min(dt * 0.7, snowTo - fxSnow));
+    const slant = 0.12 + wind * 0.28; // sideways for each pixel down, downwind
+    // rain: streaks, the near ones longer, quicker and brighter
+    const area = (W * H) / (1200 * 900);
+    const nRain = Math.min(RAIN_N, Math.round(RAIN_N * fxRain * area));
+    weatherPC.visible = nRain > 0 || fxSnow > 0.01 || splashLive > 0;
+    const tint = night > 0.5 ? 0x9fb4d8 : 0xc8dcf5, retint = tint !== rainTint;
+    rainTint = tint;
+    const ang = -Math.atan(slant), dim = 1 - night * 0.55;
+    for (let k = 0; k < RAIN_N; k++) {
+      const d = rain[k];
+      if (k >= nRain) {
+        off(d);
+        continue;
+      }
+      const fresh = !d.on;
+      d.on = true;
+      const v = (1.1 + d.z * 1.1) * H; // pixels a second
+      const par = 1 + d.z * 0.35;
+      let x = d.x * W + v * slant * dt - pdx * par, y = d.y * H + v * dt - pdy * par;
+      x = ((x % (W + 40)) + W + 40) % (W + 40);
+      y = ((y % (H + 40)) + H + 40) % (H + 40);
+      d.x = x / W;
+      d.y = y / H;
+      const p = d.p;
+      p.x = x - 20;
+      p.y = y - 20;
+      p.rotation = ang;
+      p.scaleX = 0.5 + d.z * 0.5;
+      p.scaleY = (9 + d.z * 20) / STREAK[1];
+      p.alpha = (0.16 + d.z * 0.34) * dim * Math.min(1, fxRain * 1.5);
+      if (retint || fresh) p.tint = tint;
+    }
+    // splashes: little rings on the ground, wider slower ripples on water (up close only)
+    if (fxRain > 0.05 && s >= 8) {
+      splashAt += dt * fxRain * 260 * area;
+      while (splashAt >= 1) {
+        splashAt -= 1;
+        splashCur = take(splash, splashCur + 1);
+        const d = splash[splashCur];
+        const px = Math.random() * W, py = Math.random() * H;
+        const wx = (px - cx) / s, wy = (py - cy) / s;
+        const wi = (wy | 0) * wetW + (wx | 0);
+        const water = wetMap && wx >= 0 && wy >= 0 && wx < wetW && wy < wetH && wetMap[wi];
+        d.on = true;
+        d.x = wx;
+        d.y = wy;
+        d.age = 0;
+        d.life = water ? 0.9 + Math.random() * 0.4 : 0.28 + Math.random() * 0.12;
+        d.r = water ? 0.45 + Math.random() * 0.3 : 0.16 + Math.random() * 0.08;
+        d.a = water ? 0.55 : 0.7;
+      }
+    } else splashAt = 0;
+    splashLive = 0;
+    for (const d of splash) {
+      if (!d.on) continue;
+      splashLive++;
+      d.age += dt;
+      if (d.age >= d.life) {
+        off(d);
+        continue;
+      }
+      const f = d.age / d.life, r = Math.max(2.5, d.r * s) * (0.25 + 0.75 * Math.sqrt(f));
+      const p = d.p;
+      p.x = cx + d.x * s;
+      p.y = cy + d.y * s;
+      p.scaleX = r / 26;
+      p.scaleY = (r / 26) * 0.7;
+      p.alpha = d.a * (1 - f) * (1 - f) * dim;
+      p.tint = 0xdbe8f5;
+    }
+    // snow: flakes drifting down and fluttering, in three layers that move apart when the view pans
+    const nSnow = Math.min(SNOW_N, Math.round(SNOW_N * fxSnow * area));
+    const harsh = (o.snow || 0) > 0.8;
+    for (let k = 0; k < SNOW_N; k++) {
+      const d = snow[k];
+      if (k >= nSnow) {
+        off(d);
+        continue;
+      }
+      d.on = true;
+      const z = d.z, v = (16 + z * 34) * (harsh ? 1.7 : 1), par = 0.75 + z * 0.6;
+      const side = (harsh ? 60 : 14) * wind * (0.5 + z);
+      let x = d.x * W + side * dt - pdx * par, y = d.y * H + v * dt - pdy * par;
+      x = ((x % (W + 20)) + W + 20) % (W + 20);
+      y = ((y % (H + 20)) + H + 20) % (H + 20);
+      d.x = x / W;
+      d.y = y / H;
+      const flut = Math.sin(t * (0.9 + z * 0.8) + d.ph) * (6 + z * 10) + Math.sin(t * 2.3 + d.ph * 3) * 2;
+      const p = d.p;
+      p.x = x - 10 + flut;
+      p.y = y - 10;
+      const sz = 1.3 + z * z * 3.2;
+      p.scaleX = p.scaleY = sz / 12;
+      p.alpha = (0.45 + z * 0.45) * (1 - night * 0.45) * Math.min(1, fxSnow * 1.5);
+    }
+    // smoke and sparks from the emitters on screen
+    const fx = o.fx, n = close ? o.fxN || 0 : 0;
+    for (let e = 0; e < n; e++) {
+      const ex = fx[e * 4], ey = fx[e * 4 + 1], kind = fx[e * 4 + 2], rate = fx[e * 4 + 3];
+      let m = rate * dt;
+      if (kind === 0 || kind === 3) {
+        // sparks from the fire, best seen at night
+        let me = (kind === 3 ? 24 : 14 * night) * dt;
+        while (me > 0) {
+          if (Math.random() < me) {
+            emberAt = take(ember, emberAt + 1);
+            const d = ember[emberAt];
+            d.on = true;
+            d.age = 0;
+            d.life = 0.8 + Math.random() * 1.6;
+            d.x = ex + (Math.random() - 0.5) * (kind === 3 ? 0.9 : 0.5);
+            d.y = ey + (Math.random() - 0.5) * 0.3 - (kind === 3 ? 0.4 : 0.1);
+            d.vx = (Math.random() - 0.5) * 0.6;
+            d.vy = -(0.9 + Math.random() * 1.4);
+            d.ph = Math.random() * 6.283;
+            d.r = 0.05 + Math.random() * 0.06;
+            d.p.tint = Math.random() < 0.3 ? 0xffe6a0 : Math.random() < 0.6 ? 0xffa040 : 0xff6a20;
+          }
+          me -= 1;
+        }
+      }
+      while (m > 0) {
+        if (Math.random() < m) {
+          smokeAt = take(smoke, smokeAt + 1);
+          const d = smoke[smokeAt];
+          d.on = true;
+          d.age = 0;
+          const big = kind === 3 ? 1.6 : kind === 0 ? 1.15 : kind === 2 ? 0.85 : 0.7;
+          d.life = (3.6 + Math.random() * 2.2) * (kind === 3 ? 1.3 : 1);
+          d.x = ex + (Math.random() - 0.5) * 0.15 * big;
+          d.y = ey + (Math.random() - 0.5) * 0.1;
+          d.r = big * (0.3 + Math.random() * 0.12);
+          d.vx = (Math.random() - 0.5) * 0.12;
+          d.vy = -(0.35 + Math.random() * 0.2) * (kind === 3 ? 1.5 : 1);
+          d.ph = Math.random() * 6.283;
+          d.a = kind === 3 ? 0.8 : kind === 1 ? 0.6 : 0.7;
+          d.p.tint = kind === 3 ? 0x3a3532 : kind === 2 ? 0x6a6662 : kind === 0 ? 0x9a958e : 0xa4a4ae;
+        }
+        m -= 1;
+      }
+    }
+    let anySmoke = false;
+    for (const d of smoke) {
+      if (!d.on) continue;
+      d.age += dt;
+      if (d.age >= d.life) {
+        off(d);
+        continue;
+      }
+      anySmoke = true;
+      const f = d.age / d.life;
+      // rising and slowing, leaning over downwind as it climbs
+      d.x += (d.vx + wind * (0.15 + f * 0.75)) * dt;
+      d.y += d.vy * (1 - f * 0.6) * dt;
+      d.vx *= 1 - dt * 0.5;
+      const p = d.p, sz = d.r * (1 + f * 2.8) * s;
+      p.x = cx + (d.x + Math.sin(t * 0.7 + d.ph) * 0.08 * f) * s;
+      p.y = cy + d.y * s;
+      p.scaleX = p.scaleY = sz / 30;
+      p.rotation = d.ph + d.age * 0.25;
+      p.alpha = d.a * Math.min(1, f * 8) * (1 - f) * (1 - f * 0.4);
+    }
+    smokePC.visible = anySmoke;
+    let anyEmber = false;
+    for (const d of ember) {
+      if (!d.on) continue;
+      d.age += dt;
+      if (d.age >= d.life || !close) {
+        off(d);
+        continue;
+      }
+      anyEmber = true;
+      const f = d.age / d.life;
+      d.x += (d.vx + wind * 0.4 * f + Math.sin(t * 5 + d.ph) * 0.35) * dt;
+      d.y += d.vy * dt;
+      d.vy *= 1 - dt * 0.6;
+      const p = d.p, sz = Math.max(1.8, d.r * s) * (1 - f * 0.5);
+      p.x = cx + d.x * s;
+      p.y = cy + d.y * s;
+      p.scaleX = p.scaleY = sz / 12;
+      p.alpha = (1 - f) * (0.6 + 0.4 * Math.sin(t * 17 + d.ph * 5)) * (0.45 + 0.55 * night);
+    }
+    emberPC.visible = anyEmber;
   }
 
   let lastW = 0, lastH = 0, lastR = 0;
@@ -456,6 +771,9 @@ void main() {
       u.uMood2[1] = o.ambient;
       u.uMood2[2] = o.glint;
       u.uMood2[3] = o.winter || 0;
+      stepFx(o);
+      u.uWeather[0] = fxRain;
+      u.uWeather[1] = fxSnow;
       u.uSun[0] = o.light[0];
       u.uSun[1] = o.light[1];
       u.uSun[2] = o.light[2];
