@@ -3140,6 +3140,9 @@ const TribeMap = (() => {
   function glWater(shore = true) {
     if (!glOn || !world) return;
     MapGL.setWater(world.W, world.H, world.tiles, T.WATER, (i) => (world.tiles[i] === T.WATER ? Math.min(5, world.res[i]) / 5 : 1));
+    // grass sways fully, crops too (and stir more), bushes a little; snow lies still
+    const snowy = snap && snap.season !== undefined && seasonAmounts().snow > 0.4;
+    MapGL.setLand(world.W, world.H, world.hills, (i) => (snowy ? 0 : world.tiles[i] === T.GRASS ? 1 : world.tiles[i] === T.FIELD ? 2 : world.tiles[i] === T.BUSH ? 0.4 : 0));
     glWaterAt = performance.now();
     glWaterDirty = false;
     if (shore || glShoreDirty) glShore();
@@ -3251,6 +3254,12 @@ const TribeMap = (() => {
     }
     return true;
   }
+  // where the light comes from for the lie of the land: opposite the shadows, fading at night and under rain
+  function sunLight(tod) {
+    const [dx, dy] = sunShadow(tod), l = Math.hypot(dx, dy) || 1, f = Math.max(0, Math.min(1, (tod - 0.06) / 0.64));
+    const day = 1 - darkAt(tod);
+    return [-dx / l, -dy / l, Math.sin(Math.PI * f) * 0.8, (0.55 + 0.45 * day) * (snap.rain ? 0.6 : 1)];
+  }
   // which way the shadows fall (tile units for a crown of radius 1), from the time of day
   function sunShadow(tod) {
     const f = Math.max(0, Math.min(1, (tod - 0.06) / 0.64)), elev = Math.sin(Math.PI * f);
@@ -3308,7 +3317,7 @@ const TribeMap = (() => {
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, objCanvas, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      sun: sunShadow(snap.tod), light: sunLight(snap.tod), shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
       ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
@@ -6738,7 +6747,7 @@ const TribeMap = (() => {
       land = { canvas: c, w: m.w, h: m.h, cell: m.cell };
     },
     setWorld(w) {
-      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [] };
+      world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
       buildTerrain();
       glWater();
       wearPaths = null;

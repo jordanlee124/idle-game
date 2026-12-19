@@ -28,6 +28,8 @@ out vec4 finalColor;
 uniform sampler2D uTexture; // the 2D map picture
 uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
 uniform sampler2D uShore;   // four texels a tile: r the distance from the shore (tiles, +3 .. -3, water positive)
+uniform sampler2D uLand;    // one texel a tile: r the lie of the land (hills), g grass or crops, b crops
+uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
 uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
 uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
@@ -97,6 +99,25 @@ void main() {
   // the 2D ground leaves the water clear; the water itself is drawn here, under it
   vec4 base = texture(uTexture, vUV);
   vec3 col = base.rgb;
+  if (base.a > 0.0 && uSun.w > 0.0) {
+    // the lie of the land: slopes toward the sun lit, slopes away in shade (it moves with the sun through the day)
+    vec2 wuv = world / uView.zw, e = 0.8 / uView.zw;
+    vec4 land = texture(uLand, wuv);
+    float hl = texture(uLand, wuv - vec2(e.x, 0.0)).r, hr = texture(uLand, wuv + vec2(e.x, 0.0)).r;
+    float hu = texture(uLand, wuv - vec2(0.0, e.y)).r, hd = texture(uLand, wuv + vec2(0.0, e.y)).r;
+    vec3 n = normalize(vec3((hl - hr) * 1.5, (hu - hd) * 1.5, 1.0));
+    vec3 L = normalize(vec3(uSun.x, uSun.y, 0.35 + uSun.z));
+    float shade = dot(n, L) / L.z;
+    col *= mix(1.0, clamp(shade, 0.8, 1.14), uSun.w * 0.8);
+    // wind running over the grass and the crops in gusts, and a finer stir in the stalks
+    float g = land.g * clamp((s - 4.0) / 6.0, 0.0, 1.0);
+    if (g > 0.0) {
+      vec2 wdir = vec2(1.0, 0.35);
+      float gust = fbm(world * 0.07 - wdir * t * 0.12);
+      float stir = noise(world * 1.6 - wdir * t * 1.3);
+      col *= 1.0 + ((gust - 0.5) * 0.16 + (stir - 0.5) * 0.05 * (1.0 + land.b)) * g * uMood2.z;
+    }
+  }
   if (base.a < 0.999 && uMood.w > 0.0) col += waterAt(world, s, t, day) * (1.0 - base.a);
   finalColor = vec4(col, 1.0);
 }`;
@@ -108,6 +129,8 @@ out vec4 finalColor;
 uniform sampler2D uTexture; // the 2D map picture
 uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
 uniform sampler2D uShore;   // four texels a tile: r the distance from the shore (tiles, +3 .. -3, water positive)
+uniform sampler2D uLand;    // one texel a tile: r the lie of the land (hills), g grass or crops, b crops
+uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
 uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
 uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
@@ -210,7 +233,7 @@ void main() {
 }`;
 
 
-  let objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
+  let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
   async function init(glCanvas, groundCanvas, objCanvas, lightCanvas) {
     if (ok || failed) return ok;
@@ -234,7 +257,10 @@ void main() {
       waterTex = P.Texture.from(waterCanvas);
       shoreCanvas = blank();
       shoreTex = P.Texture.from(shoreCanvas);
+      landCanvas = blank();
+      landTex = P.Texture.from(landCanvas);
       mood = new P.UniformGroup({
+        uSun: { value: new Float32Array(4), type: 'vec4<f32>' },
         uCam: { value: new Float32Array(4), type: 'vec4<f32>' },
         uView: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMood: { value: new Float32Array(4), type: 'vec4<f32>' },
@@ -246,7 +272,7 @@ void main() {
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
       });
       // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
-      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, mood } });
+      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, mood } });
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
@@ -338,6 +364,23 @@ void main() {
     waterTex.source.resize(W, H);
     waterTex.source.update();
   }
+  // the lie of the land and where grass and crops grow, one texel a tile
+  function setLand(W, H, hills, grass) {
+    if (!ok) return;
+    landCanvas.width = W;
+    landCanvas.height = H;
+    const g = landCanvas.getContext('2d'), img = g.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) {
+      img.data[i * 4] = hills ? hills[i] * 2.55 : 128;
+      const k = grass(i);
+      img.data[i * 4 + 1] = k > 0 ? 255 * Math.min(1, k) : 0;
+      img.data[i * 4 + 2] = k > 1 ? 255 : 0;
+      img.data[i * 4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    landTex.source.resize(W, H);
+    landTex.source.update();
+  }
   // the distance from the shore, four texels a tile, as the 2D map works it out (so the foam meets its beaches)
   function setShore(w, h, fill) {
     if (!ok) return;
@@ -413,6 +456,10 @@ void main() {
       u.uMood2[1] = o.ambient;
       u.uMood2[2] = o.glint;
       u.uMood2[3] = o.winter || 0;
+      u.uSun[0] = o.light[0];
+      u.uSun[1] = o.light[1];
+      u.uSun[2] = o.light[2];
+      u.uSun[3] = o.light[3];
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render(app.stage);
       return true;
@@ -424,5 +471,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, setTreeAtlas, setTrees, present, get on() { return ok; } };
+  return { init, setWater, setShore, setLand, setTreeAtlas, setTrees, present, get on() { return ok; } };
 })();

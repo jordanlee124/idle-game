@@ -14506,7 +14506,7 @@ function techTree() {
 
 function worldView(s) {
   const soil = soilOf(s);
-  return { W, H, tiles: s.bridges || s.rivers ? s.tiles.map((v) => (v === T.BRIDGE || v === T.FORD || v === T.FERRY ? T.WATER : v)) : s.tiles, fords: s.rivers ? s.tiles.reduce((a, v, i) => (v === T.FORD || (v === T.BRIDGE && s.bridges && s.bridges[i] && s.bridges[i].ford) ? (a.push(i), a) : a), []) : [], res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [] };
+  return { W, H, tiles: s.bridges || s.rivers ? s.tiles.map((v) => (v === T.BRIDGE || v === T.FORD || v === T.FERRY ? T.WATER : v)) : s.tiles, fords: s.rivers ? s.tiles.reduce((a, v, i) => (v === T.FORD || (v === T.BRIDGE && s.bridges && s.bridges[i] && s.bridges[i].ford) ? (a.push(i), a) : a), []) : [], res: s.res.map((r) => Math.round(r)), soil: Array.from(soil, (v) => Math.round(v * 9)), start: { x: s.settlements[0].x, y: s.settlements[0].y }, wear: wearView(s), wearV: s.wearV || 0, erode: erodeView(s), seen: seenView(s), lodes: lodeView(s), grain: s.grainLands || [], hills: Array.from({ length: W * H }, (_, i) => Math.round(slopeOf(s, i % W, (i / W) | 0) * 100)) };
 }
 
 function takeDirty(s) {
