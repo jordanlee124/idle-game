@@ -234,6 +234,7 @@ const Economy = (() => {
       if (t.land) top.appendChild(el('span', t.pop > t.land ? 'e-short' : 'muted', `its land feeds about ${t.land}${t.pop > t.land ? ' · crowded' : ''}`));
       if (t.wild) top.appendChild(el('span', 'muted', [t.wild.deer ? `${t.wild.deer === 1 ? 'a herd' : `${t.wild.deer} herds`} of deer near` : '', t.wild.cattle ? `wild cattle${t.wild.deer ? '' : ' near'}` : '', t.wild.pack ? `a wolf pack of ${t.wild.pack} roams near` : ''].filter(Boolean).join(' · ')));
       if (t.game != null) top.appendChild(el('span', t.game < 0.25 ? 'e-short' : 'muted', t.game < 0.15 ? 'deer hunted out' : t.game < 0.4 ? 'deer growing scarce' : t.game < 0.7 ? 'some deer' : 'deer plentiful'));
+      if (t.infields || t.farming) top.appendChild(el('span', 'muted', [t.infields ? `${t.infields} infield${t.infields > 1 ? 's' : ''} mucked from the byres` : '', t.farming ? `fields in ${t.farming}` : ''].filter(Boolean).join(' · ')));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
       if (t.salty >= 10 || t.saltLost) top.appendChild(el('span', t.salty >= 30 || t.saltLost >= 5 ? 'e-short' : 'muted', `salt in its fields ${t.salty}%${t.barley ? ' · sows barley' : ''}${t.saltLost ? ` · ${t.saltLost} field${t.saltLost > 1 ? 's' : ''} given up to salt` : ''}`));
       const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
