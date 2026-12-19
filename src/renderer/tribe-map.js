@@ -15,6 +15,9 @@ const TribeMap = (() => {
   const T = { GRASS: 0, TREE: 1, WATER: 2, BUSH: 3, FIELD: 4, SAND: 5 };
 
   let canvas, ctx, W = 0, H = 0, dpr = 1;
+  // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
+  // graphics card; labels, clouds and weather go into uiCanvas above it
+  let wctx = null, uiCanvas = null, uctx = null, glCanvas = null, lightCanvas = null, lctx = null, glOn = false;
   let world = null;
   let terrain = null, tctx = null;
   let snap = null, prevPos = new Map(), curPos = new Map(), snapAt = 0;
@@ -810,6 +813,12 @@ const TribeMap = (() => {
     H = r.height;
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
+    if (uiCanvas) {
+      uiCanvas.width = canvas.width;
+      uiCanvas.height = canvas.height;
+      lightCanvas.width = Math.max(1, Math.ceil(W / 4));
+      lightCanvas.height = Math.max(1, Math.ceil(H / 4));
+    }
   }
   const sx = (x) => W / 2 + (x - cam.x) * cam.s;
   const sy = (y) => H / 2 + (y - cam.y) * cam.s;
@@ -3050,6 +3059,118 @@ const TribeMap = (() => {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
     ctx.restore();
+  }
+
+  // how dark it is (0 by day, 1 at night) and how warm the low sun is, by the time of day
+  function darkAt(tod) {
+    let dark = 0;
+    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
+    if (tod < 0.06) dark = 1 - tod / 0.06;
+    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
+    return Math.max(0, dark);
+  }
+  function warmAt(tod) {
+    let warm = 0;
+    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
+    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
+    return Math.max(0, warm);
+  }
+
+  // ---- the GPU layer ----
+  let onUI = false, frameS = 0, frameClose = false, glNight = 0, glCost = [];
+  function setupGL() {
+    if (typeof MapGL === 'undefined' || !window.PIXI || !canvas.parentNode) return;
+    const mk = (id) => {
+      const c = document.createElement('canvas');
+      c.id = id;
+      c.className = 'map-layer';
+      canvas.parentNode.insertBefore(c, canvas.nextSibling);
+      return c;
+    };
+    uiCanvas = mk('mapui');
+    glCanvas = mk('mapgl'); // inserted second, so it sits between the map and the labels
+    uctx = uiCanvas.getContext('2d');
+    lightCanvas = document.createElement('canvas');
+    lctx = lightCanvas.getContext('2d');
+    MapGL.init(glCanvas, canvas, lightCanvas).then((on) => {
+      glOn = on;
+      canvas.parentNode.classList.toggle('gl-on', on);
+      if (on) glWater();
+    });
+  }
+  function glWater() {
+    if (glOn && world) MapGL.setWater(world.W, world.H, world.tiles, T.WATER);
+  }
+  // from here on the frame draws into the label layer, over the lit world
+  function toUI(s, close) {
+    frameS = s;
+    frameClose = close;
+    if (!glOn) return;
+    ctx = uctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, uiCanvas.width, uiCanvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    onUI = true;
+  }
+  // firelight and lit doorways, a quarter of the screen's size: the GPU lights the ground and houses with it
+  function paintLights(s, dark) {
+    const k = lightCanvas.width / W;
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.fillStyle = '#000';
+    lctx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
+    if (dark <= 0 || !snap.hasFire) return;
+    lctx.globalCompositeOperation = 'lighter';
+    const glow = (x, y, r, c, a) => {
+      if (x < -r || y < -r || x > W + r || y > H + r) return;
+      const g = lctx.createRadialGradient(x * k, y * k, 0, x * k, y * k, r * k);
+      g.addColorStop(0, `rgba(${c},${a})`);
+      g.addColorStop(0.35, `rgba(${c},${a * 0.55})`);
+      g.addColorStop(1, `rgba(${c},0)`);
+      lctx.fillStyle = g;
+      lctx.fillRect((x - r) * k, (y - r) * k, r * 2 * k, r * 2 * k);
+    };
+    for (const st of snap.settlements) {
+      if (!st.pop || !st.fire) continue;
+      // the fire flickers a little
+      const f = 0.92 + 0.08 * Math.sin(performance.now() / 130 + st.id) * Math.sin(performance.now() / 77 + st.id * 3);
+      glow(sx(st.x), sy(st.y), s * 6.5 * f, '255,146,60', 0.75);
+    }
+    for (const b of snap.buildings) {
+      if (!b.built) continue;
+      glow(sx(b.x + 0.5), sy(b.y + 0.5) + s * 0.4, s * 2.1, '255,180,96', b.kind === 'hut' ? 0.3 : 0.42);
+    }
+    for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
+  }
+  function presentGL(now) {
+    if (!glOn) return;
+    const dark = frameClose ? darkAt(snap.tod) : 0;
+    glNight = dark;
+    if (dark > 0) paintLights(frameS, dark);
+    const t0 = performance.now();
+    const on = MapGL.present({
+      worldCanvas: canvas, lightCanvas, dpr, W, H, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
+      cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
+      ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1,
+    });
+    // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
+    glCost.push(performance.now() - t0);
+    if (glCost.length >= 90) {
+      const med = glCost.sort((a, b) => a - b)[45];
+      glCost = [];
+      if (med > 14 && !window.__keepGL) {
+        console.warn('map GPU layer off: too slow here', med.toFixed(1), 'ms');
+        glOn = false;
+        canvas.parentNode.classList.remove('gl-on');
+        return;
+      }
+    }
+    if (!on) {
+      // the GPU layer stopped: back to the plain picture
+      glOn = false;
+      canvas.parentNode.classList.remove('gl-on');
+    }
   }
 
   function drawNight(tod, s) {
@@ -6039,10 +6160,20 @@ const TribeMap = (() => {
   // ---------- frame ----------
   function frame(now) {
     requestAnimationFrame(frame);
+    drewFrame = false;
+    ctx = wctx;
+    onUI = false;
+    frameBody(now);
+    if (drewFrame) presentGL(now);
+  }
+  let drewFrame = false;
+  function frameBody(now) {
     if (!snap || !terrain || document.hidden || W === 0) return;
     if (now - lastDraw < 33) return;
     const dt = Math.min(0.1, (now - lastDraw) / 1000);
     lastDraw = now;
+    drewFrame = true;
+    frameS = 0;
     const t = now / 1000;
     const a = Math.min(1, (performance.now() - snapAt) / 250);
 
@@ -6158,7 +6289,9 @@ const TribeMap = (() => {
         ctx.save();
         ctx.globalAlpha = 0.85;
         ctx.imageSmoothingEnabled = true;
+        if (glNight > 0.02) ctx.filter = `brightness(${1 - glNight * 0.7})`;
         ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
+        ctx.filter = 'none';
         ctx.restore();
         drawTrade(s, t, 1);
         drawFlights(s, 1);
@@ -6174,6 +6307,7 @@ const TribeMap = (() => {
       };
     } else drawAfter = null;
     if (s < CLOSE * 0.6) {
+      toUI(s, false);
       drawAfter();
       drawHint(s);
       return;
@@ -6258,8 +6392,11 @@ const TribeMap = (() => {
     for (const st of snap.settlements) if (st.woe && st.woe.riot) drawRiot(st, s, t);
     for (const st of snap.settlements) if (st.woe && st.woe.locust) drawLocusts(st, s, t, false);
 
-    drawLight(snap.tod);
-    drawNight(snap.tod, s);
+    if (glOn) toUI(s, true);
+    else {
+      drawLight(snap.tod);
+      drawNight(snap.tod, s);
+    }
     if (land) {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -6268,6 +6405,7 @@ const TribeMap = (() => {
     }
     ctx.save();
     ctx.globalAlpha = 0.85;
+    if (glNight > 0.02) ctx.filter = `brightness(${1 - glNight * 0.7})`;
     ctx.drawImage(fog, sx(0), sy(0), world.W * s, world.H * s);
     ctx.restore();
     if (mid > 0) drawTrade(s, t, mid);
@@ -6402,8 +6540,9 @@ const TribeMap = (() => {
   return {
     init(el, selectFn) {
       canvas = el;
-      ctx = canvas.getContext('2d');
+      ctx = wctx = canvas.getContext('2d');
       onSelect = selectFn;
+      setupGL();
       resize();
       new ResizeObserver(resize).observe(canvas);
       wireInput();
@@ -6434,6 +6573,7 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [] };
       buildTerrain();
+      glWater();
       wearPaths = null;
       if (w.wear) setWear(w.wear);
       erodeCanvas = null;
