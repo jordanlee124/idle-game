@@ -17,9 +17,9 @@ const TribeMap = (() => {
   let canvas, ctx, W = 0, H = 0, dpr = 1;
   // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
   // graphics card; labels, clouds and weather go into uiCanvas above it
-  // the height mask: half the view's size; alpha 1 is MASK_H tiles tall
+  // the height mask: the view's size in css pixels; alpha 1 is MASK_H tiles tall
   let maskCanvas = null, mctx = null;
-  const MK = 0.5, MASK_H = 1.4;
+  const MK = 1, MASK_H = 1.4;
   function maskStamp(fn, height) {
     if (!glOn || !mctx) return;
     mctx.globalAlpha = Math.min(1, height / MASK_H);
@@ -1677,7 +1677,7 @@ const TribeMap = (() => {
         const a0 = swinging ? -0.2 - 1.1 * Math.max(0, Math.sin(t * 6 + id)) : tk === 'basket' ? 0 : long ? -0.25 : -0.5;
         const ca = Math.cos(a0), sa = Math.sin(a0);
         // drawn as it is (a few strokes): it turns smoothly, and pictures of it at every angle would take room
-        const tx = fx * ca + lx * sa, ty = fy * ca + ly * sa, k = pK * r;
+        const tx = fx * ca + lx * sa, ty = fy * ca + ly * sa, k = pK * r * (long ? 0.66 : 0.85); // seen from above, a tool held upright looks short
         ctx.setTransform(k * tx, k * ty, -k * ty, k * tx, pK * (bx - lx * r * 0.96 + fx * r * 0.32), pK * (py - ly * r * 0.96 + fy * r * 0.32 + bob + r * 0.12));
         ctx.lineCap = 'round';
         paintTool(ctx, k, tk);

@@ -538,17 +538,19 @@ void main() {
   float here = hAt(vUV);
   // in shadow if something along the line towards the sun stands taller than the distance to it allows
   vec2 px = vec2(0.6 / uView.x, 0.0), py = vec2(0.0, 0.6 / uView.y); // about a pixel of the mask
-  vec2 per = uShade.xy * 1.7 * uCam.z / uView.xy; // uv the shadow moves for each tile of height
+  vec2 sv = uShade.xy * 1.7;
+  sv *= min(1.0, 1.6 / max(length(sv), 1e-4)); // long low-sun shadows capped, so the steps along them stay small
+  vec2 per = sv * uCam.z / uView.xy; // uv the shadow moves for each tile of height
   float sh = 0.0;
   if (uShade.z > 0.01 && length(per) > 0.0) {
     // a little jitter between pixels turns the steps between samples into a fine grain, which the blur of the mask hides
     float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    for (int k = 1; k <= 16; k++) {
-      float d = (float(k) + j * 0.9) / 16.0 * HMAX;
+    for (int k = 1; k <= 24; k++) {
+      float d = (float(k) + j) / 24.0 * HMAX;
       vec2 p = vUV - per * d;
       float m = (hAt(p) * 2.0 + hAt(p + px) + hAt(p - px) + hAt(p + py) + hAt(p - py)) / 6.0;
       // the shadow softens toward its far end
-      sh = max(sh, smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * float(k) / 16.0));
+      sh = max(sh, smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * float(k) / 24.0));
     }
   }
   sh *= uShade.z;
