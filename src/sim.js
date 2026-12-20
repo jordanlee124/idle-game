@@ -10294,7 +10294,7 @@ function deliver(s, p) {
       const k = p.carry.field != null ? 'grain' : t === 'hunt' ? 'meat' : t === 'fish' ? 'fish' : t === 'forage' ? 'wild' : null;
       if (k === 'grain') {
         st.grain = (st.grain || 0) + p.carry.n;
-        st.sheaves = sheavesOf(st) + p.carry.n; // it comes home in the sheaf, to be threshed
+        if (fieldAge(kp(s, p))) st.sheaves = sheavesOf(st) + p.carry.n; // it comes home in the sheaf, to be threshed (a garden plot's few ears are rubbed out by hand)
       }
       if (k) dietAdd(st, k, p.carry.n);
       // a strip of flax by the fields, nettles and bast from the wild
