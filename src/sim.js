@@ -1830,7 +1830,11 @@ const canHunt = (c) => !!(c.techs.spears || c.techs.archery);
 // living picking berries any more: the gatherers of the old days have become farmers, and berrying
 // is something done on the side, by the children, the poor and everyone in the hungry months.
 const LIVE_BY_FIELDS = +(process.env.LIVE_BY_FIELDS || 0.3); // fields per head at which a village lives by them
-const livesByFields = (c, st) => !!c.techs.farming && !st.nomad && (st.fields || 0) >= Math.max(3, (st.pop || 0) * LIVE_BY_FIELDS);
+// The first farmers dug small garden plots with the hoe and the digging stick, beside their berrying,
+// fishing and herding; only with the plough do whole villages live by broad fields, and the year turn
+// on the ploughing, the reaping and the beasts
+const fieldAge = (c) => !!(c.techs.farming && c.techs.plough);
+const livesByFields = (c, st) => fieldAge(c) && !st.nomad && (st.fields || 0) >= Math.max(3, (st.pop || 0) * LIVE_BY_FIELDS);
 const commonJob = (c, st) => (livesByFields(c, st) ? 'farmer' : 'gatherer'); // what someone with no other trade does
 const JOBS = {
   gatherer: { tasks: ['forage'], ok: (c, st) => !livesByFields(c, st), food: true },
@@ -10152,9 +10156,9 @@ function decide(s, p) {
     // hoeing the green crop: farmers above all, anyone else with time on their hands
     if (age >= 13 && weedyFields(s, st).length) options.push({ w: HOE_W, type: 'hoe', make: () => weedNear(s, st, p, 22) });
     // bare fields to sow and ripe ones to cut: the land is worked in its season, full barns or not
-    if (age >= 13 && (sowCount(s, st) || ripeFields(s, st).length)) options.push({ w: FIELD_W, type: 'farm', make: () => foodTarget(s, p, 'farm') });
+    if (age >= 13 && fieldAge(kx) && (sowCount(s, st) || ripeFields(s, st).length)) options.push({ w: FIELD_W, type: 'farm', make: () => foodTarget(s, p, 'farm') });
     // the beasts: milking every day, and the hay got in for them in summer
-    if (age >= 13 && kx.techs.husbandry && (st.herd || 0) >= 8 && !st.steppe) {
+    if (age >= 13 && fieldAge(kx) && kx.techs.husbandry && (st.herd || 0) >= 8 && !st.steppe) {
       const winter = seasonOf(s) === 3;
       options.push({ w: TEND_W * (winter ? 1.6 : 1) * (p.sex === 'f' ? 1 : 0.6), task: { type: 'herd', tend: true, ...(winter ? homeAt(s, p) : pasture(s, st)), t: 40 } });
       if (seasonOf(s) === 1 && (st.hay || 0) < hayWant(st)) options.push({ w: HAY_W, type: 'hay', make: () => {
@@ -10634,7 +10638,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.FIELD) return true;
-        if ((task.work = (task.work || 0) + STRIDE) < (s.res[task.i] >= 100 ? REAP_WORK : SOW_WORK) * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < (!fieldAge(kx) ? 12 : s.res[task.i] >= 100 ? REAP_WORK : SOW_WORK) * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
           const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
@@ -12391,7 +12395,7 @@ function dailyEvents(s) {
     // the sweet grass of the high pastures, and the flock the wolves have thinned
     // winter: the beasts live on the hay made in summer, and without enough of it give little milk
     let hayFed = 1;
-    if (seasonOf(s) === 3 && herdPart && st.herd >= 8 && !st.steppe && !st.nomad) {
+    if (seasonOf(s) === 3 && fieldAge(c) && herdPart && st.herd >= 8 && !st.steppe && !st.nomad) {
       const need = hayWant(st), eaten = Math.min(st.hay || 0, need);
       hayFed = need ? 0.5 + 0.5 * (eaten / need) : 1;
       st.hay = ((st.hay || 0) - eaten) * 0.5; // what is left over goes musty by the next summer
