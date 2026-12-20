@@ -3040,7 +3040,7 @@ function breakAway(s, c, ruler) {
 // people are a little more content, and the spirit's faith comes from them. Once a year, after the
 // harvest, every place with a shrine holds a festival: everyone gathers at the square to feast. A
 // harvest home lasts a few days, not the whole autumn: the ploughing and sowing wait for nobody.
-const FEAST_LEN = +(process.env.FEAST_LEN || 0.15); // how much of the autumn the festival takes (it was all of it)
+const FEAST_LEN = +(process.env.FEAST_LEN || 0.15); // how much of the autumn the festival takes once the plough is in (before it, all of it)
 const GODS = ['the Sky Mother', 'the Old Bear', 'the Sun Father', 'the River Woman', 'the Horned One', 'the Grey Wolf', 'the Moon Sisters', 'the Thunderer', 'the Green Man', 'the Deep Mother', 'the Raven', 'the Hearth Keeper'];
 const godOf = (s, c) => (c.god = c.god || (c.parent && s.clans[c.parent - 1] && s.clans[c.parent - 1].god) || GODS[Math.floor(hash(c.id, 909, s.seed) * GODS.length)]);
 const hasCivic = (s, st, kind) => s.buildings.some((b) => b.built && b.settle === st.id && b.type === kind);
@@ -3062,7 +3062,8 @@ function beliefDay(s) {
     if (c.techs.philosophy) aim -= 10;
     st.pietyAim = aim;
     if (autumn && st.pop >= 10 && hasCivic(s, st, 'shrine') && !st.nomad) {
-      st.feastUntil = s.tick + Math.round(DAY * FEAST_LEN);
+      st.feastLen = fieldAge(c) ? FEAST_LEN : 1; // a village of garden plots can spare the autumn for it
+      st.feastUntil = s.tick + Math.round(DAY * st.feastLen);
       const feast = Math.min(st.food * 0.2, st.pop * 0.5);
       st.food -= feast;
       feasts[c.id] = (feasts[c.id] || []).concat(st.name);
@@ -7801,7 +7802,7 @@ function unrestDay(s) {
     }
     let calm = 0;
     if (st.cowed > s.tick) calm += 12; // after a riot: the ringleaders punished, and grain handed out
-    if (st.feastUntil > s.tick - DAY * (3 - FEAST_LEN)) calm += 10;
+    if (st.feastUntil > s.tick - DAY * (3 - (st.feastLen || 1))) calm += 10;
     if (c.ruler && c.rulerTrait === 'just') calm += 8;
     if (c.techs.law) calm += 3;
     if (st.cathedral) calm += 6;
@@ -8926,7 +8927,7 @@ function economyDay(s) {
     if (st.outbreak) base -= 12; // fear of the sickness
     if (st.raided && s.tick - st.raided < DAY * 2) base -= 12; // and of raiders
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
-    if (st.feastUntil > s.tick - DAY * (3 - FEAST_LEN)) base += 5; // still talking about the festival
+    if (st.feastUntil > s.tick - DAY * (3 - (st.feastLen || 1))) base += 5; // still talking about the festival
     if (c.techs.chiefdom && trait(s, c) === 'greedy') base -= 3;
     if (trait(s, c) === 'just') base += 3;
     const nobles = new Set(c.nobles || []);
