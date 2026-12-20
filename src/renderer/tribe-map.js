@@ -3782,6 +3782,7 @@ const TribeMap = (() => {
         const x = x0 + tx, y = y0 + ty, px = tx * P, py = ty * P, i = y * world.W + x;
         const L = same(tx, ty, -1, 0) ? 0 : 1, R2 = same(tx, ty, 1, 0) ? 0 : 1, U = same(tx, ty, 0, -1) ? 0 : 1, D = same(tx, ty, 0, 1) ? 0 : 1;
         const e = k1; // edge inset
+        g.globalAlpha = 1 - Math.min(1, snow * 1.25);
         if (u === 0) {
           // a kitchen garden: dug earth in rows that carry on into the next tile of the plot
           g.fillStyle = 'rgba(104,82,50,0.6)';
@@ -3818,14 +3819,14 @@ const TribeMap = (() => {
           g.fillRect(px, py, P, P);
           snowFill.push([px, py, 2, L, R2, U, D]);
         }
+        g.globalAlpha = 1;
       }
-    // snow lies over the plots (the garden ridges and the grazed grass showing through a little)
+    // under snow the plots are the snow round about (their own ground is left out above), with the garden
+    // ridges showing through as faint lines
     if (snow > 0.05) {
       for (const [px, py, u] of snowFill) {
-        g.fillStyle = `rgba(218,224,232,${Math.min(0.8, snow * (u === 0 ? 0.9 : 1.0))})`;
-        g.fillRect(px, py, P, P);
         if (u === 0) {
-          g.fillStyle = `rgba(150,140,130,${0.35 * snow})`;
+          g.fillStyle = `rgba(150,140,130,${0.14 * snow})`;
           for (let r = 0; r < 3; r++) g.fillRect(px, py + (3.2 + r * 3.5) * k1, P, 0.7 * k1);
         }
       }
@@ -5266,7 +5267,7 @@ const TribeMap = (() => {
         }, x, y, r);
       }
       for (let k = 0; k < 70; k++) {
-        const x = h(k, 31) * N, y = h(k, 32) * N, r = 0.8 + h(k, 33) * 1.8, t = 150 + h(k, 34) * 60;
+        const x = h(k, 31) * N, y = h(k, 32) * N, r = 0.6 + h(k, 33) * 1.2, t = 120 + h(k, 34) * 45;
         wrap((X, Y) => {
           g.fillStyle = 'rgba(50,36,22,0.45)';
           g.beginPath();
@@ -5276,7 +5277,7 @@ const TribeMap = (() => {
           g.beginPath();
           g.ellipse(X, Y, r, r * 0.75, 0, 0, Math.PI * 2);
           g.fill();
-          g.fillStyle = 'rgba(255,248,230,0.35)';
+          g.fillStyle = 'rgba(255,248,230,0.22)';
           g.beginPath();
           g.ellipse(X - r * 0.3, Y - r * 0.3, r * 0.4, r * 0.3, 0, 0, Math.PI * 2);
           g.fill();
@@ -5337,9 +5338,10 @@ const TribeMap = (() => {
     if (fine) stroke('rgba(128,100,64,0.55)', w * 1.06, [s * 0.11, s * 0.07, s * 0.05, s * 0.13]);
     stroke(fine ? roadPattern('dirt', s) : 'rgb(166,136,96)', w * 0.96);
     if (!fine) return ctx.setLineDash([]);
-    stroke('rgba(74,54,32,0.34)', w * 0.7);
-    stroke(roadPattern('dirt', s), w * 0.56);
-    stroke(grassy ? 'rgba(104,128,64,0.35)' : 'rgba(255,238,205,0.1)', w * (grassy ? 0.16 : 0.3));
+    // the ruts: a darker band, its middle lifted again (cheaper than laying the earth a second time)
+    stroke('rgba(74,54,32,0.3)', w * 0.7);
+    stroke('rgba(255,236,200,0.2)', w * 0.56);
+    stroke(grassy ? 'rgba(104,128,64,0.35)' : 'rgba(255,238,205,0.08)', w * (grassy ? 0.16 : 0.3));
     ctx.setLineDash([]);
   }
   // a cobbled way: kerb stones each side, the setts, a shallow gutter down the middle
@@ -5556,7 +5558,7 @@ const TribeMap = (() => {
           }
           if (snowNow > 0.02) {
             // trodden snow and slush down the street, the ruts darker
-            ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`;
+            ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.6, snowNow * 0.7)})`;
             ctx.lineWidth = Math.max(1, s * 0.8 * k);
             path(list);
             ctx.stroke();
