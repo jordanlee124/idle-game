@@ -1826,11 +1826,17 @@ const canHunt = (c) => !!(c.techs.spears || c.techs.archery);
 
 // ---------- professions ----------
 // Adults take up a trade once the tribe knows it. Each settlement shares out its people by what it needs.
+// Once a village lives by its fields (a field or so for every three of its people), nobody makes a
+// living picking berries any more: the gatherers of the old days have become farmers, and berrying
+// is something done on the side, by the children, the poor and everyone in the hungry months.
+const LIVE_BY_FIELDS = +(process.env.LIVE_BY_FIELDS || 0.3); // fields per head at which a village lives by them
+const livesByFields = (c, st) => !!c.techs.farming && !st.nomad && (st.fields || 0) >= Math.max(3, (st.pop || 0) * LIVE_BY_FIELDS);
+const commonJob = (c, st) => (livesByFields(c, st) ? 'farmer' : 'gatherer'); // what someone with no other trade does
 const JOBS = {
-  gatherer: { tasks: ['forage'], ok: () => true, food: true },
+  gatherer: { tasks: ['forage'], ok: (c, st) => !livesByFields(c, st), food: true },
   hunter: { tasks: ['hunt'], ok: (c) => canHunt(c), food: true },
   fisher: { tasks: ['fish'], ok: (c) => !!c.techs.fishing, food: true },
-  farmer: { tasks: ['till', 'farm', 'hoe'], ok: (c, st) => !!c.techs.farming && !st.nomad, food: true },
+  farmer: { tasks: ['till', 'farm', 'hoe', 'thresh', 'hay'], ok: (c, st) => !!c.techs.farming && !st.nomad, food: true },
   herder: { tasks: ['herd'], ok: (c, st) => !!c.techs.husbandry && !st.nomad, food: true },
   forester: { tasks: ['chop', 'plant'], ok: () => true },
   builder: { tasks: ['haul', 'build', 'mend'], ok: (c, st) => !!c.techs.shelter && !st.nomad },
@@ -1937,7 +1943,7 @@ function jobTargets(s, st, adults) {
   let rest = n - Object.values(want).reduce((a, b) => a + b, 0);
   // the rest feed everyone, split by what this place offers
   const fw = {
-    gatherer: c.techs.farming && !st.nomad ? 0.4 : 1.2,
+    gatherer: livesByFields(c, st) ? 0 : c.techs.farming && !st.nomad ? 0.4 : 1.2,
     hunter: can('hunter') ? 0.8 : 0,
     fisher: can('fisher') && nearWaterSt(s, st) ? 1 : 0,
     farmer: can('farmer') ? 2.4 : 0,
@@ -2011,7 +2017,7 @@ function assignJobs(s) {
     for (const p of adults) {
       if (p.job) continue;
       const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
-      const j = par && par.job && (want[par.job] || 0) > (have[par.job] || 0) && fitOf(par.job, p, c) >= 0.5 ? par.job : short(p) || (p.sex === 'm' && JOBS.hunter.ok(c, st) ? 'hunter' : 'gatherer');
+      const j = par && par.job && (want[par.job] || 0) > (have[par.job] || 0) && fitOf(par.job, p, c) >= 0.5 ? par.job : short(p) || (p.sex === 'm' && JOBS.hunter.ok(c, st) ? 'hunter' : commonJob(c, st));
       give(p, j);
     }
     // a few people a day change trade, the least practised first
@@ -2103,7 +2109,7 @@ function marketJobs(s, st, c, adults, want, have, give) {
   for (const p of adults) {
     if (p.job) continue;
     const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
-    const b = best(null, p) || 'gatherer';
+    const b = best(null, p) || commonJob(c, st);
     const pj = par && par.job && open(par.job) && room(par.job) && !(GLUT_TRADES.has(par.job) && (have[par.job] || 0) >= tradeRoom(want, par.job)) ? par.job : null;
     enter(p, pj && val(pj, p) >= val(b, p) * 0.75 ? pj : b);
   }
@@ -2217,7 +2223,8 @@ function homeSpot(s, p) {
 }
 
 const foodMiss = new Map();
-function foodTarget(s, p) {
+// (only: 'farm' looks only for fields to sow or reap)
+function foodTarget(s, p, only) {
   if (foodMiss.size > 5000) foodMiss.clear();
   const kx = kp(s, p);
   const fb = foodBlocks(s);
@@ -2226,7 +2233,7 @@ function foodTarget(s, p) {
   // the nearest food, weighed by kind: hunting first (no search needed), then each search only
   // as far out as could still beat the best found so far
   let best = null;
-  if (canHunt(kx) && s.deer.length) {
+  if (!only && canHunt(kx) && s.deer.length) {
     const range = (kx.techs.archery ? 34 : 20) + fxOf(kx).huntRange;
     let near = null;
     const own = landOwner(s);
@@ -2256,10 +2263,15 @@ function foodTarget(s, p) {
       }
     }
   }
-  const searches = [{ type: 'forage', w: 1, r: 30, blk: fb.bush, ok: (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i) }];
+  // once a village lives by its fields, berrying is a thing for the children, the poor and the
+  // hungry months: a fed household walks a good way farther to its own crop than to the bushes,
+  // and picks only what grows close at hand
+  const st = stOf(s, p);
+  const berryW = livesByFields(kx, st) && st.food >= st.pop * 10 && !((p.wealth || 0) < 2 && marketOf(s, st)) ? BERRY_W : 1;
+  const searches = only ? [] : [{ type: 'forage', w: berryW, r: berryW > 1 ? BERRY_R : 30, blk: fb.bush, ok: (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i) }];
   if (kx.techs.farming) searches.push({ type: 'farm', w: 0.5, r: 20, blk: fb.field, ok: (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i) });
   // a shore where the water in front still has fish
-  if (kx.techs.fishing) searches.push({ type: 'fish', w: 0.9, r: 30, blk: fb.shore, ok: (i) => fb.fishy[i] === 1 && !claimed.has(i) });
+  if (kx.techs.fishing && !only) searches.push({ type: 'fish', w: 0.9, r: 30, blk: fb.shore, ok: (i) => fb.fishy[i] === 1 && !claimed.has(i) });
   for (const q of searches) q.w *= mul(q.type);
   searches.sort((a, b) => a.w - b.w);
   const from = (Math.floor(p.y) >> 2) * 100 + (Math.floor(p.x) >> 2);
@@ -3022,7 +3034,9 @@ function breakAway(s, c, ruler) {
 // Belief. Each group worships its own god. People's devotion grows with shrines, temples and
 // priests, and in hard times (sickness, hunger, raids), and fades a little with philosophy. Devout
 // people are a little more content, and the spirit's faith comes from them. Once a year, after the
-// harvest, every place with a shrine holds a festival: everyone gathers at the square to feast.
+// harvest, every place with a shrine holds a festival: everyone gathers at the square to feast. A
+// harvest home lasts a few days, not the whole autumn: the ploughing and sowing wait for nobody.
+const FEAST_LEN = +(process.env.FEAST_LEN || 0.15); // how much of the autumn the festival takes (it was all of it)
 const GODS = ['the Sky Mother', 'the Old Bear', 'the Sun Father', 'the River Woman', 'the Horned One', 'the Grey Wolf', 'the Moon Sisters', 'the Thunderer', 'the Green Man', 'the Deep Mother', 'the Raven', 'the Hearth Keeper'];
 const godOf = (s, c) => (c.god = c.god || (c.parent && s.clans[c.parent - 1] && s.clans[c.parent - 1].god) || GODS[Math.floor(hash(c.id, 909, s.seed) * GODS.length)]);
 const hasCivic = (s, st, kind) => s.buildings.some((b) => b.built && b.settle === st.id && b.type === kind);
@@ -3044,7 +3058,7 @@ function beliefDay(s) {
     if (c.techs.philosophy) aim -= 10;
     st.pietyAim = aim;
     if (autumn && st.pop >= 10 && hasCivic(s, st, 'shrine') && !st.nomad) {
-      st.feastUntil = s.tick + DAY;
+      st.feastUntil = s.tick + Math.round(DAY * FEAST_LEN);
       const feast = Math.min(st.food * 0.2, st.pop * 0.5);
       st.food -= feast;
       feasts[c.id] = (feasts[c.id] || []).concat(st.name);
@@ -7720,7 +7734,7 @@ function unrestDay(s) {
     }
     let calm = 0;
     if (st.cowed > s.tick) calm += 12; // after a riot: the ringleaders punished, and grain handed out
-    if (st.feastUntil > s.tick - DAY * 2) calm += 10;
+    if (st.feastUntil > s.tick - DAY * (3 - FEAST_LEN)) calm += 10;
     if (c.ruler && c.rulerTrait === 'just') calm += 8;
     if (c.techs.law) calm += 3;
     if (st.cathedral) calm += 6;
@@ -8044,6 +8058,37 @@ const WEEDS = [0.7, 0.88, 1]; // what a field yields, hoed not at all, once and 
 const HOE_WORK = +(process.env.HOE_WORK || 30); // ticks of work to hoe a field
 const IDLE_W = +(process.env.IDLE_W || 0.35); // how readily someone of working age sits idle with the stores full (was 0.8)
 const HOE_W = +(process.env.HOE_W || 1.2); // how readily someone takes up the hoe (farmers three times as readily)
+// A crop is a great deal more than an afternoon's work. Before the seed goes in the stubble is dug
+// over or ploughed and harrowed, and the seed is covered against the birds; at harvest the grain is
+// cut with the sickle, bound into sheaves and stooked to dry before it is carted home; and all
+// winter the sheaves are beaten out with the flail on the threshing floor, for grain still in the ear
+// cannot go to the quern or the mill. What a field yields is the same as ever: it simply takes the
+// hands it always took, so in a farming village most of a working day goes on the land.
+const SOW_WORK = +(process.env.SOW_WORK || 70); // ticks to dig or plough a field over, sow and harrow it (was 12)
+const REAP_WORK = +(process.env.REAP_WORK || 55); // ticks to cut a field, bind and stook the sheaves (was 12)
+const FIELD_W = +(process.env.FIELD_W || 1.5); // how readily someone goes out to sow or reap their fields, whatever is in the store
+const THRESH_WORK = +(process.env.THRESH_WORK || 30); // ticks of a spell at the flail
+const THRESH_UNIT = +(process.env.THRESH_UNIT || 2.5); // grain beaten out of the sheaves in one spell
+// The beasts are every household's work, not only the herders'. Somebody milks the cows and ewes
+// morning and evening, and in winter, with the beasts in the byre, carries them their fodder and
+// mucks them out. And the fodder has to be got in: in summer, while the flocks are up on the hill
+// pastures, everyone turns out to mow the home meadows and make hay. A herd with too little hay
+// gives little milk through the winter.
+const TEND_W = +(process.env.TEND_W || 0.6); // how readily someone goes to milk and fodder the beasts
+const HAY_W = +(process.env.HAY_W || 1.4); // how readily someone goes haymaking in summer while the ricks are short
+const HAY_PER = +(process.env.HAY_PER || 4); // hay each beast needs to see it through the winter
+const HAY_WORK = 30, HAY_UNIT = 4; // ticks of mowing, and the hay it makes
+const hayWant = (st) => (st.herd || 0) * HAY_PER;
+const BERRY_W = +(process.env.BERRY_W || 2.5); // how much farther a fed farming household walks to its crop than to the berries
+const BERRY_R = +(process.env.BERRY_R || 12); // how far a fed farming household goes for berries (the hungry go 30)
+// the grain still in the sheaf, and the threshed grain ready for the quern
+const sheavesOf = (st) => Math.min(st.sheaves || 0, st.grain || 0);
+const threshedOf = (st) => Math.max(0, (st.grain || 0) - sheavesOf(st));
+const sowW = new WeakMap(); // how many fields of each place lie bare waiting for the seed, counted every growth step
+const sowCount = (s, st) => {
+  const c = sowW.get(s);
+  return (c && c.get(st.id)) || 0;
+};
 // the fields hoed this crop (a world from before hoeing counts its growing crops as hoed)
 function hoedOf(s) {
   if (!s.hoed) {
@@ -8814,7 +8859,7 @@ function economyDay(s) {
     if (st.outbreak) base -= 12; // fear of the sickness
     if (st.raided && s.tick - st.raided < DAY * 2) base -= 12; // and of raiders
     if (st.pop > 30 && !planOf(s, st)) base -= 4; // crowded without streets
-    if (st.feastUntil > s.tick - DAY * 2) base += 5; // still talking about the festival
+    if (st.feastUntil > s.tick - DAY * (3 - FEAST_LEN)) base += 5; // still talking about the festival
     if (c.techs.chiefdom && trait(s, c) === 'greedy') base -= 3;
     if (trait(s, c) === 'just') base += 3;
     const nobles = new Set(c.nobles || []);
@@ -9970,7 +10015,7 @@ function decide(s, p) {
     if (rnd(s) < Math.min(0.75, 0.15 + (age - 6) * 0.1)) {
       const r = rnd(s);
       if (p.sex === 'm' && age >= 8 && st.herd > 0 && !st.steppe && r < 0.4) return { type: 'herd', ...pasture(s, st), t: 40, child: true };
-      if (p.sex === 'f' && age >= 9 && r < 0.4 && (st.grain || 0) >= 2 && !st.milled && readyOf(st) < st.pop * 4) return { type: 'grind', ...homeAt(s, p), child: true };
+      if (p.sex === 'f' && age >= 9 && r < 0.4 && threshedOf(st) >= 2 && !st.milled && readyOf(st) < st.pop * 4) return { type: 'grind', ...homeAt(s, p), child: true };
       if (p.sex === 'f' && age >= 8 && r >= 0.4 && r < 0.6 && kx.techs.weaving && (st.fibre || 0) >= 1 && (st.yarn || 0) < st.pop * 0.3) return { type: 'spin', ...homeAt(s, p), child: true };
       if (r > 0.75 && kx.techs.fire) {
         const tree = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.TREE || s.tiles[i] === T.BUSH, 10);
@@ -10007,7 +10052,7 @@ function decide(s, p) {
     if (home && home.built && (home.wear || 0) >= 60 && !(home.mending > s.tick)) options.push({ w: 1.6, type: 'mend', make: () => ((home.mending = s.tick + 60), { type: 'mend', b: home.id, tx: home.x + 0.5, ty: home.y + 1.2 }) });
   }
   // grinding: hours at the quern every day wherever there is grain and no mill; women's work above all
-  if ((st.grain || 0) >= 2 && !st.milled && !st.nomad) {
+  if (threshedOf(st) >= 2 && !st.milled && !st.nomad) {
     const ready = readyOf(st), w = ready < pop ? 5 : ready < pop * 3 ? 2.5 : ready < pop * 6 ? 0.8 : 0;
     if (w) options.push({ w: w * (p.sex === 'f' ? 1 : 0.2), type: 'grind', make: () => ({ type: 'grind', ...homeAt(s, p) }) });
   }
@@ -10033,6 +10078,24 @@ function decide(s, p) {
     }
     // hoeing the green crop: farmers above all, anyone else with time on their hands
     if (age >= 13 && weedyFields(s, st).length) options.push({ w: HOE_W, type: 'hoe', make: () => weedNear(s, st, p, 22) });
+    // bare fields to sow and ripe ones to cut: the land is worked in its season, full barns or not
+    if (age >= 13 && (sowCount(s, st) || ripeFields(s, st).length)) options.push({ w: FIELD_W, type: 'farm', make: () => foodTarget(s, p, 'farm') });
+    // the beasts: milking every day, and the hay got in for them in summer
+    if (age >= 13 && kx.techs.husbandry && (st.herd || 0) >= 8 && !st.steppe) {
+      const winter = seasonOf(s) === 3;
+      options.push({ w: TEND_W * (winter ? 1.6 : 1) * (p.sex === 'f' ? 1 : 0.6), task: { type: 'herd', tend: true, ...(winter ? homeAt(s, p) : pasture(s, st)), t: 40 } });
+      if (seasonOf(s) === 1 && (st.hay || 0) < hayWant(st)) options.push({ w: HAY_W, type: 'hay', make: () => {
+        const m = st.pasture && s.tiles[idx(st.pasture.x, st.pasture.y)] === T.GRASS ? { x: st.pasture.x + 0.5 + (rnd(s) - 0.5) * 6, y: st.pasture.y + 0.5 + (rnd(s) - 0.5) * 6 } : ringSpot(s, st.x, st.y, 7 + rnd(s) * 4);
+        return { type: 'hay', tx: m.x, ty: m.y };
+      } });
+    }
+    // threshing: the sheaves beaten out on the floor, steadily through the winter and at once when
+    // the threshed grain runs short; heavy work, mostly the men's
+    const sh = sheavesOf(st);
+    if (age >= 13 && sh >= THRESH_UNIT) {
+      const ready = threshedOf(st) + readyOf(st), w = ready < pop * 2 ? 3 : seasonOf(s) === 3 ? 2.5 : sh > pop * 3 ? 0.8 : 0.3;
+      options.push({ w: w * (p.sex === 'm' ? 1 : 0.5), type: 'thresh', make: () => ({ type: 'thresh', ...homeAt(s, p) }) });
+    }
   }
   // trade work that only the trade does; from thirteen a child works at a parent's trade beside them
   const job = p.job || (age < 16 ? prenticeOf(s, p) : null);
@@ -10152,7 +10215,10 @@ function deliver(s, p) {
     // what the table holds: the harvest comes in as grain, which must be ground before it is eaten
     if (p.carry.kind === 'food') {
       const k = p.carry.field != null ? 'grain' : t === 'hunt' ? 'meat' : t === 'fish' ? 'fish' : t === 'forage' ? 'wild' : null;
-      if (k === 'grain') st.grain = (st.grain || 0) + p.carry.n;
+      if (k === 'grain') {
+        st.grain = (st.grain || 0) + p.carry.n;
+        st.sheaves = sheavesOf(st) + p.carry.n; // it comes home in the sheaf, to be threshed
+      }
       if (k) dietAdd(st, k, p.carry.n);
       // a strip of flax by the fields, nettles and bast from the wild
       if (kp(s, p).techs.weaving && (k === 'grain' || k === 'wild')) st.fibre = (st.fibre || 0) + p.carry.n * (k === 'grain' ? 0.04 : 0.03);
@@ -10201,8 +10267,9 @@ function foodDay(s) {
     const mill = millOf(s, st);
     st.milled = mill ? mill.id : 0;
     st.milledDay = 0;
-    if (mill && st.grain > 0) {
-      const g = Math.min(st.grain, Math.max(0, st.pop * 6 - readyOf(st)));
+    st.sheaves = sheavesOf(st);
+    if (mill && threshedOf(st) > 0) {
+      const g = Math.min(threshedOf(st), Math.max(0, st.pop * 6 - readyOf(st)));
       st.grain -= g;
       st.milledDay = Math.round(g);
     }
@@ -10336,12 +10403,26 @@ function act(s, p, task) {
     case 'grind': {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if ((task.work = (task.work || 0) + STRIDE) < 30 * workMul(s, kx, p) * (task.child ? 1.4 : 1)) return false;
-      const g = Math.min(st.grain || 0, GRIND_UNIT * fxOf(kx).grind);
+      const g = Math.min(threshedOf(st), GRIND_UNIT * fxOf(kx).grind);
       if (g > 0) {
         st.grain -= g;
         st.groundToday = (st.groundToday || 0) + g;
       }
       addKnowledge(s, 0.15, p, 'farm');
+      return true;
+    }
+    case 'hay': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if ((task.work = (task.work || 0) + STRIDE) < HAY_WORK * workMul(s, kx, p)) return false;
+      st.hay = (st.hay || 0) + HAY_UNIT;
+      addKnowledge(s, 0.1, p, 'farm');
+      return true;
+    }
+    case 'thresh': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if ((task.work = (task.work || 0) + STRIDE) < THRESH_WORK * workMul(s, kx, p)) return false;
+      st.sheaves = Math.max(0, sheavesOf(st) - THRESH_UNIT);
+      addKnowledge(s, 0.1, p, 'farm');
       return true;
     }
     case 'kindle': {
@@ -10480,7 +10561,7 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.FIELD) return true;
-        if ((task.work = (task.work || 0) + STRIDE) < 12 * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < (s.res[task.i] >= 100 ? REAP_WORK : SOW_WORK) * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
           const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
@@ -10528,8 +10609,8 @@ function act(s, p, task) {
     case 'herd': {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if ((task.t -= STRIDE) > 0) return false;
-      if (task.child) {
-        st.herdCare = (st.herdCare || 0) + 0.5; // a herd boy keeps the flock from straying
+      if (task.child || task.tend) {
+        st.herdCare = (st.herdCare || 0) + 0.5; // a herd boy keeps the flock from straying; the milking and the fodder
         return true;
       }
       st.herdCare = (st.herdCare || 0) + 1;
@@ -12235,7 +12316,14 @@ function dailyEvents(s) {
     }
     st.care = care;
     // the sweet grass of the high pastures, and the flock the wolves have thinned
-    const lush = (summerOn(s, st) ? 1.15 : 1) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left;
+    // winter: the beasts live on the hay made in summer, and without enough of it give little milk
+    let hayFed = 1;
+    if (seasonOf(s) === 3 && herdPart && st.herd >= 8 && !st.steppe && !st.nomad) {
+      const need = hayWant(st), eaten = Math.min(st.hay || 0, need);
+      hayFed = need ? 0.5 + 0.5 * (eaten / need) : 1;
+      st.hay = ((st.hay || 0) - eaten) * 0.5; // what is left over goes musty by the next summer
+    }
+    const lush = hayFed * (summerOn(s, st) ? 1.15 : 1) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left;
     st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care * lush);
     dietAdd(st, 'milk', st.pop * 0.7 * herdPart * care * lush);
     dietAdd(st, 'meat', st.pop * 0.7 * (fxOf(c).passive - herdPart));
@@ -13780,7 +13868,7 @@ function step(s) {
     const own = ownerGrid(s);
     const soil = soilOf(s);
     const land = landOwner(s), by = new Map(), over = OVERRIPE[seasonOf(s)];
-    const hoed = hoedOf(s), weedBy = new Map();
+    const hoed = hoedOf(s), weedBy = new Map(), sowBy = new Map();
     // blessings on the land reach only the spirit's own people's land
     const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
     const spareDry = wx === 'drought' && s.weather.spare;
@@ -13801,6 +13889,9 @@ function step(s) {
           if (!a) weedBy.set(o, (a = []));
           a.push(i);
         }
+      } else if (t === T.FIELD && s.res[i] === 0) {
+        const o = land[i];
+        if (o) sowBy.set(o, (sowBy.get(o) || 0) + 1);
       } else if (t === T.FIELD && s.res[i] >= 100) {
         // ripe grain left standing spoils, and the place it belongs to needs hands to cut it
         const r = (s.res[i] = s.res[i] + over * K), o = land[i];
@@ -13821,6 +13912,7 @@ function step(s) {
     }
     reapW.set(s, { blk: Math.floor(s.tick / GROW_EVERY), by });
     weedW.set(s, { by: weedBy });
+    sowW.set(s, sowBy);
     harvestCalls(s, by);
   }
   // spoilage, and food with nowhere dry and safe to keep it rots fast
@@ -14132,7 +14224,7 @@ const TASK_LABEL = {
   pray: 'Tending the shrine',
   pilgrim: 'On pilgrimage',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
-  forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop',
+  forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
@@ -14386,7 +14478,7 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
