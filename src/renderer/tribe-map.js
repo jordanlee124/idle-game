@@ -297,21 +297,32 @@ const TribeMap = (() => {
   // a tree's crown (no shadow): a pine's star of branches, or a broadleaf's clumps in the colours given
   function treeBody(c, cx, cy, rad, i, conifer, base) {
     if (conifer) {
-      // a pine seen from above: a dark star of branches
-      c.fillStyle = '#1f4a2c';
-      c.beginPath();
-      for (let k = 0; k < 16; k++) {
-        const a = (k / 16) * Math.PI * 2, rr = k % 2 ? rad * 0.55 : rad;
-        c.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+      // a pine or fir seen from above: tiers of boughs, each smaller and lighter toward the top, which leans
+      // a little to the light; boughs ragged at their tips, and at size, needles along them
+      const tiers = rad >= 10 ? 4 : 2, sp = 9 + ((h(i, 69) * 4) | 0), fir = h(i, 68) < 0.5;
+      const cols = fir ? ['#17402a', '#1f5032', '#2a633c', '#3a7848'] : ['#1f4a2c', '#2a5a32', '#356a3a', '#4a8048'];
+      for (let t = 0; t < tiers; t++) {
+        const f = 1 - t / (tiers + 0.6), ox = -rad * 0.07 * t, oy = -rad * 0.08 * t, rot = h(i, 200 + t) * 6.283;
+        c.fillStyle = cols[Math.min(3, t + (tiers === 2 ? 1 : 0))];
+        c.beginPath();
+        for (let k = 0; k < sp * 2; k++) {
+          const a = (k / (sp * 2)) * Math.PI * 2 + rot, rr = (k % 2 ? 0.5 + h(i, 210 + k) * 0.1 : 0.88 + h(i, 240 + k) * 0.12) * rad * f;
+          c.lineTo(cx + ox + Math.cos(a) * rr, cy + oy + Math.sin(a) * rr);
+        }
+        c.closePath();
+        c.fill();
+        if (rad >= 14) {
+          c.strokeStyle = 'rgba(160,200,140,0.16)';
+          c.lineWidth = Math.max(0.6, rad * 0.025);
+          c.beginPath();
+          for (let k = 0; k < sp; k++) {
+            const a = (k / sp) * Math.PI * 2 + rot;
+            c.moveTo(cx + ox + Math.cos(a) * rad * f * 0.25, cy + oy + Math.sin(a) * rad * f * 0.25);
+            c.lineTo(cx + ox + Math.cos(a) * rad * f * 0.8, cy + oy + Math.sin(a) * rad * f * 0.8);
+          }
+          c.stroke();
+        }
       }
-      c.fill();
-      c.fillStyle = '#2d6238';
-      c.beginPath();
-      for (let k = 0; k < 16; k++) {
-        const a = (k / 16) * Math.PI * 2 + 0.2, rr = k % 2 ? rad * 0.3 : rad * 0.6;
-        c.lineTo(cx - rad * 0.1 + Math.cos(a) * rr, cy - rad * 0.1 + Math.sin(a) * rr);
-      }
-      c.fill();
       if (gs && gs.snow > 0.05) {
         // snow caught on the tiers of branches: white along the lit side of each bough
         c.globalAlpha = Math.min(1, gs.snow * 1.15);
@@ -329,15 +340,52 @@ const TribeMap = (() => {
       }
       return;
     }
-    // a broadleaf crown: a few overlapping clumps, lit from the top left
-    for (let layer = 0; layer < 3; layer++) {
-      c.fillStyle = base[layer];
-      const shrink = 1 - layer * 0.28, off = -layer * rad * 0.16;
-      for (let k = 0; k < 5; k++) {
-        const a = (k / 5) * Math.PI * 2 + h(i, 66 + k) * 1.2;
-        const d = rad * 0.42 * shrink;
+    // a broadleaf crown: a lobed mass in shade, then clumps of leaves standing out of it, each lit on its
+    // top-left and shaded below, brighter toward the sun; at size, specks of light and dark gaps between leaves
+    const big = rad >= 14, n = big ? 15 : rad >= 7 ? 9 : 5;
+    c.fillStyle = base[0];
+    c.beginPath();
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + h(i, 66 + k) * 0.7, d = rad * 0.42;
+      c.moveTo(cx + Math.cos(a) * d + rad * 0.56, cy + Math.sin(a) * d);
+      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * 0.56, 0, Math.PI * 2);
+    }
+    c.fill();
+    // clumps, back (shaded, lower right) to front (lit, upper left)
+    const cl = [];
+    for (let k = 0; k < n; k++) {
+      const a = h(i, 120 + k) * Math.PI * 2, d = Math.sqrt(h(i, 140 + k)) * rad * 0.62;
+      cl.push([cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.26 + h(i, 160 + k) * 0.14)]);
+    }
+    cl.sort((p, q) => (q[0] - cx + q[1] - cy) - (p[0] - cx + p[1] - cy));
+    for (const [x, y, r] of cl) {
+      const lit = Math.max(0, Math.min(1, 0.5 - ((x - cx) + (y - cy)) / (rad * 2.2)));
+      c.fillStyle = lit > 0.55 ? base[2] : base[1];
+      c.beginPath();
+      c.arc(x, y, r, 0, Math.PI * 2);
+      c.fill();
+      // its own light, up and to the left
+      c.fillStyle = lit > 0.45 ? base[2] : base[1];
+      c.globalAlpha = 0.55 + lit * 0.45;
+      c.beginPath();
+      c.arc(x - r * 0.22, y - r * 0.22, r * 0.62, 0, Math.PI * 2);
+      c.fill();
+      c.globalAlpha = 1;
+    }
+    if (big) {
+      // leaves catching the sun on the lit side, and dark gaps in the canopy on the far side
+      c.fillStyle = 'rgba(255,255,210,0.1)';
+      for (let k = 0; k < 10; k++) {
+        const a = Math.PI * 1.25 + (h(i, 180 + k) - 0.5) * 2.2, d = rad * (0.3 + h(i, 200 + k) * 0.55);
         c.beginPath();
-        c.arc(cx + off + Math.cos(a) * d, cy + off + Math.sin(a) * d, rad * 0.55 * shrink, 0, Math.PI * 2);
+        c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.06 + h(i, 250 + k) * 0.08), 0, Math.PI * 2);
+        c.fill();
+      }
+      c.fillStyle = 'rgba(0,20,0,0.16)';
+      for (let k = 0; k < 3; k++) {
+        const a = Math.PI * 0.25 + (h(i, 220 + k) - 0.5) * 2.4, d = rad * (0.4 + h(i, 230 + k) * 0.35);
+        c.beginPath();
+        c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.1 + h(i, 260 + k) * 0.06), 0, Math.PI * 2);
         c.fill();
       }
     }
@@ -7947,7 +7995,16 @@ const TribeMap = (() => {
     if (kind !== 'sheep' || fine) {
       for (const [fx, sy, k] of [[0.32, 1, 0], [0.32, -1, 1], [-0.3, 1, 1], [-0.3, -1, 0]]) {
         const sw = Math.sin(ph + k * Math.PI) * st;
-        ell(fx + sw, sy * w * 0.42, kind === 'cow' || kind === 'aurochs' ? 0.07 : 0.055, 0.045, dark);
+        if (kind === 'deer') {
+          // slender legs show past the flanks as the deer steps
+          g.strokeStyle = dark;
+          g.lineWidth = 0.035;
+          g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(fx * 0.9, sy * w * 0.3);
+          g.lineTo(fx + sw * 1.4, sy * w * 0.62);
+          g.stroke();
+        } else ell(fx + sw, sy * w * 0.42, kind === 'cow' || kind === 'aurochs' ? 0.07 : 0.055, 0.045, dark);
       }
     }
     // tail
@@ -8000,12 +8057,14 @@ const TribeMap = (() => {
       g.lineWidth = 0.025;
       g.stroke();
       // the spine, and patches on the pied cattle
-      g.strokeStyle = 'rgba(0,0,0,0.14)';
-      g.lineWidth = 0.035;
-      g.beginPath();
-      g.moveTo(-0.42, 0);
-      g.lineTo(0.4, 0);
-      g.stroke();
+      if (kind !== 'deer') {
+        g.strokeStyle = 'rgba(0,0,0,0.14)';
+        g.lineWidth = 0.035;
+        g.beginPath();
+        g.moveTo(-0.42, 0);
+        g.lineTo(0.4, 0);
+        g.stroke();
+      }
       if (kind === 'cow' && main === '#d8cdb8') {
         ell(-0.15, -w * 0.18, 0.16, w * 0.2, '#4a3426', 0.4);
         ell(0.22, w * 0.15, 0.12, w * 0.16, '#4a3426', -0.3);
@@ -8013,9 +8072,10 @@ const TribeMap = (() => {
       if (kind === 'wolf' && fine) ell(0.05, 0, 0.3, w * 0.22, 'rgba(30,28,26,0.25)'); // the dark saddle
     }
     // the head, on its neck; lowered to the grass when grazing
-    const hx = graze ? 0.56 : kind === 'sheep' ? 0.56 : 0.6, hl = kind === 'sheep' ? 0.15 : kind === 'wolf' || kind === 'dog' ? 0.2 : kind === 'deer' ? 0.17 : 0.2;
+    const hx = graze ? 0.56 : kind === 'sheep' ? 0.56 : kind === 'deer' ? 0.72 : 0.6, hl = kind === 'sheep' ? 0.15 : kind === 'wolf' || kind === 'dog' ? 0.2 : kind === 'deer' ? 0.17 : 0.2;
     const hw = kind === 'cow' || kind === 'aurochs' ? 0.13 : kind === 'sheep' ? 0.11 : 0.09;
-    if (kind !== 'sheep') ell(0.46, 0, 0.1, hw * 0.95, shade); // neck
+    if (kind === 'deer') ell(0.5, 0, 0.16, hw * 0.75, main); // a long slim neck
+    else if (kind !== 'sheep') ell(0.46, 0, 0.1, hw * 0.95, shade); // neck
     ell(hx, 0, hl, hw, kind === 'sheep' ? dark : kind === 'deer' ? main : graze ? dark : shade);
     if (kind === 'deer') ell(hx + hl * 0.85, 0, hl * 0.3, hw * 0.5, dark); // the dark muzzle
     if (kind === 'wolf' || kind === 'dog') ell(hx + hl * 0.8, 0, hl * 0.45, hw * 0.5, dark); // muzzle
@@ -8024,7 +8084,7 @@ const TribeMap = (() => {
     if (kind === 'wolf') {
       g.fillStyle = dark;
       for (const sd of [1, -1]) { g.beginPath(); g.moveTo(ex + 0.05, sd * hw * 0.4); g.lineTo(ex - 0.06, sd * hw * 1.25); g.lineTo(ex - 0.04, sd * hw * 0.3); g.fill(); }
-    } else for (const sd of [1, -1]) ell(ex, sd * ey, kind === 'deer' ? 0.08 : 0.055, kind === 'deer' ? 0.045 : 0.03, kind === 'sheep' ? dark : shade, sd * 0.5);
+    } else for (const sd of [1, -1]) ell(ex, sd * ey * (kind === 'deer' ? 1.3 : 1), kind === 'deer' ? 0.1 : 0.055, kind === 'deer' ? 0.055 : 0.03, kind === 'sheep' ? dark : shade, sd * 0.5);
     // horns and antlers
     g.lineCap = 'round';
     if (kind === 'cow' || kind === 'aurochs') {
@@ -8078,8 +8138,9 @@ const TribeMap = (() => {
   }
 
   function drawBeast(x, y, s, face, kind, walk, stag) {
-    if (s >= 6 && !window.__oldBeasts) {
-      drawAnimal(kind ? 'aurochs' : 'deer', 0, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
+    // deer keep their side-on look: seen from straight above, a slim long-necked beast reads as a beetle
+    if (s >= 6 && kind && !window.__oldBeasts) {
+      drawAnimal('aurochs', 0, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
       return;
     }
     const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
