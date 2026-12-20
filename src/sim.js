@@ -3757,6 +3757,7 @@ function startBattle(s, r, x, y) {
       if (volley && u < foeBows * 0.5) [at, how] = [t0 + BATTLE_FORM + Math.floor(rnd(s) * volley), 'arrow'];
       else if (lost && u > 0.6) [at, how] = [breakAt + Math.floor(rnd(s) * BATTLE_ROUT * 0.8), 'rout'];
       else [at, how] = [meleeAt + Math.floor(rnd(s) * Math.max(1, breakAt - meleeAt)), 'blow'];
+      if (lost && how !== 'arrow' && rnd(s) < quarterOf(side === 0 ? cb : ca)) how = 'yield'; // taken alive (an arrow spares no one)
       doom.push([p.id, at, side, how]);
     }
   };
@@ -3795,6 +3796,12 @@ function battlesTick(s) {
       const [id, , side, how] = b.doom.shift();
       const p = byId(s, id);
       if (!p) continue;
+      if (how === 'yield') {
+        yieldTo(s, p, side === 0 ? clanOfSt(s, to) : s.clans[r.clan - 1], to.name);
+        if (side === 0) b.yA = (b.yA || 0) + 1;
+        else b.yD = (b.yD || 0) + 1;
+        continue;
+      }
       fallen(s, p, side, r.kinds[id] || 0);
       // the dead lose their weapons, and the winners pick some of them up
       armsLost(s, [p], side === 0 ? s.clans[r.clan - 1] : clanOfSt(s, to), side === 0 ? (b.won ? null : to) : b.won ? s.settlements[r.from - 1] : null);
@@ -4983,6 +4990,30 @@ function fireDay(s) {
 // the share of each side killed: [attackers when they win, attackers when they lose,
 // defenders when they hold, defenders when they lose]
 const RAID_DEAD = { raid: [0.04, 0.12, 0.04, 0.1], army: [0.07, 0.22, 0.07, 0.2] };
+// Quarter. Among peoples without rulers, war was killing: a beaten man was cut down, and the tribes
+// lost a far larger share of their men to fighting than any kingdom did. Once there are chiefs and
+// kings, a beaten man who throws down his spear is worth more alive than dead: the victors take him
+// prisoner, and his family buys him back (or the chief's warriors are told to spare the common men
+// and kill only those who keep fighting). Under written law, prisoners are held, counted and ransomed
+// by custom; with coin a captive has a price, and a knight is worth a fortune. The horsemen of the
+// steppe gave no quarter. The share is of the beaten side's men who would have been killed and yield
+// instead, by the ways of the people doing the killing; the winning side's own dead are not spared.
+const QUARTER_CHIEF = +(process.env.QUARTER_CHIEF || 0.5), QUARTER_LAW = +(process.env.QUARTER_LAW || 0.65), QUARTER_COIN = +(process.env.QUARTER_COIN || 0.75);
+const RANSOM_MAX = +(process.env.RANSOM_MAX || 30);
+const quarterOf = (c) => (!c || c.steppe || !isState(c) ? 0 : (c.techs.coinage ? QUARTER_COIN : c.techs.law || c.techs.writing ? QUARTER_LAW : QUARTER_CHIEF) + (c.techs.knights ? 0.05 : 0));
+// a beaten man yields: he is taken, perhaps hurt, and his family pays what it can to have him back
+// (to the victors' ruler, who holds the prisoners)
+function yieldTo(s, p, foe, at) {
+  if (rnd(s) < 0.4) wound(s, p, `wounded and taken prisoner at ${at}`, 0.3 + rnd(s) * 0.7, 0.05);
+  else lifeAdd(s, p, 'hurt', `Taken prisoner at ${at}, and ransomed.`);
+  const price = Math.min(RANSOM_MAX, Math.max(0, p.wealth || 0) * 0.5);
+  const seat = seatOf(s, foe);
+  if (price > 0 && seat) {
+    p.wealth -= price;
+    seat.chest = (seat.chest || 0) + price;
+  }
+}
+const sparedWord = (n) => (n ? ` ${n === 1 ? 'One man' : `${n} men`} who threw down ${n === 1 ? 'his arms was' : 'their arms were'} taken prisoner and ransomed.` : '');
 function resolveRaid(s, r) {
   r.done = true;
   const from = s.settlements[r.from - 1], to = s.settlements[r.to - 1];
@@ -4994,6 +5025,7 @@ function resolveRaid(s, r) {
   const atk = r.party.map((id) => byId(s, id)).filter(Boolean);
   const def = fighters(s, to);
   const { won, sa, sd, lostA, lostD } = b;
+  const yielded = sparedWord(won ? b.yD || 0 : b.yA || 0);
   r.won = won;
   if (b.help && r.army) log(s, `The ${b.help.names.join(' and the ')}, allies of the ${cb.name}, sent ${b.help.n} men to help defend ${to.name}.`, 'war');
   // for every man killed about two came home wounded, some of them maimed for life
@@ -5010,16 +5042,17 @@ function resolveRaid(s, r) {
   else creditFight(s, def, 2, 'defender', to.name);
   rel.raids++;
   to.raided = s.tick;
-  // the beaten remember it, the more so for their dead
-  addGrudge(s, won ? cb : ca, won ? ca : cb, (r.army ? 0.15 : 0.05) + (won ? lostD : lostA) / 40);
-  warScore(s, r, (won ? 1 : -1) * (r.army ? 2 : 1), lostA);
+  // the beaten remember it, the more so for their dead (and the shame of their men taken and sold back)
+  const yA = b.yA || 0, yD = b.yD || 0;
+  addGrudge(s, won ? cb : ca, won ? ca : cb, (r.army ? 0.15 : 0.05) + (won ? lostD + yD : lostA + yA) / 40);
+  warScore(s, r, (won ? 1 : -1) * (r.army ? 2 : 1), lostA + yA); // a man taken is lost to the campaign too
   if (r.army) {
-    if (won) warWon(s, r, from, to, ca, cb, `fell to the army of the ${ca.name} after a battle before its gates, in which ${lostD} defender${lostD === 1 ? '' : 's'} died`);
+    if (won) warWon(s, r, from, to, ca, cb, `fell to the army of the ${ca.name} after a battle before its gates, in which ${lostD} defender${lostD === 1 ? '' : 's'} died${b.yD ? ` and ${b.yD} ${b.yD === 1 ? 'was' : 'were'} taken prisoner` : ''}`);
     else {
       ca.beatenAt = s.tick;
       rel.t = Math.max(0, rel.t - 0.3);
       rel.truce = s.tick + DAY * 6;
-      log(s, `The army of the ${ca.name} was beaten before ${to.name} and fled home, leaving ${lostA} dead.`, 'war');
+      log(s, `The army of the ${ca.name} was beaten before ${to.name} and fled home, leaving ${lostA} dead.${yielded}`, 'war');
       histMark(s, 'war', `The ${ca.name} were beaten at ${to.name}`);
     }
     return;
@@ -5067,12 +5100,12 @@ function resolveRaid(s, r) {
       rel.truce = s.tick + DAY * 3;
       const burnt = rnd(s) < 0.7 ? burnSome(s, to, r.battle ? r.battle.x : to.x, r.battle ? r.battle.y : to.y, 1 + Math.floor(rnd(s) * 3)) : 0;
       const took = rnd(s) < 0.6 ? takeCaptives(s, to, from, ca, Math.min(3, 1 + Math.floor((rnd(s) * atk.length) / 3))) : 0;
-      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}${took ? `, and ${took} captive${took > 1 ? 's' : ''}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}`, 'war');
+      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}${took ? `, and ${took} captive${took > 1 ? 's' : ''}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}${yielded}`, 'war');
     }
   } else {
     rel.t = Math.max(0, rel.t - 0.25);
     rel.truce = s.tick + DAY * 3;
-    log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}`, 'war');
+    log(s, `${to.name} drove off the raiders from ${from.name}.${lostA ? ` ${lostA} raider${lostA > 1 ? 's' : ''} died.` : ''}${lostD ? ` ${lostD} defender${lostD > 1 ? 's' : ''} fell.` : ''}${yielded}`, 'war');
   }
 }
 
@@ -5769,6 +5802,7 @@ function seaTick(s) {
   }
   s.fleets = s.fleets.filter((f) => f.stage !== 'gone');
 }
+const SEA_WATCH_DEAD = +(process.env.SEA_WATCH_DEAD || 0.6), SEA_STATE_DEAD = +(process.env.SEA_STATE_DEAD || 0.8), SEA_LAW_DEAD = +(process.env.SEA_LAW_DEAD || 0.65);
 function seaResolve(s, f, to) {
   const A = s.seaAge && s.seaAge.id === f.age ? s.seaAge : { name: 'raiders from the sea', techs: { iron: true } };
   if (!to || !to.pop) return;
@@ -5777,7 +5811,13 @@ function seaResolve(s, f, to) {
   const sd = Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * 1.2 * (1 + wallNowOf(to) * 0.9) * holdOf(s, to, cb);
   const won = rnd(s) < sa / (sa + sd);
   f.won = won;
-  const dead = def.filter(() => rnd(s) < (won ? 0.15 : 0.05));
+  // Where a watch is kept, the beacons give warning: the women, the children and the old run inland
+  // with what they can carry, and when the line on the beach breaks its men scatter after them rather
+  // than die where they stand. In a realm with a ruler the country is called out too, and more surely
+  // under written law; the raiders who win take what they came for (silver, grain, slaves) and do not
+  // stay to hunt down the men.
+  const killed = (won ? 0.15 : 0.05) * (to.seaWatch ? SEA_WATCH_DEAD : 1) * (!isState(cb) ? 1 : cb.techs.law ? SEA_LAW_DEAD : SEA_STATE_DEAD);
+  const dead = def.filter(() => rnd(s) < killed);
   armsLost(s, dead, cb, null);
   for (const p of dead) die(s, p, `defending ${to.name} from the raiders from the sea`);
   const lostA = Math.round(f.men * (won ? 0.04 : 0.15) * (0.5 + rnd(s)));
@@ -6848,6 +6888,7 @@ function warScore(s, r, n, dead) {
 // a people under a chief can raise a war band and fight for land and tribute; bronze only arms it better
 const isState = (c) => !!(c.techs.chiefdom && c.ruler);
 const LEVY = 0.25, SIEGE_DAYS = 6;
+const SIEGE_TERMS = +(process.env.SIEGE_TERMS || 0.6), SIEGE_HOPELESS = +(process.env.SIEGE_HOPELESS || 0.25); // a hopeless town asking for terms instead of waiting for the storm (state armies)
 // The campaigning season. Farmers called up to fight have to be home for the harvest, so a levy
 // marches after the spring sowing and goes home in autumn, siege or no siege; winter in a siege
 // camp kills with cold as well as the flux. A people that pays its soldiers in coin from the
@@ -6992,9 +7033,10 @@ function warWon(s, r, from, to, ca, cb, how) {
     to.arms -= took;
     from.arms = (from.arms || 0) + took;
   }
-  const burnt = burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
+  // a town that yielded on terms is not burned or led away; one taken by storm or in battle is
+  const burnt = r.terms ? 0 : burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
   // the victors lead away captives, to the households of the ruler's seat
-  const took = takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
+  const took = r.terms ? 0 : takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
   const led = took ? ` ${took} of its people were led away as captives.` : '';
   rel.t = 0.2;
   rel.truce = s.tick + DAY * 8;
@@ -7118,8 +7160,28 @@ function siegeDay(s) {
       const wall = wallNowOf(to);
       const sa = men.length * arms(ca) * armedMul(s, ca, men) * (ca.techs.mathematics ? 1.6 : 1); // siege engines
       const sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) + help.str) * 1.2 * (1 + wall * 2.5) * holdOf(s, to, cb);
+      // The custom of kings' wars: a town that gives up before the assault is spared, one taken by storm is
+      // sacked. When the walls cannot hold, its lord asks for terms, and a king's army takes the town
+      // without throwing its men at the ladders. (A tribe's war band, or the steppe, offers no terms.)
+      const odds = sa / (sa + sd);
+      if (quarterOf(ca) && odds > 0.5 && rnd(s) < SIEGE_TERMS) {
+        r.done = true;
+        campFlux(s, r, to);
+        r.won = true;
+        r.terms = true;
+        warScore(s, r, 3, r.siege.sick || 0);
+        warWon(s, r, from, to, ca, cb, `opened its gates to the ${ca.name} on terms after a siege of ${r.siege.day} day${r.siege.day > 1 ? 's' : ''}, rather than be stormed`);
+        continue;
+      }
+      // and a king's captains do not throw their men at walls they cannot take: they sit and wait for
+      // hunger to do it (a war band's hotheads try the ladders anyway)
+      const storm = !quarterOf(ca) || odds >= SIEGE_HOPELESS;
+      if (storm) {
       const won = rnd(s) < sa / (sa + sd);
-      const deadA = men.filter(() => rnd(s) < (won ? 0.1 : 0.25)), deadD = def.filter(() => rnd(s) < (won ? 0.3 : 0.08));
+      const deadA = men.filter(() => rnd(s) < (won ? 0.1 : 0.25)), fellD = def.filter(() => rnd(s) < (won ? 0.3 : 0.08));
+      // when the walls are taken, a king's army spares some of the garrison that yields (a tribe's, none)
+      const q = won ? quarterOf(ca) : 0, deadD = fellD.filter(() => !(q && rnd(s) < q));
+      for (const p of fellD) if (!deadD.includes(p)) yieldTo(s, p, ca, to.name);
       armsLost(s, deadA, ca, won ? null : to);
       armsLost(s, deadD, cb, won ? from : null);
       // the assault: the camp rushes one stretch of the wall with ladders (and a ram at the gate, with
@@ -7145,6 +7207,7 @@ function siegeDay(s) {
       }
       warScore(s, r, -1, lostA);
       log(s, `The army of the ${ca.name} tried to storm the walls of ${to.name} and was thrown back. ${lostA} of them died${lostD ? `, and ${lostD} defender${lostD > 1 ? 's' : ''}` : ''}.`, 'war');
+      }
     }
     const left = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id).length;
     // after a last try at the walls, the levy goes home for the harvest
@@ -9383,6 +9446,16 @@ function banditDay(s) {
   }
 }
 const OUTLAW_FIGHT_DEAD = 0.12, OUTLAW_POSSE_DEAD = 0.05;
+// Under a ruler's peace, and more so under written law, an outlaw knows that blood on his hands means
+// the rope if he is taken: most robbers take the load and let the man go (in the old tribes a robbery
+// was a fight, and the man robbed often died of it). The men sent into the woods come to take the
+// outlaws before the chief or the judges, not to kill them, so most give themselves up; and where a
+// chief sits in judgement, the kin of most of those taken pay for what was stolen and spilled, and
+// only the leaders and the worst die for it.
+const ROB_KILL = +(process.env.ROB_KILL || 0.12);
+const robKillMul = (c) => (!c || !isState(c) ? 1 : c.techs.law ? +(process.env.ROB_KILL_LAW || 0.25) : +(process.env.ROB_KILL_CHIEF || 0.35));
+const OUTLAW_FIGHT_CHIEF = +(process.env.OUTLAW_FIGHT_CHIEF || 0.6), OUTLAW_FIGHT_LAW = +(process.env.OUTLAW_FIGHT_LAW || 0.45);
+const HANG_TRIBE = 0.6, HANG_CHIEF = +(process.env.HANG_CHIEF || 0.4), HANG_LAW = +(process.env.HANG_LAW || 0.6);
 // A new ruler often began with a pardon: the outlaws of the woods could come home and start again.
 function pardonOutlaws(s, c, ru) {
   if (!s.bands || !s.bands.length) return;
@@ -9415,10 +9488,10 @@ function lawHunt(s, b, home, c, men) {
     let dead = 0, hanged = 0, home2 = 0;
     for (const p of out) {
       const chief = p.id === b.chief;
-      if (rnd(s) < OUTLAW_FIGHT_DEAD) {
+      if (rnd(s) < OUTLAW_FIGHT_DEAD * (c.techs.law ? OUTLAW_FIGHT_LAW : c.techs.chiefdom ? OUTLAW_FIGHT_CHIEF : 1)) {
         die(s, p, 'was killed when the soldiers came for the outlaws');
         dead++;
-      } else if (rnd(s) < (b.killed ? (chief ? 0.8 : 0.25) : chief ? 0.35 : 0.05) * (c.techs.law ? 1 : 0.6)) {
+      } else if (rnd(s) < (b.killed ? (chief ? 0.8 : 0.25) : chief ? 0.35 : 0.05) * (c.techs.law ? HANG_LAW : c.techs.chiefdom ? HANG_CHIEF : HANG_TRIBE)) {
         die(s, p, c.techs.law ? 'was hanged as an outlaw' : 'was put to death for the blood the outlaws shed');
         hanged++;
       } else {
@@ -9461,7 +9534,7 @@ function robTick(s) {
         b.robbed++;
         b.lastRob = s.tick;
         const h = holyById(s, t.holy), home = s.settlements[b.home - 1];
-        if (rnd(s) < 0.08) {
+        if (rnd(s) < (ROB_KILL * 2) / 3 * robKillMul(home && home.pop ? clanOfSt(s, home) : null)) {
           b.killed = (b.killed || 0) + 1;
           die(s, p, `was killed by outlaws on the road to ${h ? h.name : 'a holy place'}`);
         } else if (rnd(s) < 0.2) log(s, `Outlaws near ${home ? home.name : 'the road'} robbed pilgrims on their way to ${h ? h.name : 'a holy place'}.`, 'war');
@@ -9493,7 +9566,7 @@ function robTick(s) {
         p.path = null;
       }
       const home = s.settlements[b.home - 1];
-      if (rnd(s) < 0.12) {
+      if (rnd(s) < ROB_KILL * robKillMul(home && home.pop ? clanOfSt(s, home) : null)) {
         b.killed = (b.killed || 0) + 1;
         die(s, p, `was killed by outlaws on the road near ${home ? home.name : 'the woods'}`);
       } else if (b.robbed === 1 || rnd(s) < 0.15) log(s, `Outlaws near ${home ? home.name : 'the road'} robbed ${p.name} of a load of ${kind}.`, 'war');
@@ -14546,7 +14619,7 @@ function snapshot(s) {
     battles: (s.raids || []).filter((r) => r.battle && r.battle.meleeAt != null && (!r.done || s.tick - r.battle.until < 60)).map((r) => {
       const b = r.battle, t = s.settlements[r.to - 1];
       const stage = s.tick >= b.breakAt ? 3 : s.tick >= b.meleeAt ? 2 : s.tick >= b.at + BATTLE_FORM ? 1 : 0;
-      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA, b.n0[1] - b.lostD, t.name, groundWord(b.g), b.won ? 1 : 0];
+      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA - (b.yA || 0), b.n0[1] - b.lostD - (b.yD || 0), t.name, groundWord(b.g), b.won ? 1 : 0];
     }).concat((s.fleets || []).filter((f) => f.battle).map((f) => [f.battle.x, f.battle.y, f.stage === 'fight' ? 1 : f.won ? 2 : 3])),
     // long ships off a beach: where they lie, how many men, and how far along the landing, the fight and the leaving are
     fleets: (s.fleets || []).map((f) => {
