@@ -470,36 +470,123 @@ const TribeMap = (() => {
       c.fillRect(cx + Math.cos(a) * rad * 0.6 - P * 0.04, cy + Math.sin(a) * rad * 0.6 - P * 0.067, P * 0.083, P * 0.083);
     }
   }
+  // A field: ploughed ridges in long rows that run on into the next field tile (a patch of fields reads as one
+  // field, not a grid of squares), turned one way or the other by blocks so neighbouring fields make a patchwork
+  // of strips, a grassy balk where a field ends, and the crop standing in the rows: green shoots, then full rows,
+  // then ripe gold with the heads catching the light, then grey and fallen over if left too long.
+  const fieldTurn = (x, y) => h(Math.floor(x / 4 + 0.5 * (Math.floor(y / 4) & 1)) * 7919 + Math.floor(y / 4), 31) < 0.5;
   function drawField(c, x, y, i, r, P = TPX) {
-    const px = x * P, py = y * P, m = P * 0.06;
-    c.fillStyle = '#6e5538';
-    c.fillRect(px + m, py + m, P - 2 * m, P - 2 * m);
-    c.fillStyle = '#5c4630';
-    const rows = 4;
-    for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (P - 2 * m)) / rows, P - 2 * m, Math.max(1, P * 0.07));
-    if (gs && gs.snow > 0.05) {
-      // snow over the furrows, the ridges showing through as faint lines
-      c.globalAlpha = Math.min(1, gs.snow * 1.15);
+    const px = x * P, py = y * P, vert = fieldTurn(x, y);
+    const joined = (dx, dy) => {
+      const nx = x + dx, ny = y + dy;
+      return nx >= 0 && ny >= 0 && nx < world.W && ny < world.H && world.tiles[ny * world.W + nx] === T.FIELD && fieldTurn(nx, ny) === vert;
+    };
+    c.save();
+    // work in the field's own frame: u along the rows, v across them (a vertical field swaps x and y)
+    if (vert) c.transform(0, 1, 1, 0, px, py);
+    else c.translate(px, py);
+    const [L, R, U, D] = vert ? [joined(0, -1), joined(0, 1), joined(-1, 0), joined(1, 0)] : [joined(-1, 0), joined(1, 0), joined(0, -1), joined(0, 1)];
+    const m = P * 0.07, u0 = L ? 0 : m, u1 = R ? P : P - m, v0 = U ? 0 : m, v1 = D ? P : P - m;
+    const fine = P >= 18;
+    // the earth, a little lighter or darker field to field
+    const tone = 0.9 + 0.2 * h(Math.floor(x / 4) * 131 + Math.floor(y / 4), 5);
+    c.fillStyle = `rgb(${Math.round(110 * tone)},${Math.round(85 * tone)},${Math.round(56 * tone)})`;
+    c.fillRect(u0, v0, u1 - u0, v1 - v0);
+    // a dark edge where the plough turned, against the balk
+    c.fillStyle = 'rgba(64,46,28,0.55)';
+    const e = Math.max(0.6, P * 0.025);
+    if (!L) c.fillRect(u0, v0, e, v1 - v0);
+    if (!R) c.fillRect(u1 - e, v0, e, v1 - v0);
+    if (!U) c.fillRect(u0, v0, u1 - u0, e);
+    if (!D) c.fillRect(u0, v1 - e, u1 - u0, e);
+    c.beginPath();
+    c.rect(u0, v0, u1 - u0, v1 - v0);
+    c.clip();
+    const n = P >= 40 ? 6 : 5, d = P / n;
+    const snow = gs && gs.snow > 0.05 ? Math.min(1, gs.snow * 1.15) : 0;
+    // furrows and ridges, lit from the top left
+    for (let k = 0; k <= n; k++) {
+      const v = k * d;
+      c.fillStyle = 'rgba(58,40,24,0.16)';
+      c.fillRect(u0, v - d * 0.24, u1 - u0, d * 0.48);
+      c.fillStyle = 'rgba(58,40,24,0.24)';
+      c.fillRect(u0, v - d * 0.1, u1 - u0, d * 0.2);
+      c.fillStyle = 'rgba(255,228,186,0.12)';
+      c.fillRect(u0, v + d * 0.26, u1 - u0, d * 0.2);
+    }
+    // damper and drier patches, so a big field isn't one flat colour
+    for (let k = 0; k < 3; k++) {
+      const q = h(i, 200 + k);
+      c.fillStyle = q < 0.5 ? 'rgba(50,34,20,0.09)' : 'rgba(255,236,200,0.07)';
+      c.beginPath();
+      c.ellipse(h(i, 210 + k) * P, h(i, 220 + k) * P, P * (0.25 + q * 0.3), P * (0.15 + q * 0.2), 0, 0, Math.PI * 2);
+      c.fill();
+    }
+    if (fine && !snow) {
+      // clods along the ridges
+      c.fillStyle = 'rgba(60,42,26,0.45)';
+      for (let k = 0; k < n * 4; k++) {
+        const cu = h(i, 40 + k) * P, cv = (Math.floor(h(i, 80 + k) * n) + 0.5) * d + (h(i, 120 + k) - 0.5) * d * 0.5, z = P * (0.012 + h(i, 160 + k) * 0.014);
+        c.fillRect(cu, cv, z * 1.6, z);
+      }
+    }
+    if (snow) {
+      c.globalAlpha = snow;
       c.fillStyle = '#e8eef5';
-      c.fillRect(px + m, py + m, P - 2 * m, P - 2 * m);
+      c.fillRect(u0, v0, u1 - u0, v1 - v0);
+      // the ridges showing through as faint lines, stubble poking out
       c.fillStyle = 'rgba(150,140,130,0.45)';
-      for (let k = 0; k < rows; k++) c.fillRect(px + m, py + m + ((k + 0.6) * (P - 2 * m)) / rows, P - 2 * m, Math.max(1, P * 0.04));
+      for (let k = 0; k <= n; k++) c.fillRect(u0, k * d - d * 0.08, u1 - u0, Math.max(0.8, d * 0.12));
       c.globalAlpha = 1;
+      c.restore();
       return;
     }
     if (r > 0) {
-      // ripe gold, and grain left standing too long goes dull and grey as it sheds and falls over
-      const ripe = r >= 100;
-      c.fillStyle = r >= 140 ? '#9c8a58' : ripe ? '#c9ab52' : `hsl(${100 - r * 0.3}, 40%, ${28 + r * 0.14}%)`;
-      const hgt = Math.max(1, (Math.min(100, r) / 100) * P * 0.22) * (r >= 140 ? 0.8 : 1);
-      for (let k = 0; k < rows; k++)
-        for (let j = 0; j < 5; j++) {
-          const sx2 = px + m + (j + 0.5) * ((P - 2 * m) / 5), sy2 = py + m + ((k + 0.45) * (P - 2 * m)) / rows;
-          c.beginPath();
-          c.arc(sx2, sy2, hgt * 0.6 + 0.4, 0, Math.PI * 2);
-          c.fill();
+      const ripe = r >= 100, old = r >= 140, g = Math.min(100, r) / 100;
+      const body = old ? '#958453' : ripe ? '#c6a44c' : `hsl(${102 - r * 0.3}, ${42 + g * 8}%, ${27 + r * 0.12}%)`;
+      const lit = old ? '#b3a272' : ripe ? '#e4c76e' : `hsl(${96 - r * 0.28}, 52%, ${40 + r * 0.14}%)`;
+      const dark = old ? '#6f6240' : ripe ? '#94762f' : `hsl(${110 - r * 0.3}, 40%, ${16 + r * 0.1}%)`;
+      const bw = d * (ripe ? 0.86 : 0.24 + 0.56 * g); // the width of a row of crop
+      for (let k = 0; k < n; k++) {
+        const v = (k + 0.5) * d;
+        // the shadow of the row on the furrow, then the row
+        c.fillStyle = 'rgba(30,22,10,0.22)';
+        c.fillRect(u0, v - bw / 2 + d * 0.12, u1 - u0, bw);
+        c.fillStyle = body;
+        c.fillRect(u0, v - bw / 2, u1 - u0, bw);
+        if (!fine) {
+          c.fillStyle = lit;
+          c.fillRect(u0, v - bw / 2, u1 - u0, bw * 0.35);
+          continue;
         }
+        // single plants (shoots) or the stalks and heads (grown), each lit on its top-left side
+        const per = Math.round(P / (ripe ? 3.2 : 4.5)), z = Math.max(0.8, bw * (ripe ? 0.26 : 0.42));
+        for (let j = 0; j < per; j++) {
+          const q = h(i, 300 + k * 41 + j), cu = ((j + q * 0.8) / per) * P, cv = v + (h(i, 700 + k * 41 + j) - 0.5) * bw * 0.7;
+          c.fillStyle = dark;
+          c.fillRect(cu + z * 0.3, cv - z * 0.2, z * 1.1, z);
+          c.fillStyle = q < 0.35 ? lit : body;
+          c.fillRect(cu - z * 0.2, cv - z * 0.55, z * (ripe ? 1.3 : 0.9), z * 0.8);
+          if (ripe && q > 0.55) {
+            c.fillStyle = old ? '#c8bb92' : '#f0d98c';
+            c.fillRect(cu - z * 0.2, cv - z * 0.6, z * 0.6, z * 0.4);
+          }
+        }
+        if (old) {
+          // grain left too long falls over across the furrow
+          c.strokeStyle = dark;
+          c.lineWidth = Math.max(0.6, d * 0.08);
+          c.beginPath();
+          for (let j = 0; j < 3; j++) {
+            const cu = h(i, 900 + k * 7 + j) * P;
+            c.moveTo(cu, v);
+            c.lineTo(cu + d * 0.5, v + d * 0.55);
+          }
+          c.stroke();
+        }
+      }
     }
+    c.restore();
   }
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
@@ -830,7 +917,31 @@ const TribeMap = (() => {
   function drawBlossom(s, amt) {
     const tx0 = Math.max(0, Math.floor(cam.x - W / 2 / s)), tx1 = Math.min(world.W - 1, Math.ceil(cam.x + W / 2 / s));
     const ty0 = Math.max(0, Math.floor(cam.y - H / 2 / s)), ty1 = Math.min(world.H - 1, Math.ceil(cam.y + H / 2 / s));
-    const r = Math.max(0.7, s * 0.045);
+    const r = Math.max(0.7, s * 0.045), round = s >= 14;
+    // up close each flower is a little round head with a dark heart and a speck of shadow; further out a dot
+    const dot = (X, Y, col, heart) => {
+      if (!round) {
+        ctx.fillStyle = col;
+        ctx.fillRect(X - r, Y - r, r * 2, r * 2);
+        return;
+      }
+      ctx.fillStyle = 'rgba(30,40,20,0.3)';
+      ctx.beginPath();
+      ctx.arc(X + r * 0.5, Y + r * 0.7, r * 1.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      for (let p = 0; p < 5; p++) {
+        const a = (p / 5) * 6.283 + X;
+        ctx.moveTo(X + Math.cos(a) * r * 0.55 + r * 0.55, Y + Math.sin(a) * r * 0.55);
+        ctx.arc(X + Math.cos(a) * r * 0.55, Y + Math.sin(a) * r * 0.55, r * 0.55, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.fillStyle = heart;
+      ctx.beginPath();
+      ctx.arc(X, Y, r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+    };
     ctx.save();
     ctx.globalAlpha = amt;
     for (let y = ty0; y <= ty1; y++)
@@ -838,14 +949,12 @@ const TribeMap = (() => {
         const i = y * world.W + x, t = world.tiles[i];
         if (t === T.GRASS) {
           if (h(i, 81) > 0.16) continue;
-          const col = BLOOM_COL[(h(i, 82) * BLOOM_COL.length) | 0], n = 2 + ((h(i, 83) * 4) | 0);
-          ctx.fillStyle = col;
-          for (let k = 0; k < n; k++) ctx.fillRect(sx(x + h(i, 84 + k)) - r, sy(y + h(i, 90 + k)) - r, r * 2, r * 2);
+          const ci = (h(i, 82) * BLOOM_COL.length) | 0, n = 2 + ((h(i, 83) * 4) | 0);
+          for (let k = 0; k < n; k++) dot(sx(x + h(i, 84 + k)), sy(y + h(i, 90 + k)), BLOOM_COL[ci], ci === 2 ? '#b07a20' : '#e0b030');
         } else if (t === T.BUSH) {
-          ctx.fillStyle = '#fbf7ee';
           for (let k = 0; k < 6; k++) {
             const an = h(i, 96 + k) * 6.283, d = 0.12 + h(i, 102 + k) * 0.16;
-            ctx.fillRect(sx(x + 0.5 + Math.cos(an) * d) - r, sy(y + 0.5 + Math.sin(an) * d) - r, r * 2, r * 2);
+            dot(sx(x + 0.5 + Math.cos(an) * d), sy(y + 0.5 + Math.sin(an) * d), '#fbf7ee', '#e6c650');
           }
         }
       }
@@ -3586,6 +3695,36 @@ const TribeMap = (() => {
     return want >= 34 ? 48 : want >= 20 ? 32 : want >= 13 ? 20 : 12;
   }
   let croftBuiltAt = -1;
+  // one garden plant seen from above: a shadow, n leaves round the middle in the row's green, the top ones lit
+  function gardenPlant(g, X, Y, r, col, n, rot, fine) {
+    g.fillStyle = 'rgba(40,30,16,0.28)';
+    g.beginPath();
+    g.ellipse(X + r * 0.3, Y + r * 0.35, r * 0.95, r * 0.8, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = col;
+    g.beginPath();
+    for (let k = 0; k < n; k++) {
+      const a = rot + (k / n) * Math.PI * 2, lx = X + Math.cos(a) * r * 0.45, ly = Y + Math.sin(a) * r * 0.45;
+      g.moveTo(lx + r * 0.55, ly);
+      g.ellipse(lx, ly, r * 0.55, r * 0.32, a, 0, Math.PI * 2);
+    }
+    g.fill();
+    if (!fine) return;
+    g.fillStyle = 'rgba(214,232,150,0.35)';
+    g.beginPath();
+    for (let k = 0; k < n; k++) {
+      const a = rot + (k / n) * Math.PI * 2;
+      if (Math.cos(a) + Math.sin(a) > 0.3) continue; // only the leaves toward the light
+      const lx = X + Math.cos(a) * r * 0.5, ly = Y + Math.sin(a) * r * 0.5;
+      g.moveTo(lx + r * 0.3, ly);
+      g.ellipse(lx, ly, r * 0.3, r * 0.14, a, 0, Math.PI * 2);
+    }
+    g.fill();
+    g.fillStyle = 'rgba(30,50,20,0.35)';
+    g.beginPath();
+    g.arc(X, Y, r * 0.16, 0, Math.PI * 2);
+    g.fill();
+  }
   function croftsOf(st, pl, want) {
     const mine = snap.buildings.filter((b) => b.settle === st.id);
     const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
@@ -3634,7 +3773,7 @@ const TribeMap = (() => {
     };
     const snow = se.snow, spring = snap.season === 0 && !snow, autumn = se.autumn;
     // garden rows by the season: seedlings in spring, full green in summer, yellowing and half cleared in autumn
-    const ROW = spring ? ['rgba(120,156,70,0.85)', 'rgba(140,170,80,0.85)'] : autumn > 0.3 ? ['rgba(150,140,70,0.9)', 'rgba(128,120,62,0.9)'] : ['rgba(98,140,62,0.95)', 'rgba(126,160,70,0.95)'];
+    const ROW = spring ? ['#78a046', '#8aac52'] : autumn > 0.3 ? ['#9a8c46', '#847a40'] : ['#5a8a3a', '#72a044'];
     const trees = [], snowFill = [];
     for (let ty = 0; ty < n; ty++)
       for (let tx = 0; tx < n; tx++) {
@@ -3653,23 +3792,16 @@ const TribeMap = (() => {
           if (!snow || snow < 0.6) {
             for (let r = 0; r < 3; r++) {
               const rw = P - (L + R2) * e - 2 * k1 + (R2 ? 0 : 2 * k1) + (L ? 0 : k1);
-              if (spring || (autumn > 0.3 && h(i * 3 + r, 41) < 0.5)) {
-                // single plants along the row (seedlings, or what is left after lifting)
-                g.fillStyle = ROW[(r + x) % 2];
-                const m = Math.max(3, Math.round(rw / (2.4 * k1)));
-                for (let q = 0; q < m; q++) {
-                  g.beginPath();
-                  g.arc(px + L * e + k1 + (q + 0.5) * (rw / m), py + (2.8 + r * 3.5) * k1, k1 * (spring ? 0.7 : 0.9), 0, Math.PI * 2);
-                  g.fill();
-                }
-              } else if (!(autumn > 0.3)) {
-                g.fillStyle = ROW[(r + x) % 2];
-                g.fillRect(px + L * e + k1, py + (2 + r * 3.5) * k1, rw, 2 * k1);
-                if (P >= 24) {
-                  // leaves catching the light along the top of each row
-                  g.fillStyle = 'rgba(190,214,120,0.35)';
-                  g.fillRect(px + L * e + k1, py + (2 + r * 3.5) * k1, rw, 0.6 * k1);
-                }
+              const lifted = autumn > 0.3 && h(i * 3 + r, 41) >= 0.5;
+              if (lifted) continue;
+              // plants along the row, each a rosette of leaves lit from the top left: seedlings in spring,
+              // full heads touching each other in summer, yellowing in autumn
+              const m = Math.max(3, Math.round(rw / ((spring ? 2.4 : 2.0) * k1)));
+              const rad = k1 * (spring ? 0.85 : autumn > 0.3 ? 1.05 : 1.25), yy = py + (2.8 + r * 3.5) * k1;
+              for (let q = 0; q < m; q++) {
+                const X = px + L * e + k1 + (q + 0.5) * (rw / m), j = i * 37 + r * 11 + q;
+                if (spring && h(j, 43) < 0.12) continue; // a gap where a seed didn't come up
+                gardenPlant(g, X, yy + (h(j, 44) - 0.5) * k1 * 0.4, rad * (0.85 + h(j, 45) * 0.3), ROW[(r + x) % 2], spring ? 2 : 5, h(j, 46) * 6.283, P >= 24);
               }
             }
           }
@@ -5084,6 +5216,146 @@ const TribeMap = (() => {
     }
   }
 
+  // ---------- road surfaces ----------
+  // Small seamless pictures of trodden earth and of cobbles, laid over the roads, streets and squares as a
+  // pattern fixed to the ground (it doesn't swim as the camera moves). ROAD_TEX tiles a repeat.
+  const ROAD_TEX = { dirt: 4, setts: 3 }, roadTexC = {};
+  function roadTexture(kind) {
+    if (roadTexC[kind]) return roadTexC[kind];
+    const N = 128, c = document.createElement('canvas');
+    c.width = c.height = N;
+    const g = c.getContext('2d'), img = g.createImageData(N, N), d = img.data;
+    // seamless value noise: lattice wrapped at the period
+    const wn = (x, y, per, k) => {
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const L = (a, b) => lattice(((a % per) + per) % per, ((b % per) + per) % per, k);
+      const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+      const a = L(x0, y0), b = L(x0 + 1, y0), cc = L(x0, y0 + 1), dd = L(x0 + 1, y0 + 1);
+      return a + (b - a) * ux + (cc - a) * uy + (a - b - cc + dd) * ux * uy;
+    };
+    const dirt = kind === 'dirt';
+    for (let y = 0; y < N; y++)
+      for (let x = 0; x < N; x++) {
+        const n = wn((x / N) * 8, (y / N) * 8, 8, 11) * 0.55 + wn((x / N) * 24, (y / N) * 24, 24, 12) * 0.3 + h(y * N + x, 13) * 0.15;
+        const o = (y * N + x) * 4, v = 0.84 + n * 0.3;
+        if (dirt) {
+          d[o] = 162 * v;
+          d[o + 1] = 132 * v;
+          d[o + 2] = 92 * v;
+        } else {
+          // the sand and grit between the setts
+          d[o] = 92 * v;
+          d[o + 1] = 84 * v;
+          d[o + 2] = 72 * v;
+        }
+        d[o + 3] = 255;
+      }
+    g.putImageData(img, 0, 0);
+    const wrap = (fn, x, y, r) => {
+      for (const ox of [-N, 0, N]) for (const oy of [-N, 0, N]) if (x + ox > -r && x + ox < N + r && y + oy > -r && y + oy < N + r) fn(x + ox, y + oy);
+    };
+    if (dirt) {
+      // pebbles, lit from the top left, and darker hollows where water stood
+      for (let k = 0; k < 14; k++) {
+        const x = h(k, 21) * N, y = h(k, 22) * N, r = 6 + h(k, 23) * 10;
+        wrap((X, Y) => {
+          g.fillStyle = 'rgba(90,66,40,0.10)';
+          g.beginPath();
+          g.ellipse(X, Y, r, r * 0.6, h(k, 24) * 3, 0, Math.PI * 2);
+          g.fill();
+        }, x, y, r);
+      }
+      for (let k = 0; k < 70; k++) {
+        const x = h(k, 31) * N, y = h(k, 32) * N, r = 0.8 + h(k, 33) * 1.8, t = 150 + h(k, 34) * 60;
+        wrap((X, Y) => {
+          g.fillStyle = 'rgba(50,36,22,0.45)';
+          g.beginPath();
+          g.ellipse(X + r * 0.35, Y + r * 0.4, r, r * 0.75, 0, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = `rgb(${t},${t - 8},${t - 22})`;
+          g.beginPath();
+          g.ellipse(X, Y, r, r * 0.75, 0, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = 'rgba(255,248,230,0.35)';
+          g.beginPath();
+          g.ellipse(X - r * 0.3, Y - r * 0.3, r * 0.4, r * 0.3, 0, 0, Math.PI * 2);
+          g.fill();
+        }, x, y, r + 1);
+      }
+    } else {
+      // setts in rows, each row half a stone along from the last, every stone its own shade, rounded and lit
+      const rows = 8, cols = 6, rh = N / rows, cw = N / cols;
+      for (let ry = 0; ry < rows; ry++)
+        for (let cx = 0; cx < cols; cx++) {
+          const k = ry * cols + cx, x = (cx + (ry & 1) * 0.5) * cw + (h(k, 41) - 0.5) * 2, y = ry * rh + (h(k, 42) - 0.5) * 1.5;
+          const w = cw - 2.2 - h(k, 43) * 1.5, hh = rh - 2.2 - h(k, 44) * 1.2, t = 128 + h(k, 45) * 44, warm = h(k, 46) * 14;
+          wrap((X, Y) => {
+            const rr = Math.min(w, hh) * 0.35;
+            const rr2 = (dx, dy, ww, h2) => {
+              g.beginPath();
+              g.roundRect(X + dx, Y + dy, ww, h2, rr);
+              g.fill();
+            };
+            g.fillStyle = 'rgba(30,26,22,0.5)';
+            rr2(1.2, 1.4, w, hh);
+            g.fillStyle = `rgb(${t + warm},${t + warm * 0.5},${t - 6})`;
+            rr2(0, 0, w, hh);
+            g.fillStyle = 'rgba(255,250,235,0.16)';
+            rr2(0.6, 0.6, w * 0.7, hh * 0.45);
+            g.fillStyle = 'rgba(0,0,0,0.08)';
+            rr2(w * 0.35, hh * 0.55, w * 0.62, hh * 0.42);
+          }, x, y, Math.max(cw, rh) + 2);
+        }
+    }
+    const pat = { c, pat: null, of: null };
+    roadTexC[kind] = pat;
+    return pat;
+  }
+  // the pattern for this canvas, fixed to the world at the current camera (screen space, s px a tile)
+  function roadPattern(kind, s, world1) {
+    const t = roadTexture(kind);
+    if (!t.pat || t.of !== ctx) {
+      t.pat = ctx.createPattern(t.c, 'repeat');
+      t.of = ctx;
+    }
+    const k = ROAD_TEX[kind] / 128;
+    t.pat.setTransform(world1 ? new DOMMatrix([k, 0, 0, k, 0, 0]) : new DOMMatrix([k * s, 0, 0, k * s, sx(0), sy(0)]));
+    return t.pat;
+  }
+  // A dirt road or street of width w px along the path already built by mk(): a soft worn shoulder, a ragged
+  // edge, the trodden surface, two wheel ruts and a paler crown between them (a grass strip on country roads).
+  function dirtWay(mk, w, s, grassy) {
+    const fine = s >= 10;
+    const stroke = (style, lw, dash) => {
+      ctx.setLineDash(dash || []);
+      ctx.strokeStyle = style;
+      ctx.lineWidth = lw;
+      mk();
+      ctx.stroke();
+    };
+    stroke('rgba(96,74,46,0.32)', w * 1.22);
+    if (fine) stroke('rgba(128,100,64,0.55)', w * 1.06, [s * 0.11, s * 0.07, s * 0.05, s * 0.13]);
+    stroke(fine ? roadPattern('dirt', s) : 'rgb(166,136,96)', w * 0.96);
+    if (!fine) return ctx.setLineDash([]);
+    stroke('rgba(74,54,32,0.34)', w * 0.7);
+    stroke(roadPattern('dirt', s), w * 0.56);
+    stroke(grassy ? 'rgba(104,128,64,0.35)' : 'rgba(255,238,205,0.1)', w * (grassy ? 0.16 : 0.3));
+    ctx.setLineDash([]);
+  }
+  // a cobbled way: kerb stones each side, the setts, a shallow gutter down the middle
+  function pavedWay(mk, w, s) {
+    const stroke = (style, lw) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = lw;
+      mk();
+      ctx.stroke();
+    };
+    stroke('rgba(70,62,52,0.4)', w * 1.16);
+    stroke('#6a6356', w * 1.02);
+    stroke(s >= 10 ? roadPattern('setts', s) : '#aaa290', w * 0.9);
+    if (s >= 10) stroke('rgba(40,34,28,0.22)', Math.max(1, w * 0.06));
+  }
+
   function drawRoads(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -5127,10 +5399,17 @@ const TribeMap = (() => {
       };
       // the stretch not yet built is only drawn where feet have worn it (see drawLanes)
       for (const [a, b] of runs || [[0, 1]]) {
-        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
-        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
-        seg(a, Math.min(b, r.p), Math.max(2.4, s * 0.5), '#6a6458');
-        seg(a, Math.min(b, r.p), Math.max(1.4, s * 0.34), '#bdb6a4');
+        if (s < 6) {
+          seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
+          seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
+          seg(a, Math.min(b, r.p), Math.max(2.4, s * 0.5), '#6a6458');
+          seg(a, Math.min(b, r.p), Math.max(1.4, s * 0.34), '#bdb6a4');
+          continue;
+        }
+        // up close: a rutted dirt road with grass down the middle, and cobbles where it is paved
+        const da = Math.max(a, r.p), db = Math.min(b, r.f);
+        if (db > da) dirtWay(() => along(da, db), s * 0.5, s, true);
+        if (Math.min(b, r.p) > a) pavedWay(() => along(a, Math.min(b, r.p)), s * 0.46, s);
       }
       ctx.setLineDash([]);
     }
@@ -5262,14 +5541,19 @@ const TribeMap = (() => {
           const list = runs.filter((r) => r.lv === lv && r.wide === wide);
           if (!list.length) continue;
           const k = STREET_HW[wide ? 1 : 0] * 2; // streets about as wide as a house front, main streets a little more
-          ctx.strokeStyle = LOOK[lv][0];
-          ctx.lineWidth = Math.max(1.5, s * 1.0 * k);
-          path(list);
-          ctx.stroke();
-          ctx.strokeStyle = LOOK[lv][1];
-          ctx.lineWidth = Math.max(1, s * 0.8 * k);
-          path(list);
-          ctx.stroke();
+          if (s >= 6) {
+            if (lv === 1) dirtWay(() => path(list), s * 0.86 * k, s, false);
+            else pavedWay(() => path(list), s * 0.86 * k, s);
+          } else {
+            ctx.strokeStyle = LOOK[lv][0];
+            ctx.lineWidth = Math.max(1.5, s * 1.0 * k);
+            path(list);
+            ctx.stroke();
+            ctx.strokeStyle = LOOK[lv][1];
+            ctx.lineWidth = Math.max(1, s * 0.8 * k);
+            path(list);
+            ctx.stroke();
+          }
           if (snowNow > 0.02) {
             // trodden snow and slush down the street, the ruts darker
             ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`;
@@ -5287,7 +5571,21 @@ const TribeMap = (() => {
       }
       // the square
       const sqLv = runs.square;
-      if (sqLv) {
+      if (sqLv && s >= 6) {
+        // the square: trodden earth worn darker toward the middle, or setts laid in rings, with a kerb
+        const R0 = s * pl.sq;
+        circle(x, y, R0 + s * 0.3, sqLv === 2 ? 'rgba(70,62,52,0.4)' : 'rgba(96,74,46,0.3)');
+        circle(x, y, R0 + s * 0.1, sqLv === 2 ? '#6a6356' : 'rgba(128,100,64,0.6)');
+        circle(x, y, R0, roadPattern(sqLv === 2 ? 'setts' : 'dirt', s));
+        if (sqLv === 1) {
+          const g = ctx.createRadialGradient(x, y, 0, x, y, R0);
+          g.addColorStop(0, 'rgba(70,50,30,0.16)');
+          g.addColorStop(0.7, 'rgba(70,50,30,0.04)');
+          g.addColorStop(1, 'rgba(70,50,30,0.12)');
+          circle(x, y, R0, g);
+        }
+        if (snowNow > 0.02) circle(x, y, R0, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
+      } else if (sqLv) {
         circle(x, y, s * (pl.sq + 0.2), LOOK[sqLv][0]);
         circle(x, y, s * pl.sq, LOOK[sqLv][1]);
         if (snowNow > 0.02) circle(x, y, s * pl.sq, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
@@ -5301,7 +5599,7 @@ const TribeMap = (() => {
         ctx.setLineDash([]);
       }
       if (sqLv === 2 && s > 10) {
-        ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+        ctx.strokeStyle = 'rgba(0,0,0,0.07)';
         ctx.lineWidth = 1;
         for (let r = 0.6; r < pl.sq; r += 0.5) {
           ctx.beginPath();
@@ -6668,11 +6966,16 @@ const TribeMap = (() => {
       ctx.lineWidth = Math.max(min, WEAR_W[l] * 1.35);
       ctx.stroke(wearPaths[l]);
     }
+    const tex = s >= 10 && w < 0.5 ? roadPattern('dirt', s, true) : null;
     for (let l = 1; l <= 4; l++) {
-      ctx.strokeStyle = `rgba(${col([168, 140, 98], [176, 170, 160])},${WEAR_A[l] * fade})`;
+      if (tex) {
+        ctx.globalAlpha = Math.min(1, WEAR_A[l] * 1.25) * fade;
+        ctx.strokeStyle = tex;
+      } else ctx.strokeStyle = `rgba(${col([168, 140, 98], [176, 170, 160])},${WEAR_A[l] * fade})`;
       ctx.lineWidth = Math.max(min * 0.7, WEAR_W[l]);
       ctx.stroke(wearPaths[l]);
     }
+    ctx.globalAlpha = 1;
     ctx.restore();
   }
 
