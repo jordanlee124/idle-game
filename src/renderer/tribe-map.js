@@ -3688,11 +3688,12 @@ const TribeMap = (() => {
 
   // Inside a town the ground between the streets is not left wild: the backs of the blocks are kitchen
   // gardens, orchards and paddocks. Painted once per town into its own small canvas.
-  const croftCache = new Map();
+  const croftCache = new Map(), CK = 8; // a town's plots, in pieces of CK tiles
+  let croftScratch = null;
   // painted at about the pixels a tile it is shown at (so the rows and trees stay sharp up close), and in the season
   function croftPx(s) {
     const want = s * dpr;
-    return want >= 34 ? 48 : want >= 20 ? 32 : want >= 13 ? 20 : 12;
+    return want >= 46 ? 64 : want >= 34 ? 48 : want >= 20 ? 32 : want >= 13 ? 20 : 12;
   }
   let croftBuiltAt = -1;
   // one garden plant seen from above: a shadow, n leaves round the middle in the row's green, the top ones lit
@@ -3729,15 +3730,16 @@ const TribeMap = (() => {
     const mine = snap.buildings.filter((b) => b.settle === st.id);
     const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
     const R = Math.ceil(pl.R + 1), x0 = Math.floor(st.x) - R, y0 = Math.floor(st.y) - R, n = R * 2 + 1;
-    // kept to about a million pixels: past that the browser draws the picture far more slowly every frame
-    const CP = Math.min(want, Math.max(12, Math.floor(640 / n)));
+    // painted whole into a scratch picture, then cut into pieces of CK tiles that are drawn each frame (one big
+    // picture drawn every frame was slow past about a million pixels; small pieces keep it sharp up close)
+    const CP = Math.min(want, Math.max(12, Math.floor(2560 / n)));
     const key = `${pl.key}|${mine.length}|${mine.filter((b) => b.yard).length}|${(fit.sets.get(st.id) || {}).ver}|${CP}|${detailSK}|${snap.season}`;
     const hit = croftCache.get(st.id);
     if (hit && hit.key === key) return hit;
     // one town repainted a frame, the others shown as they were until their turn
     if (hit && croftBuiltAt === detailFrame) return hit;
     croftBuiltAt = detailFrame;
-    const c = (hit && hit.c.width === n * CP && hit.c) || document.createElement('canvas');
+    const c = croftScratch || (croftScratch = document.createElement('canvas'));
     c.width = c.height = n * CP;
     const g = c.getContext('2d');
     const taken = new Set();
@@ -3894,7 +3896,18 @@ const TribeMap = (() => {
         }
       }
     }
-    const out = { key, c, x0, y0, n, P: CP };
+    // cut into pieces (one pixel over each edge, so no seam shows between them when scaled)
+    const nk = Math.ceil(n / CK), parts = [], old = hit && hit.P === CP && hit.nk === nk ? hit.parts : null;
+    for (let k = 0; k < nk * nk; k++) {
+      const kx = k % nk, ky = Math.floor(k / nk), w = Math.min(CK, n - kx * CK) * CP, hh = Math.min(CK, n - ky * CK) * CP;
+      const pc = (old && old[k]) || document.createElement('canvas');
+      pc.width = w + 1;
+      pc.height = hh + 1;
+      pc.getContext('2d').drawImage(c, kx * CK * CP, ky * CK * CP, w + 1, hh + 1, 0, 0, w + 1, hh + 1);
+      parts.push(pc);
+    }
+    c.width = c.height = 1;
+    const out = { key, parts, nk, x0, y0, n, P: CP };
     croftCache.set(st.id, out);
     return out;
   }
@@ -3909,13 +3922,15 @@ const TribeMap = (() => {
       if (!pl || !st.pop) continue;
       const x = sx(st.x), y = sy(st.y), R = (pl.R + 2) * s;
       if (x < -R || y < -R || x > W + R || y > H + R) continue;
-      const cr = croftsOf(st, pl, croftPx(s)), CP = cr.P;
+      const cr = croftsOf(st, pl, croftPx(s)), CP = cr.P, k1 = s / CP;
       ctx.imageSmoothingEnabled = true;
-      // only the part on screen (a big town's plots, sharp up close, are a large picture)
-      const tx0 = Math.max(cr.x0, Math.floor(cam.x - W / 2 / s)), ty0 = Math.max(cr.y0, Math.floor(cam.y - H / 2 / s));
-      const tx1 = Math.min(cr.x0 + cr.n, Math.ceil(cam.x + W / 2 / s) + 1), ty1 = Math.min(cr.y0 + cr.n, Math.ceil(cam.y + H / 2 / s) + 1);
-      if (tx1 <= tx0 || ty1 <= ty0) continue;
-      ctx.drawImage(cr.c, (tx0 - cr.x0) * CP, (ty0 - cr.y0) * CP, (tx1 - tx0) * CP, (ty1 - ty0) * CP, sx(tx0), sy(ty0), (tx1 - tx0) * s, (ty1 - ty0) * s);
+      // only the pieces on screen
+      const vx0 = cam.x - W / 2 / s, vy0 = cam.y - H / 2 / s, vx1 = cam.x + W / 2 / s, vy1 = cam.y + H / 2 / s;
+      for (let k = 0; k < cr.parts.length; k++) {
+        const pc = cr.parts[k], tx = cr.x0 + (k % cr.nk) * CK, ty = cr.y0 + Math.floor(k / cr.nk) * CK;
+        if (tx > vx1 || ty > vy1 || tx + CK < vx0 || ty + CK < vy0) continue;
+        ctx.drawImage(pc, sx(tx), sy(ty), pc.width * k1, pc.height * k1);
+      }
     }
   }
 
@@ -4543,18 +4558,176 @@ const TribeMap = (() => {
       }
       return;
     }
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2;
-      circle(fx + Math.cos(a) * s * 0.55, fy + Math.sin(a) * s * 0.55, s * 0.14, '#6e6a62');
-    }
     const f = 0.8 + 0.2 * Math.sin(t * 11) * Math.sin(t * 7.3);
-    ctx.save();
-    ctx.shadowColor = '#ff9a3a';
-    ctx.shadowBlur = s * (night ? 2 : 0.8);
-    circle(fx, fy, s * 0.38 * f, '#ff7a2a');
-    circle(fx, fy - s * 0.05, s * 0.22 * f, '#ffc04a');
-    ctx.restore();
+    if (s < 12) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        circle(fx + Math.cos(a) * s * 0.55, fy + Math.sin(a) * s * 0.55, s * 0.14, '#6e6a62');
+      }
+      ctx.save();
+      ctx.shadowColor = '#ff9a3a';
+      ctx.shadowBlur = s * (night ? 2 : 0.8);
+      circle(fx, fy, s * 0.38 * f, '#ff7a2a');
+      circle(fx, fy - s * 0.05, s * 0.22 * f, '#ffc04a');
+      ctx.restore();
+    } else drawFireRing(st, fx, fy, s, t, f, night);
     if (Math.random() < 0.3) sparks.push({ x: st.x + (Math.random() - 0.5) * 0.3, y: st.y, life: 0 });
+  }
+  // Up close the town fire is a real hearth: log benches round it where a square has room, a bed of ash, a ring
+  // of fieldstones (each its own shape, lit from the top left, capped with snow in winter), logs laid crossways
+  // and charred at the ends, glowing embers, and flames as flickering tongues leaning with the wind.
+  // the still parts of a hearth (benches, ash, stones, logs), painted once per zoom step and snow, then stamped
+  const hearthPics = new Map();
+  function hearthPic(st, s) {
+    const S = Math.pow(2, Math.round(Math.log2(s * dpr) * 4) / 4), sn = Math.round(snowNow * 8) / 8, pl = st.plan, big = pl && pl.sq >= 1.7;
+    const key = `${S}|${sn}|${big ? 1 : 0}`, hit = hearthPics.get(st.id);
+    if (hit && hit.key === key) return hit;
+    const R = big ? 2.2 : 0.95, n = Math.ceil(R * 2 * S) + 2;
+    const c = (hit && hit.c.width === n && hit.c) || document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d');
+    paintHearth(g, st, n / 2, n / 2, S, sn, big);
+    const out = { key, c, n, S };
+    hearthPics.set(st.id, out);
+    return out;
+  }
+  function paintHearth(g, st, fx, fy, s, snow, big) {
+    const id = st.id * 131;
+    if (big) {
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.75 + (h(id, 1) - 0.5) * 0.4, r = s * 1.45;
+        g.save();
+        g.translate(fx + Math.cos(a) * r, fy + Math.sin(a) * r);
+        g.rotate(a + Math.PI / 2);
+        const L = s * 0.95, Wd = s * 0.2;
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.beginPath();
+        g.roundRect(-L / 2 + s * 0.05, -Wd / 2 + s * 0.08, L, Wd, Wd / 2);
+        g.fill();
+        g.fillStyle = '#7a5a38';
+        g.beginPath();
+        g.roundRect(-L / 2, -Wd / 2, L, Wd, Wd / 2);
+        g.fill();
+        g.fillStyle = 'rgba(255,230,190,0.22)';
+        g.fillRect(-L / 2 + Wd * 0.3, -Wd * 0.38, L - Wd * 0.6, Wd * 0.22);
+        g.fillStyle = '#b08e62'; // the sawn ends
+        for (const e of [-1, 1]) {
+          g.beginPath();
+          g.ellipse((e * (L - Wd * 0.3)) / 2, 0, Wd * 0.15, Wd * 0.45, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+        if (snow > 0.05) {
+          g.fillStyle = `rgba(240,244,250,${Math.min(0.9, snow)})`;
+          g.beginPath();
+          g.roundRect(-L / 2 + Wd * 0.2, -Wd * 0.45, L - Wd * 0.4, Wd * 0.45, Wd * 0.2);
+          g.fill();
+        }
+        g.restore();
+      }
+    }
+    // the bed of ash, wider than the ring
+    const ash = g.createRadialGradient(fx, fy, 0, fx, fy, s * 0.85);
+    ash.addColorStop(0, 'rgba(48,42,38,0.85)');
+    ash.addColorStop(0.55, 'rgba(90,84,78,0.55)');
+    ash.addColorStop(1, 'rgba(110,104,96,0)');
+    g.fillStyle = ash;
+    g.beginPath();
+    g.arc(fx, fy, s * 0.85, 0, Math.PI * 2);
+    g.fill();
+    // the stones
+    const n = 11;
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + h(id, 10 + k) * 0.25, r = s * (0.56 + (h(id, 30 + k) - 0.5) * 0.06);
+      const X = fx + Math.cos(a) * r, Y = fy + Math.sin(a) * r, z = s * (0.12 + h(id, 50 + k) * 0.06), tone = 96 + h(id, 70 + k) * 40;
+      const blob = (ox, oy, zz) => {
+        g.beginPath();
+        for (let j = 0; j < 7; j++) {
+          const b = (j / 7) * Math.PI * 2, q = zz * (0.8 + h(id + k, 90 + j) * 0.35);
+          const px = X + ox + Math.cos(b) * q, py = Y + oy + Math.sin(b) * q * 0.85;
+          if (j) g.lineTo(px, py);
+          else g.moveTo(px, py);
+        }
+        g.closePath();
+        g.fill();
+      };
+      g.fillStyle = 'rgba(0,0,0,0.3)';
+      blob(z * 0.3, z * 0.4, z);
+      g.fillStyle = `rgb(${tone},${tone - 4},${tone - 10})`;
+      blob(0, 0, z);
+      g.fillStyle = snow > 0.05 ? `rgba(240,244,250,${Math.min(0.9, snow)})` : 'rgba(255,250,236,0.25)';
+      blob(-z * 0.22, -z * 0.25, z * 0.55);
+      // the side toward the fire scorched
+      g.fillStyle = 'rgba(30,24,20,0.3)';
+      blob(-Math.cos(a) * z * 0.3, -Math.sin(a) * z * 0.3, z * 0.55);
+    }
+    // logs laid crossways, charred toward the middle
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI + h(id, 120 + k) * 0.5, L = s * 0.62, Wd = s * 0.1;
+      g.save();
+      g.translate(fx, fy);
+      g.rotate(a);
+      const lg = g.createLinearGradient(-L / 2, 0, L / 2, 0);
+      lg.addColorStop(0, '#6e5034');
+      lg.addColorStop(0.3, '#2a2220');
+      lg.addColorStop(0.7, '#2a2220');
+      lg.addColorStop(1, '#6e5034');
+      g.fillStyle = lg;
+      g.beginPath();
+      g.roundRect(-L / 2, -Wd / 2, L, Wd, Wd / 2);
+      g.fill();
+      g.restore();
+    }
+  }
+  function drawFireRing(st, fx, fy, s, t, f, night) {
+    const id = st.id * 131;
+    if (night) {
+      // firelight thrown on the ground round about
+      const gl = ctx.createRadialGradient(fx, fy, s * 0.3, fx, fy, s * 2.4);
+      gl.addColorStop(0, `rgba(255,150,60,${0.42 * f})`);
+      gl.addColorStop(0.5, `rgba(255,120,40,${0.16 * f})`);
+      gl.addColorStop(1, 'rgba(255,110,30,0)');
+      circle(fx, fy, s * 2.4, gl);
+    }
+    const hp = hearthPic(st, s), k = s / hp.S;
+    ctx.drawImage(hp.c, fx - (hp.n / 2) * k, fy - (hp.n / 2) * k, hp.n * k, hp.n * k);
+    // embers
+    ctx.save();
+    // (in two batches, brighter and dimmer, so it stays a couple of fills)
+    for (const hot of [0, 1]) {
+      ctx.fillStyle = hot ? 'rgba(255,190,70,0.95)' : 'rgba(230,80,30,0.8)';
+      ctx.beginPath();
+      for (let k = 0; k < 14; k++) {
+        const glow = 0.5 + 0.5 * Math.sin(t * (2 + h(id, 180 + k) * 3) + k);
+        if ((glow > 0.5 ? 1 : 0) !== hot) continue;
+        const a = h(id, 140 + k) * 6.283, r = s * 0.28 * Math.sqrt(h(id, 160 + k)), X = fx + Math.cos(a) * r, Y = fy + Math.sin(a) * r, z = s * 0.025 + glow * s * 0.012;
+        ctx.moveTo(X + z, Y);
+        ctx.arc(X, Y, z, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    // flames: tongues leaning with the wind, red outside, yellow at the heart, over a soft glow
+    const gw = ctx.createRadialGradient(fx, fy - s * 0.1, 0, fx, fy - s * 0.1, s * (night ? 1.1 : 0.6));
+    gw.addColorStop(0, `rgba(255,170,70,${(night ? 0.55 : 0.3) * f})`);
+    gw.addColorStop(1, 'rgba(255,140,50,0)');
+    circle(fx, fy - s * 0.1, s * (night ? 1.1 : 0.6), gw);
+    const lean = 0.25 + 0.1 * Math.sin(t * 1.7);
+    const tongue = (k, size, col) => {
+      const ph = t * (7 + k * 1.3) + k * 2.1, a = (k / 5) * Math.PI * 2 + h(id, 200 + k), r = s * 0.1;
+      const bx = fx + Math.cos(a) * r, by = fy + Math.sin(a) * r * 0.8;
+      const hgt = s * size * (0.85 + 0.25 * Math.sin(ph)) * f, wd = s * size * 0.38;
+      const tx = bx + hgt * lean + Math.sin(ph * 1.3) * wd * 0.3, ty = by - hgt;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(bx - wd, by);
+      ctx.quadraticCurveTo(bx - wd * 0.9, by - hgt * 0.55, tx, ty);
+      ctx.quadraticCurveTo(bx + wd * 0.9, by - hgt * 0.5, bx + wd, by);
+      ctx.arc(bx, by, wd, 0, Math.PI);
+      ctx.fill();
+    };
+    for (let k = 0; k < 5; k++) tongue(k, 0.42, 'rgba(232,84,30,0.9)');
+    for (let k = 0; k < 4; k++) tongue(k + 7, 0.3, 'rgba(255,160,50,0.95)');
+    for (let k = 0; k < 3; k++) tongue(k + 13, 0.17, 'rgba(255,236,150,0.95)');
+    ctx.restore();
   }
   let sparks = [];
 
@@ -5557,17 +5730,29 @@ const TribeMap = (() => {
             ctx.stroke();
           }
           if (snowNow > 0.02) {
-            // trodden snow and slush down the street, the ruts darker
-            ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.6, snowNow * 0.7)})`;
-            ctx.lineWidth = Math.max(1, s * 0.8 * k);
-            path(list);
-            ctx.stroke();
-            ctx.strokeStyle = `rgba(150,136,118,${snowNow * 0.45})`;
-            ctx.lineWidth = Math.max(0.6, s * 0.06);
-            ctx.setLineDash([s * 0.5, s * 0.3]);
-            path(list);
-            ctx.stroke();
-            ctx.setLineDash([]);
+            // snow on the street: banked up white along the sides, packed and greyer where feet and carts go,
+            // two ruts churned to brown slush, and the setts or earth showing through here and there
+            const sw = s * 0.86 * k, a = Math.min(1, snowNow * 1.15);
+            const st2 = (style, lw) => {
+              ctx.strokeStyle = style;
+              ctx.lineWidth = lw;
+              path(list);
+              ctx.stroke();
+            };
+            if (s >= 6) {
+              st2(`rgba(246,248,252,${0.85 * a})`, sw * 1.18);
+              st2(`rgba(212,214,216,${0.72 * a})`, sw * 0.92);
+              st2(`rgba(128,108,84,${0.5 * a})`, sw * 0.64);
+              st2(`rgba(214,214,212,${0.66 * a})`, sw * 0.5);
+              if (s >= 14) {
+                // slush down the middle where hooves go, broken up
+                ctx.setLineDash([s * 0.6, s * 0.35, s * 0.25, s * 0.5]);
+                st2(`rgba(150,132,110,${0.28 * a})`, sw * 0.16);
+                ctx.setLineDash([]);
+              }
+            } else {
+              st2(`rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`, Math.max(1, s * 0.8 * k));
+            }
           }
         }
       }
@@ -5586,7 +5771,16 @@ const TribeMap = (() => {
           g.addColorStop(1, 'rgba(70,50,30,0.12)');
           circle(x, y, R0, g);
         }
-        if (snowNow > 0.02) circle(x, y, R0, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
+        if (snowNow > 0.02) {
+          // the square under snow: drifted white round the edge, trodden grey and slushy toward the fire
+          const a = Math.min(1, snowNow * 1.15);
+          const g = ctx.createRadialGradient(x, y, 0, x, y, R0 + s * 0.3);
+          g.addColorStop(0, `rgba(150,134,114,${0.6 * a})`);
+          g.addColorStop(0.3, `rgba(196,194,190,${0.7 * a})`);
+          g.addColorStop(0.8, `rgba(220,222,226,${0.78 * a})`);
+          g.addColorStop(1, `rgba(244,246,250,${0.9 * a})`);
+          circle(x, y, R0 + s * 0.3, g);
+        }
       } else if (sqLv) {
         circle(x, y, s * (pl.sq + 0.2), LOOK[sqLv][0]);
         circle(x, y, s * pl.sq, LOOK[sqLv][1]);
