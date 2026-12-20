@@ -7011,10 +7011,13 @@ const TribeMap = (() => {
           ctx.lineTo(hx + s * 0.4, hy - s * 0.7);
           ctx.stroke();
           const dgx = sx(px - dx * tail + Math.sin(t * 3) * 0.8 * -dy), dgy = sy(py - dy * tail + Math.sin(t * 3) * 0.8 * dx);
-          ctx.fillStyle = '#3a3028';
-          ctx.beginPath();
-          ctx.ellipse(dgx, dgy, s * 0.28, s * 0.12, Math.atan2(dy, dx), 0, Math.PI * 2);
-          ctx.fill();
+          if (!window.__oldBeasts) drawAnimal('dog', st.id & 1, dgx, dgy, s, Math.atan2(dy, dx) + Math.cos(t * 3) * 0.6, true, t * 1.4, false, false);
+          else {
+            ctx.fillStyle = '#3a3028';
+            ctx.beginPath();
+            ctx.ellipse(dgx, dgy, s * 0.28, s * 0.12, Math.atan2(dy, dx), 0, Math.PI * 2);
+            ctx.fill();
+          }
         } else {
           ctx.fillStyle = '#c9a640';
           ctx.fillRect(hx - 1.5, hy - 1.5, 3, 3);
@@ -7035,6 +7038,13 @@ const TribeMap = (() => {
         if (s < CLOSE * 0.6) {
           ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
           ctx.fillRect(x - 1, y - 1, 2, 2);
+          continue;
+        }
+        if (!window.__oldBeasts) {
+          // grazing beasts face this way and that, turning slowly; on the drove road they face along it
+          const idk = st.id * 97 + k, heading = mv > 0.5 ? Math.atan2(dy, dx) + (h(idk, 86) - 0.5) * 0.5 : h(idk, 87) * Math.PI * 2 + Math.sin(t * 0.07 + k) * 0.8;
+          const coat = cow ? (st.id + (h(idk, 88) < 0.3 ? 1 : 0)) % 4 : h(idk, 88) < 0.06 ? 3 + (h(idk, 89) < 0.4 ? 1 : 0) : (h(idk, 89) * 3) | 0;
+          drawAnimal(cow ? 'cow' : 'sheep', coat, x, y, s, heading, mv > 0.5, t + k * 0.37, mv <= 0.5 && Math.sin(t * 0.4 + k * 2.3) > 0, false);
           continue;
         }
         const r = s * (cow ? 0.3 : 0.22), dir = mv > 0.5 ? (dx >= 0 ? 1 : -1) : Math.cos(ang + 1) > 0 ? 1 : -1;
@@ -7885,7 +7895,191 @@ const TribeMap = (() => {
     for (const k of wildDir.keys()) if (!wildCur.has(k)) wildDir.delete(k);
   }
   // a deer or a wild bull, side on, its legs going as it walks
+  // ---- animals seen from above: each kind painted once per coat, stride and zoom step, then turned to face the
+  // way it goes. Length 1 is the beast's body from rump to chest; the picture is 2 lengths across, centred.
+  const BEAST = {
+    sheep: { len: 0.5, wide: 0.34, h: 0.22 },
+    cow: { len: 0.74, wide: 0.46, h: 0.38 },
+    aurochs: { len: 0.9, wide: 0.54, h: 0.45 },
+    deer: { len: 0.6, wide: 0.36, h: 0.4 },
+    wolf: { len: 0.6, wide: 0.3, h: 0.24 },
+    dog: { len: 0.46, wide: 0.3, h: 0.18 },
+  };
+  const COATS = {
+    sheep: [['#e6dfcc', '#c8bea6', '#2e2824'], ['#ddd1b8', '#c0b292', '#3a302a'], ['#ebe6d8', '#d0c8b4', '#4a3c34'], ['#6e5a48', '#58473a', '#2a221c'], ['#3a3330', '#2a2522', '#1c1816']],
+    cow: [['#8a5a36', '#6e4428', '#3a2618'], ['#a8703e', '#8a5a30', '#4a3020'], ['#3e3430', '#2c2422', '#1a1614'], ['#d8cdb8', '#b8a88e', '#5a4030']],
+    aurochs: [['#33281f', '#241c16', '#140f0c']],
+    deer: [['#9a6a40', '#7e5232', '#4a3020']],
+    wolf: [['#6a655d', '#4e4a44', '#2a2826'], ['#7e766a', '#5e584e', '#2e2a26']],
+    dog: [['#4a3c30', '#3a2e24', '#1e1812'], ['#c8a070', '#a07c50', '#3a2c20']],
+  };
+  const beastPics = new Map();
+  let beastPicBytes = 0;
+  // frame: 0 standing, 1-4 the stride, 5 grazing (head down)
+  function beastPic(kind, coat, frame, stag, s) {
+    const B = BEAST[kind], sq = Math.pow(HOME_STEP, Math.ceil(Math.log(Math.max(4, s * dpr * B.len)) / Math.log(HOME_STEP)));
+    const key = kind + coat + '|' + frame + '|' + (stag ? 1 : 0) + '|' + sq.toFixed(1);
+    let e = beastPics.get(key);
+    if (e) return e;
+    const n = Math.max(6, Math.ceil(sq * 2));
+    const c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d');
+    g.setTransform(sq, 0, 0, sq, n / 2, n / 2);
+    paintBeast(g, kind, COATS[kind][coat % COATS[kind].length], frame, stag, sq, B);
+    e = { c, n };
+    if (beastPicBytes > 24e6) {
+      beastPics.clear();
+      beastPicBytes = 0;
+    }
+    beastPics.set(key, e);
+    beastPicBytes += n * n * 4;
+    return e;
+  }
+  function paintBeast(g, kind, [main, shade, dark], frame, stag, px1, B) {
+    const ell = (x, y, rx, ry, c, a = 0) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, Math.PI * 2); g.fill(); };
+    const w = B.wide / B.len; // body width for a length of 1
+    const ph = frame >= 1 && frame <= 4 ? ((frame - 1) / 4) * Math.PI * 2 : 0, st = frame >= 1 && frame <= 4 ? 0.16 : 0;
+    const graze = frame === 5, fine = px1 >= 18;
+    // legs, splayed a little past the flanks, diagonal pairs moving together
+    if (kind !== 'sheep' || fine) {
+      for (const [fx, sy, k] of [[0.32, 1, 0], [0.32, -1, 1], [-0.3, 1, 1], [-0.3, -1, 0]]) {
+        const sw = Math.sin(ph + k * Math.PI) * st;
+        ell(fx + sw, sy * w * 0.42, kind === 'cow' || kind === 'aurochs' ? 0.07 : 0.055, 0.045, dark);
+      }
+    }
+    // tail
+    g.strokeStyle = kind === 'deer' ? '#efe6d6' : shade;
+    g.lineWidth = kind === 'wolf' || kind === 'dog' ? 0.09 : 0.045;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(-0.46, 0);
+    if (kind === 'wolf' || kind === 'dog') g.quadraticCurveTo(-0.66, 0.06 + Math.sin(ph) * 0.05, -0.78, 0.02);
+    else g.lineTo(-0.58, Math.sin(ph) * 0.03);
+    g.stroke();
+    if (kind === 'deer') ell(-0.43, 0, 0.1, w * 0.3, '#efe6d6'); // the pale rump
+    // the body, rounded and lit from the top left
+    const grad = g.createRadialGradient(-0.12, -w * 0.22, 0.05, 0, 0, 0.6);
+    grad.addColorStop(0, main);
+    grad.addColorStop(1, shade);
+    if (kind === 'sheep') {
+      // a fleece: a lumpy rim of curls round a soft back
+      g.fillStyle = grad;
+      g.beginPath();
+      for (let k = 0; k < 20; k++) {
+        const a = (k / 20) * Math.PI * 2, rx = 0.42, ry = w * 0.44;
+        g.moveTo(Math.cos(a) * rx + 0.06, Math.sin(a) * ry);
+        g.arc(Math.cos(a) * rx, Math.sin(a) * ry, 0.06, 0, Math.PI * 2);
+      }
+      g.fill();
+      g.strokeStyle = 'rgba(60,48,36,0.4)'; // a grubby rim, so a flock still shows on snow
+      g.lineWidth = 0.03;
+      g.stroke();
+      ell(0, 0, 0.42, w * 0.44, main);
+      ell(-0.05, -w * 0.12, 0.3, w * 0.26, 'rgba(255,255,255,0.18)');
+      if (fine) {
+        g.fillStyle = 'rgba(0,0,0,0.07)';
+        for (let k = 0; k < 9; k++) {
+          g.beginPath();
+          g.arc(-0.3 + (k % 3) * 0.25 + ((k / 3) | 0) * 0.04, (((k / 3) | 0) - 1) * w * 0.28, 0.05, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    } else {
+      g.fillStyle = grad;
+      g.beginPath();
+      // chest broader than the rump; the deer and wolf slimmer at the waist
+      g.moveTo(-0.5, 0);
+      g.bezierCurveTo(-0.5, -w * 0.5, 0.15, -w * (kind === 'deer' || kind === 'wolf' ? 0.42 : 0.52), 0.48, -w * 0.3);
+      g.quadraticCurveTo(0.56, 0, 0.48, w * 0.3);
+      g.bezierCurveTo(0.15, w * (kind === 'deer' || kind === 'wolf' ? 0.42 : 0.52), -0.5, w * 0.5, -0.5, 0);
+      g.fill();
+      g.strokeStyle = 'rgba(20,14,10,0.35)'; // a soft dark rim, so the beast stands off the grass
+      g.lineWidth = 0.025;
+      g.stroke();
+      // the spine, and patches on the pied cattle
+      g.strokeStyle = 'rgba(0,0,0,0.14)';
+      g.lineWidth = 0.035;
+      g.beginPath();
+      g.moveTo(-0.42, 0);
+      g.lineTo(0.4, 0);
+      g.stroke();
+      if (kind === 'cow' && main === '#d8cdb8') {
+        ell(-0.15, -w * 0.18, 0.16, w * 0.2, '#4a3426', 0.4);
+        ell(0.22, w * 0.15, 0.12, w * 0.16, '#4a3426', -0.3);
+      }
+      if (kind === 'wolf' && fine) ell(0.05, 0, 0.3, w * 0.22, 'rgba(30,28,26,0.25)'); // the dark saddle
+    }
+    // the head, on its neck; lowered to the grass when grazing
+    const hx = graze ? 0.56 : kind === 'sheep' ? 0.56 : 0.6, hl = kind === 'sheep' ? 0.15 : kind === 'wolf' || kind === 'dog' ? 0.2 : kind === 'deer' ? 0.17 : 0.2;
+    const hw = kind === 'cow' || kind === 'aurochs' ? 0.13 : kind === 'sheep' ? 0.11 : 0.09;
+    if (kind !== 'sheep') ell(0.46, 0, 0.1, hw * 0.95, shade); // neck
+    ell(hx, 0, hl, hw, kind === 'sheep' ? dark : kind === 'deer' ? main : graze ? dark : shade);
+    if (kind === 'deer') ell(hx + hl * 0.85, 0, hl * 0.3, hw * 0.5, dark); // the dark muzzle
+    if (kind === 'wolf' || kind === 'dog') ell(hx + hl * 0.8, 0, hl * 0.45, hw * 0.5, dark); // muzzle
+    // ears
+    const ex = hx - hl * 0.45, ey = hw * (kind === 'sheep' ? 1.25 : 1.05);
+    if (kind === 'wolf') {
+      g.fillStyle = dark;
+      for (const sd of [1, -1]) { g.beginPath(); g.moveTo(ex + 0.05, sd * hw * 0.4); g.lineTo(ex - 0.06, sd * hw * 1.25); g.lineTo(ex - 0.04, sd * hw * 0.3); g.fill(); }
+    } else for (const sd of [1, -1]) ell(ex, sd * ey, kind === 'deer' ? 0.08 : 0.055, kind === 'deer' ? 0.045 : 0.03, kind === 'sheep' ? dark : shade, sd * 0.5);
+    // horns and antlers
+    g.lineCap = 'round';
+    if (kind === 'cow' || kind === 'aurochs') {
+      g.strokeStyle = kind === 'aurochs' ? '#e4dcc8' : '#d8ceb6';
+      g.lineWidth = kind === 'aurochs' ? 0.05 : 0.035;
+      const L = kind === 'aurochs' ? 0.26 : 0.14;
+      // out to the sides from the poll, the tips turning up and a little forward
+      for (const sd of [1, -1]) {
+        g.beginPath();
+        g.moveTo(hx - hl * 0.55, sd * hw * 0.5);
+        g.quadraticCurveTo(hx - hl * 0.75, sd * (hw + L * 0.9), hx - hl * 0.2 + L * 0.25, sd * (hw + L * 0.95));
+        g.stroke();
+      }
+    } else if (kind === 'deer' && stag) {
+      // antlers swept back and out over the neck, branching
+      g.strokeStyle = '#cdb88e';
+      g.lineWidth = 0.04;
+      for (const sd of [1, -1]) {
+        g.beginPath();
+        g.moveTo(hx - hl * 0.4, sd * hw * 0.5);
+        g.quadraticCurveTo(hx - 0.12, sd * 0.24, hx - 0.26, sd * 0.27);
+        g.moveTo(hx - 0.12, sd * 0.2);
+        g.lineTo(hx - 0.06, sd * 0.29);
+        g.moveTo(hx - 0.2, sd * 0.26);
+        g.lineTo(hx - 0.2, sd * 0.35);
+        g.stroke();
+      }
+    }
+    if (fine && kind !== 'sheep') {
+      // a catch of light along the back of the head
+      ell(hx - hl * 0.2, -hw * 0.35, hl * 0.5, hw * 0.25, 'rgba(255,255,255,0.12)');
+    }
+    g.lineCap = 'butt';
+  }
+  // draw one beast at screen x, y facing ang (radians); stride from its own clock
+  function drawAnimal(kind, coat, x, y, s, ang, moving, clock, graze, stag) {
+    const B = BEAST[kind];
+    const frame = moving ? 1 + (Math.floor(clock * (kind === 'wolf' || kind === 'dog' ? 10 : 6)) & 3) : graze ? 5 : 0;
+    const e = beastPic(kind, coat, frame, stag, s), L = B.len * s, sz = L * 2;
+    if (!glOn) {
+      ctx.fillStyle = 'rgba(0,0,0,0.2)';
+      ctx.beginPath();
+      ctx.ellipse(x + L * 0.12, y + L * 0.18, L * 0.52, L * 0.32, ang, 0, Math.PI * 2);
+      ctx.fill();
+    } else maskStamp((m) => { m.beginPath(); m.ellipse(x, y, L * 0.45, B.wide * s * 0.45, ang, 0, Math.PI * 2); m.fill(); }, B.h);
+    const ca = Math.cos(ang), sa = Math.sin(ang);
+    ctx.save();
+    ctx.transform(ca, sa, -sa, ca, x, y);
+    ctx.drawImage(e.c, -sz / 2, -sz / 2, sz, sz);
+    ctx.restore();
+  }
+
   function drawBeast(x, y, s, face, kind, walk, stag) {
+    if (s >= 6 && !window.__oldBeasts) {
+      drawAnimal(kind ? 'aurochs' : 'deer', 0, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
+      return;
+    }
     const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
     circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
     const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
@@ -7937,6 +8131,10 @@ const TribeMap = (() => {
     }
   }
   function drawWolf(x, y, s, dir) {
+    if (s >= 6 && !window.__oldBeasts) {
+      drawAnimal('wolf', (x * 7) & 1, x, y, s, dir > 0 ? 0.15 * Math.sin(x) : Math.PI + 0.15 * Math.sin(x), true, performance.now() / 1000 + x * 0.01, false, false);
+      return;
+    }
     circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
     ctx.fillStyle = '#5d5953';
     ctx.beginPath();
