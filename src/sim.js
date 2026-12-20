@@ -1336,6 +1336,21 @@ function regionAt(s, x, y) {
 const canBoat = (c) => !!(c && c.techs.canoes);
 // The banks: land split by every river and lake, fords included (a bridge joins them).
 const FAR_EAT = 10; // tiles from the camp beyond which the hungry feed themselves
+const MARCH_EAT = 15; // how hungry someone far from home gets before they eat from their bag or ask at a village
+const ROAD_HOST = 12; // how far off the way a village of their own people may be for a traveller to ask there
+// the nearest village of the traveller's own people, near the road, with food to spare
+function roadHost(s, p, kx) {
+  let best = null, bd = ROAD_HOST;
+  for (const t of s.settlements) {
+    if (!t.pop || t.clan !== kx.id || t.food < 2) continue;
+    const d = Math.hypot(t.x - p.x, t.y - p.y);
+    if (d < bd) {
+      bd = d;
+      best = t;
+    }
+  }
+  return best;
+}
 const FAR_BANK = 0.15; // the least that what lies on a far bank counts for, to a camp or a village, when the way round is long
 const bankCache = new WeakMap();
 function banks(s) {
@@ -1815,7 +1830,7 @@ const JOBS = {
   gatherer: { tasks: ['forage'], ok: () => true, food: true },
   hunter: { tasks: ['hunt'], ok: (c) => canHunt(c), food: true },
   fisher: { tasks: ['fish'], ok: (c) => !!c.techs.fishing, food: true },
-  farmer: { tasks: ['till', 'farm'], ok: (c, st) => !!c.techs.farming && !st.nomad, food: true },
+  farmer: { tasks: ['till', 'farm', 'hoe'], ok: (c, st) => !!c.techs.farming && !st.nomad, food: true },
   herder: { tasks: ['herd'], ok: (c, st) => !!c.techs.husbandry && !st.nomad, food: true },
   forester: { tasks: ['chop', 'plant'], ok: () => true },
   builder: { tasks: ['haul', 'build', 'mend'], ok: (c, st) => !!c.techs.shelter && !st.nomad },
@@ -2031,6 +2046,10 @@ function assignJobs(s) {
 // fields when the stores run low, a place with people to house always has a builder, and the number
 // of priests and healers is set by the shrines and the sick.
 const CRAFT = new Set(['toolmaker', 'tailor', 'potter', 'healer', 'miner']);
+const GLUT_TRADES = new Set(['tailor', 'potter', 'toolmaker']); // trades that give up workers when their goods lie unsold
+const GLUT_LEAVE = +(process.env.GLUT_LEAVE || 0.03); // the share of a place's grown people who may leave a crowded trade in a day
+const TRADE_ROOM = +(process.env.TRADE_ROOM || 2); // a trade holds up to this many times the hands its work wants (pay sorts out the rest)
+const tradeRoom = (want, j) => Math.max(1, Math.ceil((want[j] || 0) * TRADE_ROOM));
 const GOOD_OF = { gatherer: 'food', hunter: 'food', fisher: 'food', farmer: 'food', herder: 'food', forester: 'wood', toolmaker: 'tools', tailor: 'clothes', potter: 'pots', miner: 'ore' };
 function payOf(s, st, c, adults) {
   const sum = {}, n = {};
@@ -2085,7 +2104,7 @@ function marketJobs(s, st, c, adults, want, have, give) {
     if (p.job) continue;
     const par = byId(s, p.sex === 'm' ? p.father : p.mother) || byId(s, p.father) || byId(s, p.mother);
     const b = best(null, p) || 'gatherer';
-    const pj = par && par.job && open(par.job) && room(par.job) ? par.job : null;
+    const pj = par && par.job && open(par.job) && room(par.job) && !(GLUT_TRADES.has(par.job) && (have[par.job] || 0) >= tradeRoom(want, par.job)) ? par.job : null;
     enter(p, pj && val(pj, p) >= val(b, p) * 0.75 ? pj : b);
   }
   // the stores are running low: people leave other work for the fields
@@ -2107,6 +2126,23 @@ function marketJobs(s, st, c, adults, want, have, give) {
       const p = adults.filter((q) => q.job === j).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
       const b = p && best(j, p);
       if (!p || !b) break;
+      enter(p, b);
+    }
+  }
+  // a village needs only so many weavers, potters and smiths: more than its people buy from, and the
+  // trade has too little work to go round. Each day a few of the least practised give it up for the
+  // best paid work that is not as crowded (most often the fields)
+  const over = (j) => (have[j] || 0) - tradeRoom(want, j);
+  const glut = (j) => GLUT_TRADES.has(j) && over(j) > 0;
+  for (const j of GLUT_TRADES) {
+    if (!glut(j)) continue;
+    let n = Math.min(Math.ceil(over(j)), Math.max(1, Math.round(adults.length * GLUT_LEAVE)));
+    while (n-- > 0) {
+      const p = adults.filter((q) => q.job === j).sort((a, b) => (a.xp || 0) - (b.xp || 0))[0];
+      if (!p) break;
+      let b = null;
+      for (const k of Object.keys(pay)) if (k !== j && canEnter(k) && !(GLUT_TRADES.has(k) && over(k) >= 0) && (!b || val(k, p) > val(b, p))) b = k;
+      if (!b) break;
       enter(p, b);
     }
   }
@@ -8000,6 +8036,42 @@ const OVERRIPE = [1.3, 1.3, 1.8, 2.6]; // how fast ripe grain spoils, per tenth 
 const RIPE_KEEP = 110; // ripe this long (res above 100) loses nothing yet
 const RIPE_CALL = 106; // standing ripe this long, the fields need more hands
 const ripeLeft = (r) => (r <= RIPE_KEEP ? 1 : Math.max(0, 1 - (r - RIPE_KEEP) / (200 - RIPE_KEEP)));
+// Weeds: a growing crop is hoed twice while it stands green, once when it is young and again as it
+// grows tall, or the weeds take a share of it. The farmers hoe first; anyone with an hour free may
+// lend a hand.
+const HOE_FROM = 25, HOE_AGAIN = 60, HOE_TO = 95; // how far grown a crop is when it needs the hoe, the second time, and when it is too late
+const WEEDS = [0.7, 0.88, 1]; // what a field yields, hoed not at all, once and twice
+const HOE_WORK = +(process.env.HOE_WORK || 30); // ticks of work to hoe a field
+const IDLE_W = +(process.env.IDLE_W || 0.35); // how readily someone of working age sits idle with the stores full (was 0.8)
+const HOE_W = +(process.env.HOE_W || 1.2); // how readily someone takes up the hoe (farmers three times as readily)
+// the fields hoed this crop (a world from before hoeing counts its growing crops as hoed)
+function hoedOf(s) {
+  if (!s.hoed) {
+    s.hoed = {};
+    for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.FIELD && s.res[i] > 0 && s.res[i] < 100) s.hoed[i] = 2;
+  }
+  return s.hoed;
+}
+// a crop wants the hoe now
+const wantsHoe = (r, h) => r >= HOE_FROM && r < HOE_TO && (h || 0) < (r >= HOE_AGAIN ? 2 : 1);
+const weedW = new WeakMap(); // the fields of each place that want hoeing, rebuilt with every growth step
+function weedyFields(s, st) {
+  const c = weedW.get(s);
+  return (c && c.by.get(st.id)) || [];
+}
+function weedNear(s, st, p, r) {
+  const hoed = hoedOf(s);
+  let best = null, bd = r;
+  for (const i of weedyFields(s, st)) {
+    if (claimed.has(i) || s.tiles[i] !== T.FIELD || !wantsHoe(s.res[i], hoed[i])) continue;
+    const x = i % W, y = (i / W) | 0, d = Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y);
+    if (d < bd && (reach === null || regionAt(s, x + 0.5, y + 0.5) === reach)) {
+      bd = d;
+      best = { type: 'hoe', tx: x + 0.5, ty: y + 0.5, i };
+    }
+  }
+  return best;
+}
 const reapW = new WeakMap(); // the ripe fields of each place, rebuilt with every growth step
 function ripeFields(s, st) {
   let c = reapW.get(s);
@@ -9959,6 +10031,8 @@ function decide(s, p) {
         return spot && { type: 'till', tx: spot.x + 0.5, ty: spot.y + 0.5, i: spot.i };
       } });
     }
+    // hoeing the green crop: farmers above all, anyone else with time on their hands
+    if (age >= 13 && weedyFields(s, st).length) options.push({ w: HOE_W, type: 'hoe', make: () => weedNear(s, st, p, 22) });
   }
   // trade work that only the trade does; from thirteen a child works at a parent's trade beside them
   const job = p.job || (age < 16 ? prenticeOf(s, p) : null);
@@ -10010,7 +10084,9 @@ function decide(s, p) {
   // elders and the well-fed rest by the fire
   // the old work on as long as they can: most of a day at sixty, little past seventy
   const talk = gatherSpot(s, p, st);
-  options.push({ w: age > 72 ? 4 : age > 64 ? 1.5 : age > 55 ? (foodDays > 6 ? 1 : 0.5) : foodDays > 6 ? 0.8 : 0.15, task: { type: 'socialize', tx: talk.x, ty: talk.y, t: 40 } });
+  // in their working years people idle little, even with the barns full: there is always a fence to mend,
+  // a crop to hoe or wood to cut, and full barns are what carries a village through the bad years
+  options.push({ w: age > 72 ? 4 : age > 64 ? 1.5 : age > 55 ? (foodDays > 6 ? 1 : 0.5) : foodDays > 6 ? IDLE_W : 0.15 * Math.min(1, IDLE_W / 0.8), task: { type: 'socialize', tx: talk.x, ty: talk.y, t: 40 } });
   // weighted choice; a search that finds nothing drops out and the choice is made again
   while (options.length) {
     const total = options.reduce((n, o) => n + o.w, 0);
@@ -10381,10 +10457,19 @@ function act(s, p, task) {
       task.work = (task.work || 0) + STRIDE;
       if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till * (kx.techs.plough && (st.herdLoss || st.herdIll) ? 1 + 0.8 * (1 - herdNow(s, st)) : 1)) return false; // no oxen left to pull the plough
       setTile(s, task.i, T.FIELD, 1);
+      delete hoedOf(s)[task.i];
       st.fields++;
       // where there is a market, ground nobody owned belongs to the household that broke it
       if (marketOf(s, st) && fieldsOf(s)[task.i] == null) fieldsOf(s)[task.i] = (payerOf(s, p) || p).id;
       addKnowledge(s, 0.5, p, 'till');
+      return true;
+    }
+    case 'hoe': {
+      if (!walk(s, p, task.tx, task.ty)) return false;
+      if (s.tiles[task.i] !== T.FIELD || !wantsHoe(s.res[task.i], hoedOf(s)[task.i])) return true;
+      if ((task.work = (task.work || 0) + STRIDE) < HOE_WORK * workMul(s, kx, p)) return false;
+      hoedOf(s)[task.i] = (hoedOf(s)[task.i] || 0) + 1;
+      addKnowledge(s, 0.1, p, 'farm');
       return true;
     }
     case 'farm': {
@@ -10399,8 +10484,11 @@ function act(s, p, task) {
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
           const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
-          p.carry = { kind: 'food', n: full * left, field: task.i };
-          st.reaped = (st.reaped || 0) + full * left;
+          const hoed = hoedOf(s), weeds = WEEDS[Math.min(2, hoed[task.i] || 0)]; // a crop nobody hoed shares the field with weeds
+          delete hoed[task.i];
+          p.carry = { kind: 'food', n: full * left * weeds, field: task.i };
+          st.reaped = (st.reaped || 0) + full * left * weeds;
+          if (weeds < 1) st.weedLost = (st.weedLost || 0) + full * left * (1 - weeds);
           if (left < 1) grainLost(s, st, full * (1 - left), seasonOf(s) === 3 ? 'winter' : st.reapWhy);
           // each harvest takes something out of the soil; ditches bring silt back, flocks bring manure
           f[task.i] = Math.max(0, f[task.i] - (kx.techs.irrigation ? 7 : 10) * (kx.techs.rotation ? 0.5 : kx.techs.legumes ? 0.7 : 1));
@@ -10428,6 +10516,7 @@ function act(s, p, task) {
           task.stage = 'return';
         } else {
           setTile(s, task.i, T.FIELD, 1); // sown
+          delete hoedOf(s)[task.i];
           addKnowledge(s, 0.2, p, 'farm');
           return true;
         }
@@ -13691,6 +13780,7 @@ function step(s) {
     const own = ownerGrid(s);
     const soil = soilOf(s);
     const land = landOwner(s), by = new Map(), over = OVERRIPE[seasonOf(s)];
+    const hoed = hoedOf(s), weedBy = new Map();
     // blessings on the land reach only the spirit's own people's land
     const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
     const spareDry = wx === 'drought' && s.weather.spare;
@@ -13705,11 +13795,18 @@ function step(s) {
         const before = s.res[i];
         s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * (1 + (sl && mine(i) ? 0.25 * sl : 0)) * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
+        const o = land[i];
+        if (o && wantsHoe(s.res[i], hoed[i])) {
+          let a = weedBy.get(o);
+          if (!a) weedBy.set(o, (a = []));
+          a.push(i);
+        }
       } else if (t === T.FIELD && s.res[i] >= 100) {
         // ripe grain left standing spoils, and the place it belongs to needs hands to cut it
         const r = (s.res[i] = s.res[i] + over * K), o = land[i];
         if (r >= 200) {
           s.res[i] = 0; // all of it lost: the stubble waits to be sown again
+          delete hoed[i];
           s.dirty.push(i);
           if (o) grainLost(s, s.settlements[o - 1], own.fx(i).harvest * yieldAt(s, i % W, (i / W) | 0, clanOfSt(s, s.settlements[o - 1])), seasonOf(s) === 3 ? 'winter' : s.settlements[o - 1].reapWhy);
           continue;
@@ -13723,6 +13820,7 @@ function step(s) {
       }
     }
     reapW.set(s, { blk: Math.floor(s.tick / GROW_EVERY), by });
+    weedW.set(s, { by: weedBy });
     harvestCalls(s, by);
   }
   // spoilage, and food with nowhere dry and safe to keep it rots fast
@@ -13782,6 +13880,18 @@ function step(s) {
       p.carry.n -= 1;
       p.hunger += 12 * fxOf(kx).meal;
       if (p.carry.n < 1) p.carry = null;
+    }
+    // on the road (a soldier on the march, a trader, a pilgrim, anyone walking home from far off): they
+    // eat from the bag of food they brought from home, and when it is empty ask at a village of their
+    // own people on the way, instead of starving in sight of full barns
+    if (p.hunger <= MARCH_EAT && !p.outlaw && home.pop && Math.hypot(home.x - p.x, home.y - p.y) > FAR_EAT) {
+      const from = roadHost(s, p, kx) || (home.food >= 1 ? home : null);
+      if (from) {
+        from.food -= 1;
+        if ((from.grain || 0) > from.food) from.grain = from.food;
+        tally(from, 'us', 'food', 1);
+        p.hunger += 12 * fxOf(kx).meal;
+      }
     }
     if (p.hunger <= 0) {
       p.hunger = 0;
@@ -14022,7 +14132,7 @@ const TASK_LABEL = {
   pray: 'Tending the shrine',
   pilgrim: 'On pilgrimage',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
-  forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming',
+  forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
