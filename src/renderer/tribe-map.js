@@ -18,7 +18,7 @@ const TribeMap = (() => {
   // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
   // graphics card; labels, clouds and weather go into uiCanvas above it
   // the height mask: the view's size in css pixels; alpha 1 is MASK_H tiles tall
-  let maskCanvas = null, mctx = null;
+  let maskCanvas = null, mctx = null, gpuGround = false;
   const MK = 1, MASK_H = 1.4;
   function maskStamp(fn, height) {
     if (!glOn || !mctx) return;
@@ -670,6 +670,8 @@ const TribeMap = (() => {
     y1 = Math.min(world.H - 1, y1);
     tctx.putImageData(groundImage(tctx, x0, y0, x1, y1), x0 * TPX, y0 * TPX);
     paintObjects(tctx, x0, y0, x1, y1, TPX);
+    if (terrDirty.length < 64) terrDirty.push([x0 * TPX, y0 * TPX, (x1 + 1) * TPX, (y1 + 1) * TPX]);
+    else terrVer++; // so much changed: send it all again
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
@@ -684,6 +686,8 @@ const TribeMap = (() => {
     terrain.height = world.H * TPX;
     tctx = terrain.getContext('2d');
     for (let y = 0; y < world.H; y += 30) paintRegion(0, y, world.W - 1, y + 29);
+    terrVer++;
+    terrDirty = [];
     detail.clear();
   }
 
@@ -699,6 +703,10 @@ const TribeMap = (() => {
   // camera has not moved and nothing on the ground changed, the last picture is still right: it is neither
   // drawn nor sent again. groundVer counts changes to what lies on the ground; groundBusy marks a frame
   // that painted something new (a square, the season overlays), so the next frame draws again.
+  // the ground on the GPU: what changed in the baked terrain since the last frame, its version, the close-up
+  // squares to show this frame, and the version of the season tints
+  let terrVer = 0, terrDirty = [], overVer = 0, detailCollect = null;
+  const glDetail = [];
   let groundVer = 0, groundBusy = false, groundKey = '', groundAt = 0, groundSame = false, grainKey = '';
   const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
   const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
@@ -797,6 +805,7 @@ const TribeMap = (() => {
       if ((!e || e.dirty || e.sk !== detailSK) && spent < 8) {
         const a = performance.now();
         e = paintDetail(cx, cy, P, e);
+        if (e) e.ver = (e.ver || 0) + 1;
         spent += performance.now() - a;
         groundBusy = true;
         detail.set(k, e);
@@ -804,7 +813,8 @@ const TribeMap = (() => {
       if (!e) continue;
       e.used = detailFrame;
       // a hair of overlap hides the seams between squares
-      ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
+      if (detailCollect) detailCollect.push([k, e.c, e.ver, cx * CH - 0.25 / s, cy * CH - 0.25 / s, e.nw + 0.5 / s, e.nh + 0.5 / s]);
+      else ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
     }
     ctx.restore();
     let bytes = 0;
@@ -885,6 +895,7 @@ const TribeMap = (() => {
     over.autumn.g.putImageData(autumn, x0 * SPX, y0 * SPX);
     over.bare.g.putImageData(bare, x0 * SPX, y0 * SPX);
     over.dry.g.putImageData(dry, x0 * SPX, y0 * SPX);
+    overVer++;
   }
   // after tiles change (trees felled, fields cleared), repaint only the places that changed
   function refreshOver() {
@@ -913,6 +924,19 @@ const TribeMap = (() => {
       bloom: se === 0 ? Math.sin(Math.PI * p) : 0,
       dry: snap.weather === 'drought' ? 1 : 0,
     };
+  }
+  // the season tints for the GPU's ground pass: kept up to date like drawSeason, drawn there instead of here
+  let glSeason = null;
+  function seasonForGPU(s) {
+    glSeason = null;
+    if (snap.season === undefined || detailCovers(s)) return;
+    if (!over) buildOverlays();
+    else if (overDirty && performance.now() - overAt > 4000) {
+      overDirty = false;
+      refreshOver();
+    }
+    const a = seasonAmounts();
+    glSeason = [Math.min(1, a.dry), Math.min(1, a.autumn), Math.min(1, a.snow * 1.25), Math.min(1, a.snow)].map((v) => (v > 0.01 ? v : 0));
   }
   function drawSeason(s) {
     if (snap.season === undefined) return;
@@ -5153,7 +5177,7 @@ const TribeMap = (() => {
     if (dark > 0) paintLights(frameS, dark);
     const t0 = performance.now();
     const on = MapGL.present({
-      groundCanvas: canvas, groundSame, objCanvas, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
+      groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
       sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
@@ -8655,6 +8679,24 @@ const TribeMap = (() => {
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     seasonForDetail();
+    gpuGround = glOn && !window.__noGpuGround;
+    if (gpuGround) {
+      // the ground is put together on the graphics card: here only the squares to show and the season tints;
+      // the small things on the ground (flowers, grain, ore, worn patches, dearth marks) go on the objects layer
+      groundSame = true;
+      glDetail.length = 0;
+      detailCollect = glDetail;
+      drawDetail(s);
+      detailCollect = null;
+      seasonForGPU(s);
+      toObjects();
+      ctx.imageSmoothingEnabled = true;
+      drawBloom(s);
+      drawDearths(s);
+      drawErosion(s);
+      drawGrain(s);
+      drawLodes(s);
+    } else {
     // the ground as it was last frame is still right when the view and the ground are unchanged (GPU layer only)
     const gk = glOn && !window.__noGroundSkip ? [cam.x, cam.y, s, W, H, dpr, groundVer, detailSK, snap.season, Math.round((snap.seasonP || 0) * 40), snap.weather, (snap.dearths || []).length, world.W].join('|') : '';
     groundSame = !!gk && gk === groundKey && !groundBusy && now - groundAt < 2000;
@@ -8683,6 +8725,7 @@ const TribeMap = (() => {
       drawLodes(s);
     }
     toObjects();
+    }
     drawClamps(s, t);
     drawBands(s, t);
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
