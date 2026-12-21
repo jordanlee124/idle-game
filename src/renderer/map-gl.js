@@ -711,6 +711,64 @@ void main() {
     app.renderer.render({ container: seasonMesh, target: groundRT, clear: true });
     app.renderer.render({ container: detailBox, target: groundRT, clear: false });
   }
+  // the cached pictures of buildings, each sent to the card once (and again only when painted again),
+  // stamped as sprites between the kept ground marks and the objects picture into objRT, which the objects pass then shades and lights
+  let objRT = null, objCopy = null, picBox = null, underTex = null, underCopy = null, picsOn = false, picFrameN = 0;
+  const picTex = new Map(), picPool = [];
+  function picsOnGPU(o) {
+    const P = Pref;
+    picFrameN++;
+    const list = o.pics || [];
+    let n = 0;
+    for (const [cv, ver, x, y, w, h] of list) {
+      let e = picTex.get(cv);
+      if (!e) {
+        e = { tex: new P.Texture({ source: new P.CanvasSource({ resource: cv }) }), ver, w: cv.width, h: cv.height };
+        picTex.set(cv, e);
+      } else if (e.ver !== ver) {
+        e.ver = ver;
+        if (e.w !== cv.width || e.h !== cv.height) {
+          e.w = cv.width;
+          e.h = cv.height;
+          e.tex.source.resize(cv.width, cv.height);
+        }
+        e.tex.source.update();
+      }
+      e.seen = picFrameN;
+      let sp = picPool[n];
+      if (!sp) {
+        sp = new P.Sprite(e.tex);
+        picPool.push(sp);
+        picBox.addChild(sp);
+      } else if (sp.texture !== e.tex) sp.texture = e.tex;
+      sp.visible = true;
+      sp.position.set(x, y);
+      sp.width = w;
+      sp.height = h;
+      n++;
+    }
+    for (let k = n; k < picPool.length; k++) picPool[k].visible = false;
+    if (picFrameN % 60 === 0)
+      for (const [cv, e] of picTex)
+        if (picFrameN - e.seen > 240) {
+          e.tex.destroy(true);
+          picTex.delete(cv);
+        }
+    const uc = o.under.canvas;
+    if (!underTex || underTex.source.resource !== uc) {
+      if (underTex) underTex.destroy(true);
+      underTex = new P.Texture({ source: new P.CanvasSource({ resource: uc }) });
+      underCopy.texture = underTex;
+    } else if (o.under.fresh) {
+      underTex.source.resize(uc.width, uc.height);
+      underTex.source.update();
+    }
+    underCopy.width = objCopy.width = o.W;
+    underCopy.height = objCopy.height = o.H;
+    app.renderer.render({ container: underCopy, target: objRT, clear: true });
+    app.renderer.render({ container: picBox, target: objRT, clear: false });
+    app.renderer.render({ container: objCopy, target: objRT, clear: false });
+  }
   async function init(glCanvas, groundCanvas, objCanvas, lightCanvas, maskCanvas) {
     if (ok || failed) return ok;
     try {
@@ -772,6 +830,10 @@ void main() {
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
       objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
+      objRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      objCopy = new P.Sprite(objTex);
+      underCopy = new P.Sprite(P.Texture.EMPTY);
+      picBox = new P.Container();
       scene = new P.Container();
       scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
       initFx(P);
@@ -1226,6 +1288,7 @@ void main() {
         sceneRT.resize(o.W, o.H, r);
         terrRT.resize(o.W, o.H, r);
         groundRT.resize(o.W, o.H, r);
+        objRT.resize(o.W, o.H, r);
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
         bloomRT[0].resize(qw, qh, 1);
@@ -1331,6 +1394,11 @@ void main() {
       u.uMoon[1] = -0.5;
       u.uMoon[2] = o.dark;
       u.uMoon[3] = (0.16 * (1 - o.dark) + 0.6 * o.dark) * (1 - 0.55 * (o.winter || 0)) + 0.18 * o.warm;
+      if (!!o.under !== picsOn) {
+        picsOn = !!o.under;
+        objSprite.shader.resources.uTexture = picsOn ? objRT.source : objTex.source;
+      }
+      if (picsOn) picsOnGPU(o);
       if (o.gpuGround) groundOnGPU(o, o.gpuGround); // after the uniforms, so the season pass sees this frame's camera
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
