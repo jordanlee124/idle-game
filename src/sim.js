@@ -4048,7 +4048,8 @@ function liveStep(s, r, b) {
   for (const side of [0, 1]) L.m[side] -= (2.2 * lost[side]) / nerveN(side) + LIVE_TIRE + 0.12 * (pow[1 - side] - pow[side]) / tot;
   // riders round a flank
   for (const side of [0, 1]) {
-    if (L.flank[side] || L.round < 2 || L.horse[side] < 0.1 || b.g.open < 0.5 || L.wall[1 - side] || rnd(s) > 0.3) continue;
+    // a hedge of spears holds riders off, until the line behind it starts to waver
+    if (L.flank[side] || L.round < 2 || L.horse[side] < 0.1 || b.g.open < 0.5 || (L.wall[1 - side] && L.m[1 - side] > 0.45) || rnd(s) > 0.3) continue;
     L.flank[side] = 1;
     L.m[1 - side] -= 0.15 + 0.5 * L.horse[side];
     strike(1 - side, Math.max(1, Math.round(n[1 - side] * 0.05)), 'blow', BATTLE_ROUND);
