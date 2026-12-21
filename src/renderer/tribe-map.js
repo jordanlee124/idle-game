@@ -8417,6 +8417,7 @@ const TribeMap = (() => {
     }
     const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
     circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
+    if (glOn) maskStamp((m) => { m.beginPath(); m.ellipse(x, y, r * 1.3, r * 0.8, 0, 0, Math.PI * 2); m.fill(); }, 0.35); // so the canopy thins over it
     const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
     // legs
     ctx.strokeStyle = dark;

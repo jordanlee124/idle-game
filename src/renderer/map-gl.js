@@ -281,12 +281,12 @@ vec3 litScene(vec4 sc, vec2 uv, float clouds) {
     vec3 L = texture(uLight, uv).rgb;
     float moon = 1.0;
     if (uMoon.z > 0.0) {
-      vec2 wuv = world / uView.zw, e = 0.8 / uView.zw;
+      vec2 wuv = world / uView.zw, e = 1.5 / uView.zw; // a wide step: the lie of the land, not every bump
       float hl = texture(uLand, wuv - vec2(e.x, 0.0)).r, hr = texture(uLand, wuv + vec2(e.x, 0.0)).r;
       float hu = texture(uLand, wuv - vec2(0.0, e.y)).r, hd = texture(uLand, wuv + vec2(0.0, e.y)).r;
       vec3 n = normalize(vec3((hl - hr) * 1.6, (hu - hd) * 1.6, 1.0));
       vec3 Lm = normalize(vec3(uMoon.xy, 0.5));
-      moon = mix(1.0, clamp(dot(n, Lm) / Lm.z, 0.55, 1.5), uMoon.z) * (1.0 + dot(d, uMoon.xy) * 0.16 * uMoon.z);
+      moon = mix(1.0, clamp(dot(n, Lm) / Lm.z, 0.92, 1.08), uMoon.z) * (1.0 + dot(d, uMoon.xy) * 0.16 * uMoon.z);
       // what the fire doesn't reach loses some of its colour in the moonlight
       float unlit = 1.0 - clamp(dot(L, vec3(0.33)) * 3.0, 0.0, 1.0);
       float g = dot(col, vec3(0.299, 0.587, 0.114));
@@ -371,7 +371,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
+  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -521,6 +521,23 @@ void main() {
   // Everything built and alive, from the 2D objects picture, with the sun on it: shadows cast from the height
   // mask (how tall what stands there is) away from the sun, long in the morning and evening and short at noon,
   // falling on the ground and on anything lower; and the edges facing the sun a little lit, those away shaded.
+  // the tree crowns, laid over everything standing under them: where something stands beneath (the height mask),
+  // the canopy thins so it can still be seen, as if through the leaves
+  const canopyFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture; // the crowns (premultiplied)
+uniform sampler2D uMask;    // alpha: something stands here
+uniform vec4 uView;
+void main() {
+  vec4 c = texture(uTexture, vUV);
+  if (c.a <= 0.0) { finalColor = vec4(0.0); return; }
+  vec2 px = vec2(2.5 / uView.x, 0.0), py = vec2(0.0, 2.5 / uView.y);
+  float m = texture(uMask, vUV).a * 2.0 + texture(uMask, vUV + px).a + texture(uMask, vUV - px).a + texture(uMask, vUV + py).a + texture(uMask, vUV - py).a;
+  float under = smoothstep(0.03, 0.35, m / 6.0);
+  finalColor = c * (1.0 - 0.62 * under);
+}`;
   const objFrag = `#version 300 es
 precision highp float;
 in vec2 vUV;
@@ -835,7 +852,9 @@ void main() {
       underCopy = new P.Sprite(P.Texture.EMPTY);
       picBox = new P.Container();
       scene = new P.Container();
-      scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
+      canopyRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      canopyMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: canopyFrag }, resources: { uTexture: canopyRT.source, uMask: maskTex.source, mood } }) });
+      scene.addChild(groundMesh, shadowPC, objSprite, canopyMesh);
       initFx(P);
       scene.addChild(smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
       sceneRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
@@ -1289,6 +1308,7 @@ void main() {
         terrRT.resize(o.W, o.H, r);
         groundRT.resize(o.W, o.H, r);
         objRT.resize(o.W, o.H, r);
+        canopyRT.resize(o.W, o.H, r);
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
         bloomRT[0].resize(qw, qh, 1);
@@ -1342,7 +1362,8 @@ void main() {
       // the trees: each crown sways a little in the wind; its shadow falls away from the sun
       const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s, t = o.time;
       const on = o.trees && trees.length;
-      crownPC.visible = shadowPC.visible = !!on;
+      crownPC.visible = shadowPC.visible = canopyMesh.visible = !!on;
+      canopyMesh.scale.set(o.W, o.H);
       if (on) {
         const cell = o.treeCell, k = 1 / o.treeR; // the crown's radius in the cell, in cell pixels
         const [sdx, sdy] = o.sun, slen = Math.hypot(sdx, sdy), sang = Math.atan2(sdy, sdx);
@@ -1399,6 +1420,7 @@ void main() {
         objSprite.shader.resources.uTexture = picsOn ? objRT.source : objTex.source;
       }
       if (picsOn) picsOnGPU(o);
+      if (canopyMesh.visible) app.renderer.render({ container: crownPC, target: canopyRT, clear: true });
       if (o.gpuGround) groundOnGPU(o, o.gpuGround); // after the uniforms, so the season pass sees this frame's camera
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
