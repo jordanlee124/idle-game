@@ -4389,16 +4389,16 @@ const TribeMap = (() => {
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();
     if (!close) {
-      for (const [a, b, , kind, cx, cy] of snap.raids || []) {
-        const A = byId.get(a), B = byId.get(b);
-        if (!A || !B) continue;
+      for (const [a, b0, , kind, cx, cy, , , hold] of snap.raids || []) {
+        const A = byId.get(a), B = hold ? { x: hold[0], y: hold[1] } : byId.get(b0), b = b0;
+        if (!A || !B) continue; // a host marches to the ground where it will stand
         // from where the men are now (drawn marching, see drawColumns) to where they are going
         const w = cx != null && kind !== 2 ? raidWas.get(`${a}|${b}`) : null, rx = w ? w.x : A.x, ry = w ? w.y : A.y;
         if (w && w.ang != null && Math.cos(w.ang - Math.atan2(B.y - ry, B.x - rx)) < 0) continue; // going home: no arrow
         const x1 = sx(rx), y1 = sy(ry), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
         if (l < 40) continue;
         const ux = (x2 - x1) / l, uy = (y2 - y1) / l, ex = x2 - ux * 18, ey = y2 - uy * 18;
-        ctx.strokeStyle = 'rgba(220,50,40,0.9)';
+        ctx.strokeStyle = hold ? 'rgba(235,225,200,0.9)' : 'rgba(220,50,40,0.9)';
         ctx.lineWidth = 3;
         ctx.setLineDash([10, 6]);
         ctx.lineDashOffset = -t * 20;
@@ -4407,7 +4407,7 @@ const TribeMap = (() => {
         ctx.lineTo(ex, ey);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(220,50,40,0.95)';
+        ctx.fillStyle = hold ? 'rgba(235,225,200,0.95)' : 'rgba(220,50,40,0.95)';
         ctx.beginPath();
         ctx.moveTo(ex + ux * 10, ey + uy * 10);
         ctx.lineTo(ex - uy * 7, ey + ux * 7);
