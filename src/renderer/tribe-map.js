@@ -4389,7 +4389,33 @@ const TribeMap = (() => {
       ctx.fillText(lbl, lx, ly);
     }
   }
+  // the fields of famous battles: crossed swords and the battle's name, fading over the generations
+  function drawFields(s) {
+    if (!snap.fields || !snap.fields.length || s < 1.2) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    for (const [x, y, name, ago, w] of snap.fields) {
+      const px = sx(x), py = sy(y);
+      if (px < -100 || py < -40 || px > W + 100 || py > H + 40) continue;
+      const a = Math.max(0.25, 1 - ago / 80);
+      ctx.globalAlpha = a;
+      ctx.font = `700 ${Math.round(Math.max(11, Math.min(16, s * 0.9)))}px Segoe UI, sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText('⚔', px + 1, py + 1);
+      ctx.fillStyle = clanColor(w);
+      ctx.fillText('⚔', px, py);
+      if (s >= 2.2) {
+        ctx.font = 'italic 600 10px Segoe UI, sans-serif';
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(name, px + 1, py + 13);
+        ctx.fillStyle = '#f0dcc0';
+        ctx.fillText(name, px, py + 12);
+      }
+    }
+    ctx.restore();
+  }
   function drawWar(s, t, close) {
+    if (!close) drawFields(s);
     if (snap.sieges && snap.sieges.length) {
       ctx.save();
       drawSieges(s, t, close);
