@@ -3764,12 +3764,14 @@ function startBattle(s, r, x, y, field) {
   const holdA = !!field && field.hold === 'a', holdD = !field || field.hold === 'd';
   const sa = atk.length * arms(ca) * armedMul(s, ca, atk) * heroBoost(s, ca) * mixMul(am, dm, g, holdA) * (holdA ? 1.2 : 1);
   const sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * heroBoost(s, cb) + help.str) * (holdD ? 1.2 : 1) * (1 + wall * 0.9) * (field ? 1 : holdOf(s, to, cb)) * mixMul(dm, am, g, holdD);
-  const won = rnd(s) < sa / (sa + sd);
+  // an army's battle is fought out round by round (see liveStep): nobody knows the winner when the lines form
+  const live = !!r.army && def.length > 0 && LIVE_BATTLES;
+  const won = live ? null : rnd(s) < sa / (sa + sd);
   // a close fight lasts longer; a raid is a short scuffle
   const close = 1 - Math.abs(sa - sd) / (sa + sd);
   const rounds = def.length ? (r.army ? 3 + Math.round(5 * close) : 1 + Math.round(3 * close)) : 0;
   const t0 = s.tick, volley = def.length && (am.bow + am.xbow + am.hbow > 0 || dm.bow + dm.xbow > 0) ? BATTLE_VOLLEY : 0;
-  const meleeAt = t0 + BATTLE_FORM + volley, breakAt = meleeAt + rounds * BATTLE_ROUND;
+  const meleeAt = t0 + BATTLE_FORM + volley, breakAt = live ? t0 + 1e9 : meleeAt + rounds * BATTLE_ROUND;
   // who falls, and when: arrows in the volleys, blows in the press, and the slowest of the side that broke
   const [aW, aL, dW, dL] = r.army ? RAID_DEAD.army : RAID_DEAD.raid;
   const doom = [];
@@ -3785,13 +3787,31 @@ function startBattle(s, r, x, y, field) {
       doom.push([p.id, at, side, how]);
     }
   };
-  fate(atk, won ? aW : aL, dm.bow + dm.xbow, !won, 0);
-  fate(def, won ? dL : dW, am.bow + am.xbow + am.hbow, won, 1);
-  doom.sort((a, b) => a[1] - b[1]);
+  if (!live) {
+    fate(atk, won ? aW : aL, dm.bow + dm.xbow, !won, 0);
+    fate(def, won ? dL : dW, am.bow + am.xbow + am.hbow, won, 1);
+    doom.sort((a, b) => a[1] - b[1]);
+  }
   r.battle = {
     x: +f.x.toFixed(1), y: +f.y.toFixed(1), ax: +ax.toFixed(1), ay: +ay.toFixed(1), at: t0, meleeAt, breakAt, until: breakAt + BATTLE_ROUT,
     won, sa: +sa.toFixed(2), sd: +sd.toFixed(2), g, doom, lostA: 0, lostD: 0, n0: [atk.length, def.length], def: dids, help: help.n ? { n: help.n, names: help.names } : null,
   };
+  if (live) {
+    const horse = (m) => m.horse + m.knight + m.hbow, wallOf = (m) => m.spear + m.heavy + m.xbow > 0.55;
+    const lead = (list, c) => {
+      const ru = list.find((p) => p.id === c.ruler);
+      if (ru) return ru.id;
+      let best = null;
+      for (const p of list) if (!best || (p.deeds || 0) * 10 + (p.wealth || 0) > (best.deeds || 0) * 10 + (best.wealth || 0)) best = p;
+      return best ? best.id : 0;
+    };
+    const heart = (c, list, mine) => Math.min(0.9, 0.68 + (mine ? 0.08 : 0) + (list.some((p) => p.id === c.ruler) ? 0.05 : 0) + (heroBoost(s, c) - 1) * 1.5 + (c.beatenAt > s.tick - YEAR * 3 ? -0.06 : 0));
+    r.battle.live = {
+      m: [heart(ca, atk, holdA), heart(cb, def, !field || field.hold !== 'a')], per: [sa / Math.max(1, atk.length), sd / Math.max(1, def.length)],
+      next: volley ? t0 + BATTLE_FORM : meleeAt, round: 0, out: [], lead: [lead(atk, ca), lead(def, cb)], flank: [0, 0], rally: [0, 0],
+      horse: [horse(am), horse(dm)], bows: [am.bow + am.xbow * 1.4 + am.hbow, dm.bow + dm.xbow * 1.4], wall: [wallOf(am), wallOf(dm)], news: '',
+    };
+  }
   if (field) {
     const near = nearPlace(s, f.x, f.y) || to;
     r.battle.field = { host: field.host, relief: !!field.relief, near: near.name, where: fieldWord(g, near) };
@@ -3825,10 +3845,15 @@ function battlesTick(s) {
     const b = r.battle;
     if (!b || r.done || b.meleeAt == null) continue;
     const to = s.settlements[r.to - 1];
+    if (b.live && b.won == null && s.tick >= b.live.next) liveStep(s, r, b);
     while (b.doom.length && b.doom[0][1] <= s.tick) {
       const [id, , side, how] = b.doom.shift();
       const p = byId(s, id);
       if (!p) continue;
+      if (how === 'wound') {
+        wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15);
+        continue;
+      }
       if (how === 'yield') {
         yieldTo(s, p, side === 0 ? clanOfSt(s, to) : s.clans[r.clan - 1], to.name);
         if (side === 0) b.yA = (b.yA || 0) + 1;
@@ -3875,6 +3900,129 @@ function battlesTick(s) {
       else resolveRaid(s, r);
     }
   }
+}
+// ---- a battle fought out round by round ----
+// Nobody knows how a battle will go when the lines form. Each side has its numbers, its arms and its
+// ground (the strength worked out in startBattle), and its nerve. The archers loose first; then the lines
+// meet, and every round men fall on both sides, more on the side that is pressed. Losses and being pushed
+// back wear down a side's nerve. Riders may get round a flank where the ground is open and no hedge of
+// spears faces them; a captain may fall, and his men waver; or he may rally a wavering line. When one
+// side's nerve goes it breaks and runs, and the winners cut down the slowest; if neither breaks by
+// nightfall, the side worse off draws off in fair order. So a smaller army with its blood up, holding a
+// hill, can beat a bigger one, and a battle that looked won can turn.
+const LIVE_BATTLES = process.env.LIVE_BATTLES !== '0';
+const LIVE_K = +(process.env.LIVE_K || 0.05), LIVE_ROUNDS = 9, LIVE_BREAK = 0.2, LIVE_ROUT = 0.12, LIVE_DIE = 0.65;
+const sideMen = (s, r, b, side) => {
+  const out = new Set(b.live.out);
+  return (side === 0 ? r.party : b.def).map((id) => byId(s, id)).filter((p) => p && !out.has(p.id) && p.task && p.task.raid === r.id && (side === 0 ? p.task.type === 'raid' : p.task.type === 'defend'));
+};
+function liveStep(s, r, b) {
+  const L = b.live, to = s.settlements[r.to - 1];
+  const ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+  const names = [ca.name, cb.name];
+  const men = [sideMen(s, r, b, 0), sideMen(s, r, b, 1)];
+  const n = [men[0].length, men[1].length];
+  if (!L.n0) L.n0 = n.slice(); // the men actually in the lines (some of a town's men were too far off to hear the alarm)
+  const news = (text) => {
+    L.news = text;
+    log(s, text, 'war');
+  };
+  // men fall over the coming round; most die, some are carried off wounded
+  const strike = (side, k, how, span) => {
+    const list = men[side].filter((p) => !L.out.includes(p.id));
+    let hit = 0;
+    for (let j = 0; j < k && list.length; j++) {
+      const p = list.splice(Math.floor(rnd(s) * list.length), 1)[0];
+      L.out.push(p.id);
+      b.doom.push([p.id, s.tick + Math.floor(rnd(s) * span), side, how === 'arrow' || rnd(s) < LIVE_DIE ? how : 'wound']);
+      hit++;
+    }
+    return hit;
+  };
+  const leaderOf = (side) => (L.lead[side] && men[side].some((p) => p.id === L.lead[side]) ? byId(s, L.lead[side]) : null);
+  const title = (side, p) => (p.id === [ca, cb][side].ruler ? `${[ca, cb][side].rulerTitle || 'Chief'} ${p.name}` : p.name);
+  if (s.tick < b.meleeAt) {
+    // the volleys: each side's archers loose at the other line
+    const g = b.g;
+    for (const side of [0, 1]) {
+      const shots = n[side] * L.bows[side] * (1 - g.wood * 0.8);
+      const k = Math.round(shots * 0.07 + rnd(s) * 0.6);
+      const hit = strike(1 - side, k, 'arrow', b.meleeAt - s.tick);
+      L.m[1 - side] -= (2 * hit) / Math.max(1, L.n0[1 - side]) + (shots > 1 ? 0.03 : 0);
+    }
+    L.next = b.meleeAt;
+    return;
+  }
+  L.round++;
+  const pow = [n[0] * L.per[0] * Math.max(0.3, L.m[0] + 0.3), n[1] * L.per[1] * Math.max(0.3, L.m[1] + 0.3)], tot = pow[0] + pow[1] || 1;
+  const press = Math.min(n[0], n[1]) * LIVE_K * 2;
+  const lost = [0, 0];
+  for (const side of [0, 1]) {
+    const k = Math.round(press * (pow[1 - side] / tot) * (0.6 + rnd(s) * 0.8) + (rnd(s) < 0.3 ? 1 : 0));
+    lost[side] = strike(side, k, 'blow', BATTLE_ROUND);
+  }
+  for (const side of [0, 1]) L.m[side] -= (2.2 * lost[side]) / Math.max(1, L.n0[side]) + 0.05 + 0.12 * (pow[1 - side] - pow[side]) / tot;
+  // riders round a flank
+  for (const side of [0, 1]) {
+    if (L.flank[side] || L.round < 2 || L.horse[side] < 0.1 || b.g.open < 0.5 || L.wall[1 - side] || rnd(s) > 0.3) continue;
+    L.flank[side] = 1;
+    L.m[1 - side] -= 0.15 + 0.5 * L.horse[side];
+    strike(1 - side, Math.max(1, Math.round(n[1 - side] * 0.05)), 'blow', BATTLE_ROUND);
+    const kn = men[side].some((p) => (r.kinds || {})[p.id] === KIND.knight), at = b.field ? b.field.where : `before ${to.name}`;
+    news(`${at[0].toUpperCase() + at.slice(1)}, the ${kn ? 'knights' : 'horsemen'} of the ${names[side]} rode round the flank of the ${names[1 - side]} and fell on them from the side.`);
+  }
+  // a captain falls, or rallies his men
+  for (const side of [0, 1]) {
+    const lp = leaderOf(side);
+    if (!lp) continue;
+    if (rnd(s) < (L.m[side] < 0.4 ? 0.06 : 0.03)) {
+      L.out.push(lp.id);
+      b.doom.push([lp.id, s.tick + 1, side, 'blow']);
+      L.m[side] -= 0.2;
+      news(`${title(side, lp)}, who led the ${names[side]}, was cut down in the press, and his men wavered.`);
+    } else if (!L.rally[side] && L.m[side] < 0.35 && L.m[side] > LIVE_BREAK && rnd(s) < 0.35) {
+      L.rally[side] = 1;
+      L.m[side] += 0.18;
+      news(`The line of the ${names[side]} was giving way when ${title(side, lp)} rallied it, and they stood again.`);
+    }
+  }
+  b.doom.sort((x, y) => x[1] - y[1]);
+  // the line that is winning pushes the other back a little
+  const shove = Math.max(-0.5, Math.min(0.5, (L.m[0] - L.m[1]) * 0.6));
+  if (Math.abs(shove) > 0.05) {
+    const fx = b.ax - b.x, fy = b.ay - b.y, l = Math.hypot(fx, fy) || 1, dx = (-fx / l) * shove, dy = (-fy / l) * shove;
+    b.x = +(b.x + dx).toFixed(2);
+    b.y = +(b.y + dy).toFixed(2);
+    b.ax = +(b.ax + dx).toFixed(2);
+    b.ay = +(b.ay + dy).toFixed(2);
+    for (const side of [0, 1]) for (const p of men[side]) if (p.task) {
+      p.task.tx += dx;
+      p.task.ty += dy;
+    }
+  }
+  // one side breaks; or the day ends and the side worse off draws off
+  const left = [n[0] - lost[0], n[1] - lost[1]];
+  const broke = [0, 1].filter((side) => L.m[side] <= LIVE_BREAK || left[side] < L.n0[side] * 0.35 || left[side] <= 0);
+  const over = L.round >= LIVE_ROUNDS;
+  if (!broke.length && !over) {
+    L.next = s.tick + BATTLE_ROUND;
+    return;
+  }
+  const loser = broke.length === 2 || !broke.length ? (L.m[0] <= L.m[1] ? 0 : 1) : broke[0];
+  b.won = loser === 1;
+  b.breakAt = s.tick + BATTLE_ROUND;
+  b.until = b.breakAt + BATTLE_ROUT;
+  const flight = broke.length ? LIVE_ROUT : LIVE_ROUT / 3;
+  const q = quarterOf([ca, cb][1 - loser]);
+  for (const p of men[loser]) {
+    if (L.out.includes(p.id) || rnd(s) >= flight) continue;
+    L.out.push(p.id);
+    b.doom.push([p.id, b.breakAt + Math.floor(rnd(s) * BATTLE_ROUT * 0.8), loser, rnd(s) < q ? 'yield' : 'rout']);
+  }
+  b.doom.sort((x, y) => x[1] - y[1]);
+  const upset = (loser === 0 ? b.sa > b.sd * 1.25 : b.sd > b.sa * 1.25);
+  if (broke.length) news(`After ${L.round} round${L.round > 1 ? 's' : ''} of fighting the ${names[loser]} broke and ran${upset ? `, though they had the stronger army` : ''}.`);
+  else news(`Neither side broke; as the day ended the ${names[loser]} drew off, worse off of the two.`);
 }
 // the dead of a battle lie where they fell for a day
 const FALLEN_MAX = 400;
@@ -5063,13 +5211,16 @@ function resolveRaid(s, r) {
   const { won, sa, sd, lostA, lostD } = b;
   const yielded = sparedWord(won ? b.yD || 0 : b.yA || 0);
   r.won = won;
+  if (global.__battle && r.army) global.__battle(s, r, b);
   if (b.help && r.army) log(s, `The ${b.help.names.join(' and the ')}, allies of the ${cb.name}, sent ${b.help.n} men to help defend ${to.name}.`, 'war');
   // for every man killed about two came home wounded, some of them maimed for life
   // (A raid was mostly a rush, a scuffle and flight: few died in one; a pitched battle cost far more.)
   const [aW, aL, dW, dL] = r.army ? RAID_DEAD.army : RAID_DEAD.raid;
   const hurt = (list, share) => { for (const p of list) if (rnd(s) < share * 2) wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15); };
-  hurt(atk, won ? aW : aL);
-  hurt(def.filter((p) => b.def.includes(p.id)), won ? dL : dW);
+  if (!b.live) {
+    hurt(atk, won ? aW : aL);
+    hurt(def.filter((p) => b.def.includes(p.id)), won ? dL : dW);
+  }
   if (!atk.length) {
     if (r.army && !won) { ca.beatenAt = s.tick; log(s, `The army of the ${ca.name} was destroyed before ${to.name}. None of them came home.`, 'war'); }
     return;
@@ -6849,7 +7000,7 @@ function warsDay(s) {
     const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : t && t.clan === a.id;
     if (won) { makePeace(s, w, a, b, 'won'); end(); continue; }
     if (a.lord === b.id) { makePeace(s, w, a, b, 'beaten'); end(); continue; } // the tables turned: the attackers now pay the defenders
-    if (!t || !t.pop) { makePeace(s, w, a, b, 'gone'); end(); continue; }
+    if (!t || !t.pop || t.clan === a.id) { makePeace(s, w, a, b, 'gone'); end(); continue; }
     const out = (s.raids || []).some((r) => !r.done && r.war === w.id);
     // beaten twice over, worn out by the years, or the men gone: they make peace
     const bled = w.men0 && w.lost > w.men0 * 0.35;
@@ -7021,6 +7172,7 @@ function launchWar(s, c, from, to, rel, war) {
   const cb = clanOfSt(s, to), seat = seatOf(s, cb);
   const reachable = (t) => t && t.pop && Math.hypot(t.x - from.x, t.y - from.y) < 90 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, from.x, from.y));
   // a people short of tin marches on the enemy's tin; otherwise on its seat
+  if (cb === c) return; // the place is theirs already
   const tin = c.techs.bronze && !c.techs.iron && !c.tinOk ? s.settlements.find((t) => t.clan === cb.id && t.lodes && t.lodes.tin && reachable(t)) : null;
   if (war && reachable(to)) {} // the war's own aim
   else if (tin) to = tin;
@@ -7118,7 +7270,7 @@ function holdGround(s, to, from, theirHorse) {
 }
 function raiseHost(s, r, relief) {
   const to = s.settlements[r.to - 1], from = s.settlements[r.from - 1], ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
-  if (!to.pop || !isState(cb) || cb.steppe || to.nomad || to.steppe || liveHost(s, r)) return null;
+  if (!to.pop || cb === ca || !isState(cb) || cb.steppe || to.nomad || to.steppe || liveHost(s, r)) return null;
   const party = [], places = new Set();
   for (const t of s.settlements) {
     if (t.clan !== cb.id || !t.pop || t.nomad || t.defiant || Math.hypot(t.x - to.x, t.y - to.y) > HOST_REACH) continue;
@@ -7254,6 +7406,7 @@ function turnBack(s, r, h, A) {
 // the battle in the field is over
 function resolveField(s, r) {
   const b = r.battle, bf = b.field;
+  if (global.__battle) global.__battle(s, r, b);
   const to = s.settlements[r.to - 1], ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
   const h = (s.raids || []).find((q) => q.id === bf.host);
   const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
@@ -7262,8 +7415,10 @@ function resolveField(s, r) {
   const def = b.def.map((id) => byId(s, id)).filter(Boolean);
   const [aW, aL, dW, dL] = RAID_DEAD.army;
   const hurt = (list, share) => { for (const p of list) if (rnd(s) < share * 2) wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15); };
-  hurt(atk, won ? aW : aL);
-  hurt(def, won ? dL : dW);
+  if (!b.live) {
+    hurt(atk, won ? aW : aL);
+    hurt(def, won ? dL : dW);
+  }
   if (won) creditFight(s, atk, 2, 'warrior', bf.near);
   else creditFight(s, def, 2, 'defender', bf.near);
   addGrudge(s, won ? cb : ca, won ? ca : cb, 0.15 + (won ? lostD + yD : lostA + yA) / 40);
@@ -15010,7 +15165,7 @@ function snapshot(s) {
     battles: (s.raids || []).filter((r) => r.battle && r.battle.meleeAt != null && (!r.done || s.tick - r.battle.until < 60)).map((r) => {
       const b = r.battle, t = s.settlements[r.to - 1];
       const stage = s.tick >= b.breakAt ? 3 : s.tick >= b.meleeAt ? 2 : s.tick >= b.at + BATTLE_FORM ? 1 : 0;
-      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA - (b.yA || 0), b.n0[1] - b.lostD - (b.yD || 0), b.field ? b.field.near : t.name, groundWord(b.g), b.won ? 1 : 0];
+      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA - (b.yA || 0), b.n0[1] - b.lostD - (b.yD || 0), b.field ? b.field.near : t.name, groundWord(b.g), b.won ? 1 : 0, b.live ? [+Math.max(0, b.live.m[0]).toFixed(2), +Math.max(0, b.live.m[1]).toFixed(2)] : null, b.live ? b.live.news : ''];
     }).concat((s.fleets || []).filter((f) => f.battle).map((f) => [f.battle.x, f.battle.y, f.stage === 'fight' ? 1 : f.won ? 2 : 3])),
     // long ships off a beach: where they lie, how many men, and how far along the landing, the fight and the leaving are
     fleets: (s.fleets || []).map((f) => {

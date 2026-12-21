@@ -4202,7 +4202,7 @@ const TribeMap = (() => {
   // they meet, arrows arcing over in the volleys, banners behind each line with the men still standing,
   // and the beaten side scattering. Far out, each side is a block that shrinks as its men fall.
   function drawBattle(B, s, t, close) {
-    const [x, y, state, bid, stage, ax, ay, ac, dc, an, dn, name, ground, aWon] = B;
+    const [x, y, state, bid, stage, ax, ay, ac, dc, an, dn, name, ground, aWon, nerve] = B;
     const L = Math.hypot(ax - x, ay - y) || 1, fx = (ax - x) / L, fy = (ay - y) / L, nx = -fy, ny = fx; // defenders toward attackers, and along the front
     const mx = (x + ax) / 2, my = (y + ay) / 2;
     const wide = (n) => (Math.min(16, Math.max(6, Math.ceil(Math.sqrt(Math.max(1, n) * 3)))) * 0.6) / 2;
@@ -4274,6 +4274,17 @@ const TribeMap = (() => {
         ctx.fillText(lbl, px + 1, ly + 1);
         ctx.fillStyle = '#ffe0c0';
         ctx.fillText(lbl, px, ly);
+        if (nerve && stage < 3) {
+          // how each side's nerve holds: a bar in each side's colour, attackers on the left
+          const bw = Math.max(60, ctx.measureText(lbl).width), by = ly + 5;
+          ctx.fillStyle = 'rgba(0,0,0,0.55)';
+          ctx.fillRect(px - bw / 2 - 1, by - 1, bw + 2, 7);
+          const half = bw / 2 - 2;
+          ctx.fillStyle = clanColor(ac);
+          ctx.fillRect(px - 2 - half * Math.min(1, nerve[0] / 0.9), by, half * Math.min(1, nerve[0] / 0.9), 5);
+          ctx.fillStyle = clanColor(dc);
+          ctx.fillRect(px + 2, by, half * Math.min(1, nerve[1] / 0.9), 5);
+        }
       }
       return;
     }
