@@ -10272,8 +10272,8 @@ const goodsWord = (s, c, st) => lawPick(s, ['a bolt of cloth', 'a good cloak', .
 // { kind, what: 'stole ...', victim: the person wronged (none when it was the whole place), n: worth }
 function misdeed(s, p, st, c, why, ad, market) {
   if (why === 'hunger') {
-    // bread for tonight, from the common store
-    if (st.food < 2) return null;
+    // bread for tonight, from the store (where everything is shared, a hungry man who eats is no thief)
+    if (!market || st.food < 2) return null;
     const n = 1; // a day's bread, no more than an honest meal would have cost the store
     st.food -= n;
     p.hunger = Math.min(100, p.hunger + 25);
@@ -10476,7 +10476,7 @@ function trial(s, st, c, p, d, why, did) {
     st.triedAt = s.tick;
     const when = d.kind === 'bread' ? ' in a hungry time' : '';
     log(s, cleared || wrong ? `${p.name} of ${st.name} stood accused: people said ${he} ${d.what}${when}. ${p.name} ${out}.` : `${p.name} of ${st.name} ${d.what}${when}, and was found out. ${p.name} ${out}.`, 'rule');
-    if (!hang) courtScene(s, st, p, d.victim);
+    if (!hang && market) courtScene(s, st, p, d.victim);
   } else if (!cleared) (s.dayTally = s.dayTally || {}).tried = (s.dayTally.tried || 0) + 1;
   if (wrong && !cleared && !hang) (st.wronged = st.wronged || []).push({ id: p.id, did: did.id, at: s.tick, d: d.what });
   if (hang) {
