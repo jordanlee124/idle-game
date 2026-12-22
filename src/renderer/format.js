@@ -18,3 +18,15 @@ function fmtDuration(ms) {
   if (m) return `${m}m`;
   return `${s}s`;
 }
+
+// how long until a milestone is reached, going by how it has gone lately (at normal speed)
+function goalEta(g) {
+  if (g.etaMs == null) return '';
+  const h = g.etaMs / 3600e3;
+  if (h < 0.75) return `about ${Math.max(5, Math.round((h * 60) / 5) * 5)} min`;
+  if (h < 36) return `about ${Math.round(h) || 1} h`;
+  return h < 1000 ? `about ${Math.round(h / 24)} days` : '';
+}
+function goalCount(g) {
+  return g.count ? `${g.have.toLocaleString()} of ${g.goal.toLocaleString()}` : `${Math.floor(g.f * 100)}%`;
+}

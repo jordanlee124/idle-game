@@ -4385,7 +4385,7 @@ function pilgrimVisit(s, p, h, task) {
       log(s, `Pilgrims crowd the roads to ${h.name} this summer, from ${h.from.length} places. ${host.name} feeds them, and grows rich on their offerings.`, 'faith');
     }
   }
-  if (h.fame >= 60 && !h.great) {
+  if (h.fame >= HOLY_GREAT && !h.great) {
     h.great = true;
     histMark(s, 'build', `${h.name[0].toUpperCase() + h.name.slice(1)} became a great place of pilgrimage`);
   }
@@ -14678,29 +14678,50 @@ function historyView(s) {
 // ---------- milestones and the summary of a time away ----------
 // Goals the spirit's own people reach on their own: more people, more places, towns and cities,
 // each new age, rulers, great works, a legend, long years. Each chain shows its next goal with how
-// close it is, so there is always something on the way.
+// close it is, so there is always something on the way. The later goals of most chains are days of
+// play away. Nothing here touches the world: milestones only watch it.
 function mineNow(s) {
   const own = livingClans(s).filter(isMine);
   const ids = new Set(own.map((c) => c.id));
   const places = s.settlements.filter((t) => t.pop && ids.has(t.clan));
   const tiers = places.map((t) => tierOf(s, t));
+  const homes = places.filter((t) => !t.nomad);
+  const count = new Map();
+  for (const t of s.settlements) if (t.pop) count.set(t.clan, (count.get(t.clan) || 0) + t.pop);
+  const pop = (s.peopled ? minePeople(s) : s.people).length;
+  const big = own.reduce((n, c) => Math.max(n, count.get(c.id) || 0), 0);
+  const rival = s.clans.reduce((n, c) => (isMine(c) ? n : Math.max(n, count.get(c.id) || 0)), 0);
+  const w = s.mileWatch || {};
   return {
-    pop: (s.peopled ? minePeople(s) : s.people).length,
-    places: places.filter((t) => !t.nomad).length,
-    settled: places.some((t) => !t.nomad) ? 1 : 0,
+    pop,
+    places: homes.length,
+    settled: homes.length ? 1 : 0,
     towns: tiers.filter((t) => t === 'town' || t === 'city').length,
     cities: tiers.filter((t) => t === 'city').length,
     era: own.reduce((n, c) => Math.max(n, clanEra(c)), 0),
     chief: own.some((c) => c.techs.chiefdom && c.ruler) ? 1 : 0,
     king: own.some((c) => c.techs.chiefdom && c.ruler && /King|Queen/.test(c.rulerTitle || '')) ? 1 : 0,
+    reign: own.reduce((n, c) => Math.max(n, c.techs.chiefdom && c.house && c.ruler ? c.reign || 0 : 0), 0),
     temple: places.some((t) => hasCivic(s, t, 'temple')) ? 1 : 0,
     cathedral: places.some((t) => t.cathedral) ? 1 : 0,
-    legend: (s.legends || []).some((L) => ids.has(L.clan) || isMine(s.clans[L.clan - 1])) ? 1 : 0,
+    castle: places.some((t) => t.castle) ? 1 : 0,
+    uni: places.some((t) => t.uni) ? 1 : 0,
+    holy: (s.holy || []).reduce((n, h) => (ids.has((s.settlements[h.st - 1] || {}).clan) ? Math.max(n, Math.floor(h.fame)) : n), 0),
+    legend: (s.legends || []).filter((L) => ids.has(L.clan) || isMine(s.clans[L.clan - 1])).length,
     overSea: (s.colonies || []).some((k) => isMine(s.clans[k.clan - 1]) && k.state !== 'lost') ? 1 : 0,
     years: Math.floor(s.tick / YEAR),
-    own,
+    born: s.born || 0,
+    techs: own.reduce((n, c) => Math.max(n, Object.keys(c.techs).filter((id) => BY_ID[id]).length), 0),
+    oldest: homes.reduce((n, t) => Math.max(n, Math.floor((s.tick - (t.founded || 0)) / YEAR)), 0),
+    // years with nobody lost to war, counted only once war has been known
+    peace: w.war ? Math.floor((s.tick - w.war) / YEAR) : 0,
+    comeback: w.back || 0,
+    // the largest of the spirit's peoples against the largest of the others, and whether it outnumbers them all
+    big, rival, first: s.peopled && rival >= 50 && big > rival ? 1 : 0,
+    own, homes,
   };
 }
+const HOLY_GREAT = 60; // a holy place this famous draws pilgrims from far off
 const MILES = [
   ['pop', 'pop', 25, 'A band of twenty-five'], ['pop', 'pop', 50, 'Fifty souls'], ['pop', 'pop', 100, 'A hundred people'],
   ['pop', 'pop', 250, 'Two hundred and fifty'], ['pop', 'pop', 500, 'Five hundred people'], ['pop', 'pop', 1000, 'A thousand people'], ['pop', 'pop', 2000, 'Two thousand people'],
@@ -14711,38 +14732,236 @@ const MILES = [
   ['work', 'temple', 1, 'A temple raised'], ['work', 'cathedral', 1, 'A cathedral finished'],
   ['legend', 'legend', 1, 'A legend of their own'], ['sea', 'overSea', 1, 'A home over the sea'],
   ['years', 'years', 25, 'Twenty-five years'], ['years', 'years', 100, 'A hundred years'], ['years', 'years', 250, 'Two hundred and fifty years'], ['years', 'years', 500, 'Five hundred years'],
+  // added later: a world from before them counts those it already has quietly (MILES_FIRST)
+  ['town', 'cities', 8, 'Eight cities'],
+  ['years', 'years', 1000, 'A thousand years'], ['years', 'years', 2000, 'Two thousand years'],
+  ['born', 'born', 250, 'Two hundred and fifty lives'], ['born', 'born', 1000, 'A thousand lives'], ['born', 'born', 5000, 'Five thousand lives'], ['born', 'born', 20000, 'Twenty thousand lives'], ['born', 'born', 50000, 'Fifty thousand lives'],
+  ['oldest', 'oldest', 50, 'Fifty years in one place'], ['oldest', 'oldest', 200, 'An old hearth'], ['oldest', 'oldest', 500, 'A place older than memory'], ['oldest', 'oldest', 1000, 'The eternal town'],
+  ['techs', 'techs', 15, 'Fifteen ideas'], ['techs', 'techs', 30, 'Thirty ideas'], ['techs', 'techs', 45, 'Forty-five ideas'], ['techs', 'techs', 60, 'Sixty ideas'], ['techs', 'techs', TECHS.length, 'Everything there is to know'],
+  ['house', 'reign', 3, 'Three of one house'], ['house', 'reign', 7, 'Seven of one house'], ['house', 'reign', 15, 'An unbroken line'],
+  ['legend', 'legend', 3, 'Three legends'], ['legend', 'legend', 10, 'A book of heroes'],
+  ['holy', 'holy', HOLY_GREAT, 'A place of pilgrimage'],
+  ['castle', 'castle', 1, 'A castle built'], ['uni', 'uni', 1, 'A university'],
+  ['peace', 'peace', 25, 'A generation of peace'], ['peace', 'peace', 100, 'A long peace'],
+  ['back', 'comeback', 1, 'Back from the brink'], ['back', 'comeback', 3, 'Not so easily ended'],
+  ['first', 'first', 1, 'The greatest people in the land'],
 ].map(([chain, k, goal, name], i) => ({ id: `${k}${goal}`, chain, k, goal, name, i }));
-const MILE_SAY = { pop: (g) => `${g} of your people alive at once`, places: (g) => `${g} places of your people`, settled: () => 'your band settles for good', towns: (g) => (g > 1 ? `${g} towns or cities` : 'a village grows into a town'), cities: (g) => (g > 1 ? `${g} cities` : 'a town grows into a city'), era: (g) => `your people reach the ${ERAS[g]} age`, chief: () => 'your people raise a chief', king: () => 'a chief of a great people is crowned', temple: () => 'one of your places builds a temple', cathedral: () => 'a cathedral is finished', legend: () => 'one of your people is remembered in song', overSea: () => 'your people settle over the sea', years: (g) => `${g} years since the first fire` };
+const MILES_FIRST = 31;
+const MILE_GROUP = { pop: 'People', born: 'People', back: 'People', first: 'People', home: 'Places', town: 'Places', oldest: 'Places', sea: 'Places', age: 'Learning', techs: 'Learning', uni: 'Learning', rule: 'Rule and peace', house: 'Rule and peace', peace: 'Rule and peace', castle: 'Rule and peace', work: 'Faith and memory', holy: 'Faith and memory', legend: 'Faith and memory', years: 'Faith and memory' };
+const MILE_SAY = {
+  pop: (g) => `${g.toLocaleString('en')} of your people alive at once`, places: (g) => `${g} places of your people`, settled: () => 'your band settles for good', towns: (g) => (g > 1 ? `${g} towns or cities` : 'a village grows into a town'), cities: (g) => (g > 1 ? `${g} cities` : 'a town grows into a city'), era: (g) => `your people reach the ${ERAS[g]} age`, chief: () => 'your people raise a chief', king: () => 'a chief of a great people is crowned', temple: () => 'one of your places builds a temple', cathedral: () => 'a cathedral is finished', legend: (g) => (g > 1 ? `${g} of your people remembered in song` : 'one of your people is remembered in song'), overSea: () => 'your people settle over the sea', years: (g) => `${g.toLocaleString('en')} years since the first fire`,
+  born: (g) => `${g.toLocaleString('en')} children born to your people since the first fire`, oldest: (g) => `one of your places lived in for ${g.toLocaleString('en')} years without a break`, techs: (g) => (g === TECHS.length ? `one of your peoples knows all ${g} technologies` : `one of your peoples knows ${g} technologies`),
+  reign: (g) => `${g} rulers of the same house, one after another`, holy: () => 'pilgrims from far off come to a holy place of yours', castle: () => 'a castle stands in one of your towns', uni: () => 'one of your towns founds a university',
+  peace: (g) => `${g} years without one of your people killed in war`, comeback: (g) => (g > 1 ? `your people have grown back from ${g} great losses` : 'your people lose a quarter of their number, and grow back to what they were'), first: () => 'one of your peoples outnumbers every other people in the land',
+};
+
+// How far along a goal is that has no count of its own, and what it waits for.
+// For something to be learned, f is the share of the ideas on the path to it (everything it needs, all the way back)
+// already known, and q the share of the work of learning them: later ideas are far dearer, so q tells the pace.
+const pathMemo = new Map();
+function techPath(id) {
+  let path = pathMemo.get(id);
+  if (path) return path;
+  const all = new Set([id]);
+  for (const k of all) for (const r of BY_ID[k].req) all.add(r);
+  pathMemo.set(id, (path = [...all]));
+  return path;
+}
+function techPart(c, id) {
+  const path = techPath(id);
+  let sum = 0, got = 0, left = 0, part = 0;
+  for (const k of path) {
+    const cost = BY_ID[k].cost;
+    sum += cost;
+    if (c.techs[k]) got += cost;
+    else {
+      left++;
+      if (c.research && c.research.id === k) {
+        part = Math.min(1, c.research.progress / cost);
+        got += part * cost;
+      }
+    }
+  }
+  return { f: (path.length - left + part) / path.length, q: got / sum, left };
+}
+// the best placed of the spirit's peoples for learning any one of these
+function bestPart(now, ids) {
+  let best = { f: 0, q: 0, left: techPath(ids[0]).length, id: ids[0] };
+  for (const c of now.own) for (const id of ids) {
+    const p = techPart(c, id);
+    if (p.f > best.f) best = { ...p, id };
+  }
+  return best;
+}
+const toLearn = (p) => `${p.left} ${p.left === 1 ? 'idea' : 'ideas'} still to learn, up to ${BY_ID[p.id].name}`;
+// a great building: half the way is learning how, the rest is raising it
+function workPart(s, now, kind, tech) {
+  const p = bestPart(now, [tech]);
+  if (p.left) return { f: p.f * 0.5, q: p.q * 0.5, how: toLearn(p) };
+  const ids = new Set(now.homes.map((t) => t.id));
+  const b = s.buildings.filter((q) => q.type === kind && !q.built && ids.has(q.settle)).sort((x, y) => y.work / (y.slow || y.need || 1) - x.work / (x.slow || x.need || 1))[0];
+  if (!b) return { f: 0.5, how: 'They know how; no town has begun one yet' };
+  const done = Math.min(1, (b.work || 0) / (b.slow || b.need || 1));
+  return { f: 0.5 + done * 0.5, how: `Being built at ${s.settlements[b.settle - 1].name}, ${Math.floor(done * 100)}% done` };
+}
+const MILE_PART = {
+  legend: () => ({ f: 0, how: 'Made by a great deed or a long reign, and told after death' }),
+  settled: (s, now) => ({ f: Math.min(1, now.pop / SETTLE_POP), how: `${now.pop} of the ${SETTLE_POP} people it takes` }),
+  towns: (s, now) => {
+    const top = now.homes.reduce((a, t) => (!a || t.pop > a.pop ? t : a), null), size = top ? Math.min(1, top.pop / 22) : 0;
+    const has = top ? (top.pop >= 22 ? `${top.name} is already big enough` : `${top.name} has ${top.pop} of the 22 people it takes`) : '';
+    if (now.era >= 3) return { f: size, how: has };
+    const p = bestPart(now, eraTechs(3));
+    return { f: (size + p.f) / 2, q: (size + p.q) / 2, how: `Towns come with the Bronze age${has && `; ${has}`}` };
+  },
+  cities: (s, now) => {
+    const top = now.homes.reduce((a, t) => (!a || t.pop > a.pop ? t : a), null), need = now.era >= 4 ? 50 : 60;
+    return { f: top ? Math.min(1, top.pop / need) * (now.era >= 3 ? 1 : 0.5) : 0, how: top ? `${top.name} has ${top.pop} of the ${need} people it takes${now.era >= 3 ? '' : ', and cities come with the Bronze age'}` : '' };
+  },
+  era: (s, now, g) => {
+    const p = bestPart(now, eraTechs(g));
+    return { f: p.f, q: p.q, how: toLearn(p) };
+  },
+  chief: (s, now) => {
+    const p = bestPart(now, ['chiefdom']);
+    return { f: p.f, q: p.q, how: p.left ? toLearn(p) : 'Waiting for someone to follow' };
+  },
+  king: (s, now) => {
+    const p = bestPart(now, ['law']), size = Math.min(1, now.big / 150);
+    return { f: (p.f + size) / 2, q: (p.q + size) / 2, how: [p.left ? toLearn(p) : '', size < 1 ? `${now.big} of the 150 people it takes` : ''].filter(Boolean).join('; ') || 'Waiting for a ruler to be crowned' };
+  },
+  temple: (s, now) => workPart(s, now, 'temple', 'temples'),
+  cathedral: (s, now) => workPart(s, now, 'cathedral', 'cathedrals'),
+  castle: (s, now) => workPart(s, now, 'castle', CIVIC.find((c) => c.kind === 'castle').tech),
+  uni: (s, now) => workPart(s, now, 'university', CIVIC.find((c) => c.kind === 'university').tech),
+  overSea: (s, now) => {
+    const a = bestPart(now, ['sailing']), b = bestPart(now, ['astronomy']), size = Math.min(1, now.big / 100);
+    const p = a.left ? a : b;
+    return { f: (a.f + b.f + size) / 3, q: (a.q + b.q + size) / 3, how: p.left ? toLearn(p) : 'They have the ships and the stars; a crowded port will send settlers one day' };
+  },
+  comeback: (s, now, g) => {
+    const w = s.mileWatch || {};
+    return w.fell ? { f: g > 1 ? 0 : Math.max(0, Math.min(1, (now.pop - w.low) / Math.max(1, w.top - w.low))), how: `They were ${w.top.toLocaleString('en')}, fell to ${w.low.toLocaleString('en')}, and are ${now.pop.toLocaleString('en')} now` } : { f: 0, how: '' };
+  },
+  first: (s, now) => ({ f: now.rival ? Math.min(1, now.big / Math.max(50, now.rival + 1)) : 0, how: `${now.big.toLocaleString('en')} people, against ${now.rival.toLocaleString('en')} in the largest of the others` }),
+};
+const eraTechMemo = {};
+const eraTechs = (g) => eraTechMemo[g] || (eraTechMemo[g] = TECHS.filter((t) => t.era === g).map((t) => t.id));
+// goals that only make sense once something has happened: no house before a chief, no peace before a war, no way back without a fall
+const MILE_SHOW = { reign: (s, now) => now.chief > 0, peace: (s) => !!(s.mileWatch && s.mileWatch.war), comeback: (s) => !!(s.mileWatch && s.mileWatch.fell), first: (s, now) => !!s.peopled && now.rival > 0 };
+// where a goal stands: how far along (0-1), and in words what it waits for
+function milePart(s, m, now) {
+  if (m.goal === 1 || m.k === 'era' || (m.k === 'comeback' && s.mileWatch && s.mileWatch.fell)) {
+    const p = MILE_PART[m.k] && MILE_PART[m.k](s, now, m.goal);
+    return p ? { f: Math.min(0.99, p.f), q: p.q ?? p.f, how: p.how } : { f: 0, q: 0, how: '' };
+  }
+  const have = Math.min(now[m.k], m.goal);
+  return { f: have / m.goal, q: have / m.goal, how: '' };
+}
+const nextMiles = (s, now) => {
+  const got = s.miles || {}, out = [];
+  for (const chain of new Set(MILES.map((m) => m.chain))) {
+    const m = MILES.find((q) => q.chain === chain && !got[q.id]);
+    if (m && (!MILE_SHOW[m.k] || MILE_SHOW[m.k](s, now))) out.push({ m, ...milePart(s, m, now) });
+  }
+  return out;
+};
+
+// What milestones keep an eye on from day to day: the last death in war, and the fall and return of
+// their numbers. A great loss is a quarter of the people at their most; it ends when they are as many again.
+const FALL = 0.75, FALL_MIN = 20;
+function mileWatchDay(s, now) {
+  let w = s.mileWatch;
+  if (!w) {
+    // a world already under way: its history tells of the last war death and the height it once stood at
+    w = s.mileWatch = { top: 0, low: 0, back: 0 };
+    for (const d of s.hist ? s.hist.days : []) {
+      w.top = Math.max(w.top, d[1]);
+      if (d[7] > 0) w.war = d[0] * DAY;
+    }
+  }
+  const today = s.hist && s.hist.days[s.hist.days.length - 1];
+  if (today && today[7] > 0) w.war = s.tick;
+  if (w.fell) {
+    w.low = Math.min(w.low, now.pop);
+    if (now.pop >= w.top) {
+      w.back++;
+      w.fell = 0;
+      w.top = now.pop;
+    }
+  } else if (now.pop > w.top) w.top = now.pop;
+  else if (w.top >= FALL_MIN && now.pop <= w.top * FALL) {
+    w.fell = s.tick;
+    w.low = now.pop;
+  }
+  now.comeback = w.back;
+  now.peace = w.war ? Math.floor((s.tick - w.war) / YEAR) : 0;
+}
+// what the world was like the day a milestone was reached, to look back on
+function mileRecord(s, now) {
+  const top = now.homes.reduce((a, t) => (!a || t.pop > a.pop ? t : a), null);
+  const c = top && clanOfSt(s, top), r = c && c.techs.chiefdom && c.ruler && byId(s, c.ruler);
+  return { pop: now.pop, places: now.places, age: now.era, top: top ? [top.name, top.pop] : null, ruler: r ? `${c.rulerTitle || 'Chief'} ${r.name}` : null };
+}
+const PACE_EVERY = 8, PACE_KEEP = 6; // how far along each goal was, every 8 days: enough to tell its pace
 function milesDay(s) {
   const now = mineNow(s);
+  mileWatchDay(s, now);
   const fresh = !s.miles; // a world from before milestones counts what it already has, quietly
   const got = (s.miles = s.miles || {});
+  const old = !fresh && s.milesN !== MILES.length; // so does one from before some of the goals were added
   for (const m of MILES) {
     if (got[m.id] || now[m.k] < m.goal) continue;
-    got[m.id] = fresh ? -1 : s.tick; // -1: reached before milestones were kept
-    if (fresh) continue;
+    const quiet = fresh || (old && m.i >= (s.milesN || MILES_FIRST));
+    got[m.id] = quiet ? -1 : s.tick; // -1: reached before this milestone was kept
+    if (quiet) continue;
+    (s.mileRec = s.mileRec || {})[m.id] = mileRecord(s, now);
     histMark(s, 'mile', m.name);
     log(s, `Milestone reached: ${m.name} (${MILE_SAY[m.k](m.goal)}).`, 'mile');
   }
+  s.milesN = MILES.length;
+  if (dayOf(s) % PACE_EVERY === 0) {
+    const was = s.milePace || {}, pace = {};
+    for (const g of nextMiles(s, now)) pace[g.m.id] = (was[g.m.id] || []).concat([[s.tick, +g.q.toFixed(4)]]).slice(-PACE_KEEP);
+    s.milePace = pace;
+  }
+}
+// Ticks until a goal is reached if it goes on as it has lately; null when it stands still, slips back or is too new to tell.
+function mileEta(s, m, q) {
+  if (m.k === 'years') return Math.max(0, m.goal * YEAR - s.tick);
+  if (m.k === 'peace' || m.k === 'oldest') return (1 - q) * m.goal * YEAR; // a year a year, for as long as it lasts
+  const p = ((s.milePace || {})[m.id] || [])[0];
+  if (!p || s.tick - p[0] < DAY * PACE_EVERY || q - p[1] < 0.003) return null;
+  return (Math.max(0, 1 - q) * (s.tick - p[0])) / (q - p[1]);
 }
 function milesView(s, now = mineNow(s)) {
-  const got = s.miles || {};
-  const done = MILES.filter((m) => got[m.id]).map((m) => ({ id: m.id, name: m.name, day: got[m.id] > 0 ? Math.floor(got[m.id] / DAY) + 1 : null, tick: got[m.id] }));
-  // the next goal in each chain, nearest first
-  const next = [];
-  for (const chain of new Set(MILES.map((m) => m.chain))) {
-    const m = MILES.find((q) => q.chain === chain && !got[q.id]);
-    if (!m) continue;
-    const have = Math.min(now[m.k], m.goal);
-    next.push({ id: m.id, name: m.name, say: MILE_SAY[m.k](m.goal), have, goal: m.goal, f: m.goal > 1 && m.k !== 'era' ? have / m.goal : 0, i: m.i }); // an age has no count to fill
-  }
-  next.sort((a, b) => b.f - a.f || a.i - b.i);
+  const got = s.miles || {}, rec = s.mileRec || {};
+  const done = MILES.filter((m) => got[m.id]).map((m) => ({ id: m.id, name: m.name, say: MILE_SAY[m.k](m.goal), group: MILE_GROUP[m.chain], day: got[m.id] > 0 ? Math.floor(got[m.id] / DAY) + 1 : null, year: got[m.id] > 0 ? Math.floor(got[m.id] / YEAR) + 1 : null, tick: got[m.id], then: rec[m.id] ? { ...rec[m.id], age: ERAS[rec[m.id].age] } : null }));
+  // the next goal in each chain, the soonest first; those whose pace cannot be told come after, nearest first
+  const next = nextMiles(s, now).map(({ m, f, q, how }) => {
+    const eta = mileEta(s, m, q);
+    return { id: m.id, name: m.name, say: MILE_SAY[m.k](m.goal), group: MILE_GROUP[m.chain], have: Math.min(now[m.k], m.goal), goal: m.goal, count: m.goal > 1 && m.k !== 'era' && m.k !== 'comeback', f, how, etaMs: eta == null ? null : Math.round(eta * TICK_MS), i: m.i };
+  });
+  const SOON = 48 * 3600e3;
+  const rank = (g) => (g.etaMs != null && g.etaMs < SOON ? g.etaMs / SOON : 2 - g.f);
+  next.sort((a, b) => rank(a) - rank(b) || a.i - b.i);
   return { done, next, total: MILES.length };
+}
+// The few goals the main window and the corner widget show all the time, worked out afresh every half minute of play.
+const aheadCache = new WeakMap();
+function milesAhead(s) {
+  const got = Object.keys(s.miles || {}).length;
+  const had = aheadCache.get(s);
+  if (had && had.got === got && s.tick >= had.t && s.tick - had.t < 120) return had.v;
+  const m = milesView(s);
+  const v = { done: m.done.length, total: m.total, next: m.next.filter((g) => g.f > 0).slice(0, 3) };
+  aheadCache.set(s, { t: s.tick, got, v });
+  return v;
 }
 // What the summary of a time away compares against: taken just before catching up.
 function awayStart(s) {
   const now = mineNow(s);
-  return { tick: s.tick, day: dayOf(s), pop: now.pop, places: now.places, towns: now.towns, cities: now.cities, era: now.era, peoples: livingClans(s).length, marks: s.hist ? s.hist.marks.length : 0, techs: Object.fromEntries(now.own.map((c) => [c.id, Object.keys(c.techs)])), clans: now.own.map((c) => c.name), blessed: { ...s.blessed } };
+  return { tick: s.tick, day: dayOf(s), pop: now.pop, places: now.places, towns: now.towns, cities: now.cities, era: now.era, peoples: livingClans(s).length, marks: s.hist ? s.hist.marks.length : 0, goals: Object.fromEntries(nextMiles(s, now).map((g) => [g.m.id, g.f])), techs: Object.fromEntries(now.own.map((c) => [c.id, Object.keys(c.techs)])), clans: now.own.map((c) => c.name), blessed: { ...s.blessed } };
 }
 // How much a turning point matters, by kind; what touches the spirit's own people counts for more.
 const MARK_WEIGHT = { age: 100, mile: 95, plague: 80, famine: 80, war: 70, legend: 65, rule: 60, found: 55, build: 50, unrest: 45, land: 40, move: 30 };
@@ -14789,7 +15008,7 @@ function awaySummary(s, b) {
     world: worldTop.map((m) => ({ day: m.day, kind: m.kind, text: m.text })), worldMore: Math.max(0, world.length - worldTop.length), worldKinds: count(world),
     learned, blessings: tallySince(b.blessed, s.blessed),
     reached: mv.done.filter((m) => m.tick > b.tick).map((m) => m.name),
-    next: mv.next.slice(0, 3),
+    next: mv.next.filter((g) => g.f > 0).slice(0, 4).map((g) => ({ ...g, was: b.goals && b.goals[g.id] != null ? b.goals[g.id] : null })),
     miles: { done: mv.done.length, total: mv.total },
   };
 }
@@ -15630,7 +15849,7 @@ function snapshot(s) {
   for (const p of s.people) if (p.home) homeWealth.set(p.home, (homeWealth.get(p.home) || 0) + (p.wealth || 0));
   return {
     grain: s.grainLands || null, // wild grain stands: one can appear where the band settles
-    seed: s.seed, tick: s.tick, day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
+    seed: s.seed, tick: s.tick, ahead: milesAhead(s), day: dayOf(s), year: Math.floor(s.tick / YEAR) + 1, tod: timeOfDay(s), night: isNight(s),
     W, H, fire: s.settlements[0],
     pop: mineN, world: s.people.length, joined: s.joined || 0, adults, children: mineN - adults, born: s.born, died: s.died, peak: s.peak, generation: s.generation,
     food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith, faithRate: s.faithRate || 0,
@@ -15809,7 +16028,7 @@ const withWorld = (f) => function (s, ...rest) {
 const api = {
   TICK_MS, DAY, YEAR, T, TECHS, ERAS, UPGRADES, techTree, landMap, landValue,
   ownPop: (s) => (s.peopled ? minePeople(s).length : s.people.length),
-  newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, buyUpgrade, chooseGift, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, graveView, pickLife, ageYears,
+  newTribe, step, advance, setStride, economyView, historyView, awayStart, awaySummary, milesView, milesAhead, buyUpgrade, chooseGift, newPair, snapshot, worldView, wearView, erodeView, seenView, takeDirty, serialize, restore, personView, graveView, pickLife, ageYears,
   _blessed: (s, c, id) => mlvl(s, c, id),
   _gifted: (s, c, id, g) => gifted(s, c, id, g),
   _prayer: (s) => prayerOf(s),
