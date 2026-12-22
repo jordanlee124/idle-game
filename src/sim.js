@@ -2920,6 +2920,7 @@ function rulersDay(s) {
     if (!r) {
       const prev = c.ruler;
       c.lastRuler = prev;
+      closeReign(s, c);
       const adults = s.people.filter((p) => inClan(s, c, p) && ageYears(s, p) >= (c.techs.chiefdom ? 16 : 35));
       if (!adults.length) continue;
       let heir = null, how = '';
@@ -3111,31 +3112,35 @@ function gripDay(s, c, mine, pop) {
 // Each people keeps the memory of who ruled it, how they came to it, and how they left it.
 const LINE_MAX = 40;
 const realmSize = (s, c) => s.settlements.reduce((n, t) => (t.clan === c.id && t.pop ? [n[0] + t.pop, n[1] + 1] : n), [0, 0]);
-function lineDay(s, c) {
-  const L = (c.kings = c.kings || []), cur = L[L.length - 1], open = cur && cur.to == null ? cur : null;
-  if (open && open.id === c.ruler) {
-    open.title = c.rulerTitle;
-    if (!c.regent) open.trait = c.rulerTrait;
-    return;
-  }
-  const [pop, places] = realmSize(s, c);
-  if (open) {
-    open.to = s.tick;
-    open.pop1 = pop;
-    open.places1 = places;
-    open.won = (c.fieldsWon || 0) - open.won0;
-    open.lost = (c.fieldsLost || 0) - open.lost0;
-    const p = byId(s, open.id);
-    open.end = c.fell || (p ? (inClan(s, c, p) ? 'lost the rule' : 'left for another people') : 'died');
-    const y = Math.round((open.to - open.from) / YEAR);
-    // a long reign is summed up when it ends
-    if (y >= 10 && isMine(c)) {
-      const size = pop > open.pop0 * 1.15 ? `grew from ${open.pop0} people to ${pop}` : pop < open.pop0 * 0.85 ? `shrank from ${open.pop0} people to ${pop}` : `stayed about as many, ${pop}`;
-      log(s, `${open.name} had led the ${c.name} for ${y} years, and was known as ${open.trait}. In that time they ${size}${open.won || open.lost ? `; ${open.won} ${open.won === 1 ? 'battle was' : 'battles were'} won and ${open.lost} lost` : ''}.`, 'rule');
-    }
-  }
+// the reign that has ended is written down, and a long one is summed up
+function closeReign(s, c) {
+  const L = c.kings, open = L && L.length && L[L.length - 1].to == null ? L[L.length - 1] : null;
+  if (!open) return;
+  const [pop, places] = realmSize(s, c), p = byId(s, open.id);
+  open.to = s.tick;
+  open.pop1 = pop;
+  open.places1 = places;
+  open.won = (c.fieldsWon || 0) - open.won0;
+  open.lost = (c.fieldsLost || 0) - open.lost0;
+  open.end = c.fell || (p ? (inClan(s, c, p) ? 'lost the rule' : 'left for another people') : 'died');
   c.fell = null;
-  const r = rulerOf(s, c);
+  const y = Math.round((open.to - open.from) / YEAR);
+  if (y < 10 || !isMine(c)) return;
+  const size = pop > open.pop0 * 1.15 ? `grew from ${open.pop0} people to ${pop}` : pop < open.pop0 * 0.85 ? `shrank from ${open.pop0} people to ${pop}` : `stayed about as many, ${pop}`;
+  const fights = [open.won ? `won ${open.won === 1 ? 'a battle' : `${open.won} battles`}` : '', open.lost ? `lost ${open.lost === 1 ? (open.won ? 'one' : 'a battle') : `${open.lost}${open.won ? '' : ' battles'}`}` : ''].filter(Boolean).join(' and ');
+  log(s, `${open.name} had led the ${c.name} for ${y} years, and was known as ${open.trait}. In that time they ${size}${fights ? `, and ${fights}` : ''}.`, 'rule');
+}
+function lineDay(s, c) {
+  const L = (c.kings = c.kings || []), cur = L[L.length - 1];
+  if (cur && cur.to == null) {
+    if (cur.id === c.ruler) {
+      cur.title = c.rulerTitle;
+      if (!c.regent) cur.trait = c.rulerTrait;
+      return;
+    }
+    closeReign(s, c);
+  }
+  const [pop, places] = realmSize(s, c), r = rulerOf(s, c);
   if (r) L.push({ id: r.id, name: r.name, title: c.rulerTitle, trait: c.rulerTrait, house: c.house, from: L.length ? s.tick : c.rulerSince || s.tick, to: null, how: c.came || (L.length ? 'chosen' : c.reign > 1 ? 'inherited' : 'the first of the house'), pop0: pop, places0: places, won0: c.fieldsWon || 0, lost0: c.fieldsLost || 0 });
   c.came = null;
   if (L.length > LINE_MAX) L.splice(0, L.length - LINE_MAX);
@@ -3439,7 +3444,7 @@ function crownView(s, c) {
   const how = w ? (w.a === c.id ? w.score : -w.score) : 0;
   return {
     hold: HOLD_WORD(gripOf(c)), grip: Math.round(gripOf(c)), heir: nextInLine(s, c),
-    civil: w ? { rival: ru ? ru.name : other.name, at: ru ? stOf(s, ru).name : null, years: y(s.tick - w.at), going: how > 0 ? 'going their way' : how < 0 ? 'going badly' : 'in the balance', people: realmSize(s, other)[0] } : null,
+    civil: w ? { rival: ru ? ru.name : other.name, at: ru ? stOf(s, ru).name : null, years: y(s.tick - w.at), going: how > 0 ? 'going well for them' : how < 0 ? 'going badly for them' : 'in the balance', people: realmSize(s, other)[0] } : null,
     exiles: exilesOf(s, c).map((p) => ({ name: p.name, place: stOf(s, p).name, among: kp(s, p).name })),
     guests: s.people.filter((p) => p.claim && inClan(s, c, p) && s.clans[p.claim.c - 1]).map((p) => ({ name: p.name, of: s.clans[p.claim.c - 1].name })),
     line: (c.kings || []).slice(-14).reverse().map((k) => {
@@ -3502,6 +3507,7 @@ function crownExile(s, w, a, b) {
     seat.chest -= silver;
     mine.chest = (mine.chest || 0) + silver;
   }
+  makeAlly(s, a, b, 'pact'); // (first, so that the fallen ruler does not flee to the very people who threw him out)
   let fate = '';
   if (old && old !== p && ageYears(s, old) >= 16) {
     if (goExile(s, b, old, '', true)) {
@@ -3509,7 +3515,6 @@ function crownExile(s, w, a, b) {
       fate = `; ${old.name} is the exile now, at ${stOf(s, old).name}`;
     } else b.fell = 'made to give up the rule';
   } else if (old) b.fell = 'put aside as a child';
-  makeAlly(s, a, b, 'pact');
   lifeAdd(s, p, 'claim', `Came home from exile with an army of the ${a.name}, and rules the ${b.name}.`);
   histMark(s, 'rule', `${p.name} came home to rule the ${b.name}`);
   return `${p.name} is home from exile and rules the ${b.name}, sworn to stand with the ${a.name}${silver >= 1 ? ` and ${Math.round(silver)} silver the poorer for their help` : ''}${fate}`;
@@ -7648,7 +7653,7 @@ function makePeace(s, w, a, b, how) {
     addGrudge(s, a, b, 0.3);
     what = `beaten, the ${a.name} gave up their aim${silver >= 1 ? ` and paid the ${b.name} ${Math.round(silver)} silver` : ''}`;
   } else if (how === 'tired') what = `worn out by ${years} year${years > 1 ? 's' : ''} of war${w.lost ? ` and ${w.lost} ${w.lost === 1 ? 'man' : 'men'} lost` : ''}, the ${a.name} gave up their aim and nothing changed hands`;
-  else what = `the war had nothing left to be fought over`;
+  else what = w.claimant && kp0(s, w.claimant) !== a ? `the exile they fought for is gone, and the war with him` : `the war had nothing left to be fought over`;
   log(s, `Peace between the ${a.name} and the ${b.name}: ${what}. They swore to keep it ${swear} years.`, 'war');
   histMark(s, 'war', `Peace between the ${a.name} and the ${b.name}`);
 }
