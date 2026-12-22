@@ -1286,6 +1286,7 @@ function speedOf(s, p) {
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
   else if (t === T.FORD) v *= 0.55; // wading
   else if (t === T.FERRY) v *= 0.8; // rowed over
+  if (p.task && p.task.type === 'march') v = Math.min(v, Wander.MARCH_PACE); // a band on the move keeps together
   return v;
 }
 
@@ -10570,6 +10571,8 @@ function decide(s, p) {
     if (isNight(s)) return { type: 'sleep', tx: st.summer.x + 0.5 + j(1.5), ty: st.summer.y + 0.5 + j(1.5) };
     if (p.hunger < 45 && st.food >= 1) return { type: 'eat', tx: st.summer.x + 0.5 + j(1.5), ty: st.summer.y + 0.5 + j(1.5) };
   }
+  const together = (st.march || st.hunt || st.meet) && Wander.taskFor(s, p, st, age, isNight(s));
+  if (together) return together;
   if (isNight(s)) {
     const h = homeSpot(s, p);
     return { type: 'sleep', tx: h.x, ty: h.y };
@@ -10963,6 +10966,9 @@ function act(s, p, task) {
       else if (dryAt(m.x, m.y)) walk(s, p, m.x, m.y);
       return (task.t -= STRIDE) <= 0;
     }
+    case 'march':
+    case 'drive':
+      return Wander.act(s, p, st, task, walk);
     case 'pray':
       if (!walk(s, p, task.tx, task.ty)) return false;
       if ((task.t -= STRIDE) > 0) return false;
@@ -12572,6 +12578,10 @@ const DEAR_RATION = 20; // in a dearth everyone eats short unless the store hold
 const dearAt = (s, st) => !!(s.dearths && s.dearths.length && s.dearths.some((d) => d.until > s.tick && Math.hypot(d.x - st.x, d.y - st.y) < d.r));
 
 // ---------- the wandering band ----------
+const Wander = require('./wander')({
+  DAY, YEAR, T, nightStart: NIGHT_START, hash, rnd, ageYears, clanOfSt, regionAt, bankAt, log, histMark, relKey, openOf, learn, kin, cancel, scatterWild, herdHunted, gameOf, blockOf, canHunt, hurtNow, tiedHome, isMine, wayFit, wound, lifeAdd,
+  idx: (x, y) => idx(x, y), inMap: (x, y) => inMap(x, y), crossWay: (s, x, y, i) => crossWay(s, x, y, i),
+});
 const SETTLE_POP = 12; // a band this big stops wandering and builds a home
 function wildFood(s, x, y, r) {
   let n = 0;
@@ -12594,12 +12604,13 @@ function moveBands(s) {
     const want = kx.stranger ? 26 : SETTLE_POP;
     // nobody settles for good in sight of another people's village: they move on first, unless they are many
     if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || (!othersNear(s, st, st.x, st.y, KEEP_APART * 0.8)))) {
+      const road = Wander.settled(s, st);
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
       if (kx.stranger) log(s, `The ${kx.name} have grown to ${st.pop}. They stop wandering and settle at ${st.name}.`, 'found');
       else {
-        log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
+        log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.${road}`, 'found');
         histMark(s, 'found', `The band settled at ${st.name}`);
         grainHome(s, st, kx);
       }
@@ -12607,7 +12618,8 @@ function moveBands(s) {
     }
     const days = (s.tick - (st.lastMove || 0)) / DAY;
     // move on when the berries nearby run low, or after a few days in one place
-    if (days < 2 || (days < 5 && wildFood(s, st.x, st.y, 8) > st.pop * 4)) continue;
+    const picked = wildFood(s, st.x, st.y, 8) <= st.pop * 4;
+    if (days < 2 || (days < 5 && !picked)) continue;
     const here = regionAt(s, st.x, st.y), bk = s.rivers ? banks(s) : null, myBank = bk ? bankAt(s, st.x, st.y) : -1;
     let best = null;
     for (let k = 0; k < 40; k++) {
@@ -12621,17 +12633,16 @@ function moveBands(s) {
       const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
       // wide stands of wild grain feed a band for weeks: they come back to them, and in time they stay
       // and a band keeps clear of the camps and villages of other peoples
-      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1) * (kx.habitat ? 0.3 + habitatAt(s, x, y, kx.habitat) * 2 : 1);
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1) * (kx.habitat ? 0.3 + habitatAt(s, x, y, kx.habitat) * 2 : 1) * Wander.campPull(s, kx, x, y);
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
     st.trail = st.trail || [];
-    st.trail.push({ x: st.x, y: st.y });
+    st.trail.push({ x: st.x, y: st.y, ...Wander.setOff(s, st, { x: best.x + 0.5, y: best.y + 0.5 }, picked) });
     if (st.trail.length > 40) st.trail.shift();
     st.x = best.x + 0.5;
     st.y = best.y + 0.5;
     st.lastMove = s.tick;
-    if (st.trail.length <= 2 || rnd(s) < 0.3) log(s, `The band moved on to fresh ground${kx.techs.fire ? ' and lit a new fire' : ''}.`, 'info');
   }
 }
 
@@ -13033,6 +13044,7 @@ function dailyEvents(s) {
   banditDay(s);
   estateDay(s);
   moveBands(s);
+  Wander.day(s);
   splitSettlements(s);
   wildDay(s);
 }
@@ -13510,7 +13522,7 @@ function countSettlements(s) {
     st.peak = Math.max(st.peak, st.pop);
     if (!st.pop) continue;
     const after = tierOf(s, st);
-    if (st.tierName && RANK[after] > RANK[st.tierName]) {
+    if (st.tierName && RANK[after] > RANK[st.tierName] && !st.nomad) {
       const how = after === 'town' ? ' Streets are laid out from a central square.' : after === 'city' ? ' Its streets spread wide' : '';
       log(s, `${st.name} has grown into a ${after}.${how}${after === 'city' ? (clanOfSt(s, st).techs.masonry ? ' and stone walls rise around it.' : '.') : ''}`, 'build');
     }
@@ -13755,6 +13767,7 @@ function die(s, p, cause, quiet) {
     c.research.progress -= lost;
     if (lost > r.cost * 0.02) log(s, `Part of what the ${c.name} were learning about ${r.name} was lost with ${p.name}.`, 'death');
   }
+  if (home && home.nomad && !home.steppe) (home.graves = home.graves || []).push({ name: p.name, tick: s.tick });
   c.deathsToday = (c.deathsToday || 0) + 1;
   tallyDeath(s, c, p, ageYears(s, p));
   if (p.nursingUntil > s.tick) p.nursingUntil = 0;
@@ -14473,6 +14486,7 @@ function step(s) {
   }
 
   robTick(s);
+  Wander.tick(s);
   seaTick(s);
   battlesTick(s);
   hostsTick(s);
@@ -14845,7 +14859,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
+  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -15246,6 +15260,7 @@ function snapshot(s) {
         return [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0, n ? +(x / n).toFixed(1) : null, n ? +(y / n).toFixed(1) : null, n, r.clan, r.host ? r.hold : null];
       });
     })(),
+    meets: Wander.fires(s), // fires two bands share for a night: id, x, y
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1], as = r.siege.assault; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day, as && s.tick < as.until ? as.a : null, as && s.tick < as.until && as.rams ? 1 : 0, +Math.min(1, t.food / Math.max(1, t.pop * 12)).toFixed(2), t.name, r.clan, ringOf(t)]; }),
     // wars going on: attackers, defenders, aim, target place id, its name, x, y, years, how it stands, the attackers' seat x, y

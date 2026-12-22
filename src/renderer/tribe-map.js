@@ -8942,6 +8942,7 @@ const TribeMap = (() => {
       for (const b of snap.buildings) drawHut(b, s, t);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
+      for (const [id, x, y] of snap.meets || []) drawFire({ id: -id, x, y, fire: true }, s, t, snap.night); // a fire two bands share for a night
     } else if (far < 1) {
       ctx.globalAlpha = 1 - far;
       for (const b of snap.buildings) if (b.built) {
