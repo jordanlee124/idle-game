@@ -371,7 +371,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
+  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, shadeRT = [], shadeMesh = null, shadeBlur = [], trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -539,39 +539,90 @@ void main() {
   float tall = smoothstep(0.53, 0.56, m / 6.0); // over walls, towers and the great halls hardly a leaf is left
   finalColor = c * (1.0 - 0.62 * under) * (1.0 - 0.8 * tall);
 }`;
+  // Where the sun's shadows fall, worked out once a frame into a picture of its own (shadeRT), then smoothed along
+  // and across (shadeBlurFrag), so no edge shows the steps it was found with: red is how deep the shadow is, green
+  // how far it fell to get there (of HMAX), blue the height of what it fell on (of HMAX).
+  const HMAX = 1.4; // tiles; the same as MASK_H in tribe-map.js
+  const shadeFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uMask;    // alpha: height, 1 = HMAX tiles
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uShade; // which way shadows fall (tiles across per tile of height), shadow strength, edge light strength
+const float HMAX = ${HMAX};
+float hAt(vec2 uv) { return textureLod(uMask, uv, 0.0).a * HMAX; }
+void main() {
+  float here = hAt(vUV);
+  vec2 sv = uShade.xy * 1.7;
+  sv *= min(1.0, 1.6 / max(length(sv), 1e-4)); // long low-sun shadows capped, so the steps along them stay small
+  vec2 px = sv * uCam.z; // pixels the shadow moves for each tile of height
+  // in shadow if something along the line towards the sun stands taller than the distance to it allows; the steps
+  // lie closest together near at hand, where the edge is sharpest, and there are more of them the closer the view
+  float n = clamp(ceil(length(px) * HMAX / 1.5), 16.0, 44.0);
+  float sh = 0.0, far = 0.0;
+  for (float k = 1.0; k <= n; k += 1.0) {
+    float f = k / n, d = f * (0.4 + 0.6 * f) * HMAX;
+    float m = hAt(vUV - px * d / uView.xy);
+    // the shadow lightens toward its far end
+    float v = smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * d / HMAX);
+    if (v > sh) {
+      sh = v;
+      far = d / HMAX;
+    }
+  }
+  finalColor = vec4(sh, far, here / HMAX, 1.0);
+}`;
+  // one direction of the smoothing: a shadow is crisp at the foot of what casts it and softer the farther it falls,
+  // and it never runs from the ground onto a roof beside it (only places of about the same height are mixed)
+  const shadeBlurFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uDir; // across (1, 0) or down (0, 1)
+float soft(float far) { return max(1.2, uCam.z * (0.02 + 0.065 * far)); } // pixels
+void main() {
+  vec4 c = texture(uTexture, vUV);
+  float rc = c.r > 0.0 ? soft(c.g) : 0.0, reach = soft(1.0);
+  float w = 1.0;
+  vec2 sum = c.rg, far = vec2(c.g * c.r, c.r);
+  for (float k = 1.0; k <= 6.0; k += 1.0) {
+    float off = reach * pow(k / 6.0, 1.5); // closer together near the middle
+    float gap = reach * 1.5 * sqrt(k / 6.0) / 6.0; // each stands for the stretch around it
+    vec2 o = uDir.xy * off / uView.xy;
+    for (float side = -1.0; side <= 1.0; side += 2.0) {
+      vec4 t = texture(uTexture, vUV + o * side);
+      float r = max(rc, t.r > 0.0 ? soft(t.g) : 0.0);
+      if (r <= 0.0) continue;
+      float a = exp(-2.0 * off * off / (r * r)) * max(gap, 0.01) * (1.0 - smoothstep(0.02, 0.09, abs(t.b - c.b)));
+      sum.r += t.r * a;
+      far += vec2(t.g * t.r, t.r) * a;
+      w += a;
+    }
+  }
+  finalColor = vec4(sum.r / w, far.y > 0.0 ? far.x / far.y : 0.0, c.b, 1.0);
+}`;
   const objFrag = `#version 300 es
 precision highp float;
 in vec2 vUV;
 out vec4 finalColor;
 uniform sampler2D uTexture; // the objects picture (premultiplied)
 uniform sampler2D uMask;    // alpha: height, 1 = HMAX tiles
+uniform sampler2D uShadeT;  // red: the shadows, smoothed
 uniform vec4 uCam;
 uniform vec4 uView;
 uniform vec4 uSun;   // towards the sun (x, y), elevation, strength
 uniform vec4 uShade; // which way shadows fall (tiles across per tile of height), shadow strength, edge light strength
-const float HMAX = ${1.4};
+const float HMAX = ${HMAX};
 float hAt(vec2 uv) { return texture(uMask, uv).a * HMAX; }
 void main() {
   vec4 o = texture(uTexture, vUV);
   float here = hAt(vUV);
-  // in shadow if something along the line towards the sun stands taller than the distance to it allows
-  vec2 px = vec2(0.6 / uView.x, 0.0), py = vec2(0.0, 0.6 / uView.y); // about a pixel of the mask
-  vec2 sv = uShade.xy * 1.7;
-  sv *= min(1.0, 1.6 / max(length(sv), 1e-4)); // long low-sun shadows capped, so the steps along them stay small
-  vec2 per = sv * uCam.z / uView.xy; // uv the shadow moves for each tile of height
-  float sh = 0.0;
-  if (uShade.z > 0.01 && length(per) > 0.0) {
-    // a little jitter between pixels turns the steps between samples into a fine grain, which the blur of the mask hides
-    float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    for (int k = 1; k <= 24; k++) {
-      float d = (float(k) + j) / 24.0 * HMAX;
-      vec2 p = vUV - per * d;
-      float m = (hAt(p) * 2.0 + hAt(p + px) + hAt(p - px) + hAt(p + py) + hAt(p - py)) / 6.0;
-      // the shadow softens toward its far end
-      sh = max(sh, smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * float(k) / 24.0));
-    }
-  }
-  sh *= uShade.z;
+  float sh = uShade.z > 0.01 ? texture(uShadeT, vUV).r * uShade.z : 0.0;
   // edge light: the slope of the mask (blurred over a fifth of a tile) against the sun
   float e = 0.2 * uCam.z;
   vec2 dx = vec2(e / uView.x, 0.0), dy = vec2(0.0, e / uView.y);
@@ -579,8 +630,7 @@ void main() {
   float lit = 1.0 - clamp(dot(g, uSun.xy) * 1.6, -1.0, 1.0) * uShade.w * step(0.01, here);
   vec3 rgb = o.rgb * lit * (1.0 - sh * 0.5);
   finalColor = vec4(rgb, o.a + sh * 0.5 * (1.0 - o.a));
-}`;
-  // ---- the ground, built on the graphics card (no picture of the whole screen sent each frame) ----
+}`;  // ---- the ground, built on the graphics card (no picture of the whole screen sent each frame) ----
   // The baked terrain (12 px a tile) is held in 1024 px pieces and sent again only where it changes; the close-up
   // squares are sent once each when painted; the season tints of the far map (drought, autumn, bare woods, snow)
   // are laid over the terrain in one pass, the way the 2D map lays them ('color' blend for autumn and bare).
@@ -847,7 +897,14 @@ void main() {
       seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, mood, seasonU } }) });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
-      objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
+      // the sun's shadows: found from the height mask into [0], smoothed across into [1] and down into [0] again
+      for (let k = 0; k < 2; k++) shadeRT.push(P.RenderTexture.create({ width: 2, height: 2, resolution: 1 }));
+      shadeMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: shadeFrag }, resources: { uMask: maskTex.source, mood } }) });
+      for (let k = 0; k < 2; k++) {
+        const dir = new P.UniformGroup({ uDir: { value: new Float32Array(k ? [0, 1, 0, 0] : [1, 0, 0, 0]), type: 'vec4<f32>' } });
+        shadeBlur.push(new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: shadeBlurFrag }, resources: { uTexture: shadeRT[k].source, mood, dir } }) }));
+      }
+      objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, uShadeT: shadeRT[0].source, mood } }) });
       objRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       objCopy = new P.Sprite(objTex);
       underCopy = new P.Sprite(P.Texture.EMPTY);
@@ -1314,6 +1371,7 @@ void main() {
         groundRT.resize(o.W, o.H, r);
         objRT.resize(o.W, o.H, r);
         canopyRT.resize(o.W, o.H, r);
+        for (const t of shadeRT) t.resize(o.W, o.H, 1); // as fine as the height mask; finer would only cost more
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
         bloomRT[0].resize(qw, qh, 1);
@@ -1360,6 +1418,8 @@ void main() {
       groundMesh.scale.set(o.W, o.H);
       postMesh.scale.set(o.W, o.H);
       objSprite.scale.set(o.W, o.H);
+      shadeMesh.scale.set(o.W, o.H);
+      for (const m of shadeBlur) m.scale.set(o.W, o.H);
       if (o.maskCanvas) {
         maskTex.source.resize(o.maskCanvas.width, o.maskCanvas.height);
         maskTex.source.update();
@@ -1427,6 +1487,11 @@ void main() {
       if (picsOn) picsOnGPU(o);
       if (canopyMesh.visible) app.renderer.render({ container: crownPC, target: canopyRT, clear: true });
       if (o.gpuGround) groundOnGPU(o, o.gpuGround); // after the uniforms, so the season pass sees this frame's camera
+      if (u.uShade[2] > 0.01) {
+        app.renderer.render({ container: shadeMesh, target: shadeRT[0], clear: true });
+        app.renderer.render({ container: shadeBlur[0], target: shadeRT[1], clear: true });
+        app.renderer.render({ container: shadeBlur[1], target: shadeRT[0], clear: true });
+      }
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
       app.renderer.render({ container: bloomMesh[0], target: bloomRT[1], clear: true });
