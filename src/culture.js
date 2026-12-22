@@ -86,6 +86,7 @@ module.exports = (K) => {
   const PAST_MAX = 14;
   function recall(s, c, k, d = {}) {
     if (!c || !KIND[k]) return;
+    if ((k === 'won' || k === 'lost') && d.n < 3) return; // a scuffle, not a battle
     const L = (c.past = c.past || []);
     if (L.some((e) => e.k === k && e.at === (d.at || null) && s.tick - e.t < YEAR * 3)) return; // the same thing twice over
     // a battle that ended with the town taken is one memory, not two
@@ -192,8 +193,8 @@ module.exports = (K) => {
   // what really happened, whatever the song says
   const truth = (g) => ({
     walk: () => 'They wandered with their camp for years before they settled.', home: () => `The band stopped wandering and settled at ${g.at}${g.n ? `, ${g.n} of them` : ''}.`, parted: () => `They were one people with ${the(g.foe)} until they went their own way.`,
-    won: () => `They beat ${the(g.foe)} at ${g.at}. ${PEOPLE(g.n)} died on both sides together.`, held: () => `${cap(the(g.foe))} besieged ${g.at} and went home without it.`, took: () => `They took ${g.at} from ${the(g.foe)}.`, free: () => `They threw off the rule of ${the(g.foe)}.`,
-    lost: () => `They were beaten by ${the(g.foe)} at ${g.at}. ${PEOPLE(g.n)} died on both sides together.`, fell: () => `${g.at} was taken by ${the(g.foe)}.`, plague: () => `${PEOPLE(g.n)} died of ${g.what || 'sickness'} in one year, most of them at ${g.at}.`, hunger: () => `${PEOPLE(g.n)} starved in one year, most of them at ${g.at}.`,
+    won: () => `They beat ${the(g.foe)} at ${g.at}. ${PEOPLE(g.n)} died there.`, held: () => `${cap(the(g.foe))} besieged ${g.at} and went home without it.`, took: () => `They took ${g.at} from ${the(g.foe)}.`, free: () => `They threw off the rule of ${the(g.foe)}.`,
+    lost: () => `They were beaten by ${the(g.foe)} at ${g.at}. ${PEOPLE(g.n)} died there.`, fell: () => `${g.at} was taken by ${the(g.foe)}.`, plague: () => `${PEOPLE(g.n)} died of ${g.what || 'sickness'} in one year, most of them at ${g.at}.`, hunger: () => `${PEOPLE(g.n)} starved in one year, most of them at ${g.at}.`,
     fire: () => `${g.n} buildings burned at ${g.at}.`, quake: () => `The earth shook at ${g.at}.`, flood: () => `The river flooded ${g.at}.`, broken: () => 'Their realm fell apart and its towns went their own way.',
     hero: () => `${g.who} ${g.ep || ''} died${g.at ? ` at ${g.at}` : ''}.`.replace('  ', ' '), ruler: () => `${g.who} ruled them for ${g.n} years.`,
   }[g.k]());
@@ -486,7 +487,7 @@ module.exports = (K) => {
       art: { ...artView(s, c), motif: MOTIF[a.m], bandName: BANDS[a.band], cols: colsOf(c, a).map((q) => ({ name: q[0], hex: q[1] })), from: a.from, kept: a.kept || null, kin, notes: (a.notes || []).map((n) => [yr(n[0]), n[1]]) },
       form: FORMS[a.form].name, play: playedOn(c),
       songs: (c.songs || []).slice().sort((p, q) => worth(s, q) - worth(s, p)).map((g) => ({
-        title: g.title, verse: verse(s, c, g), truth: truth(g), sad: !!KIND[g.k].sad, maker: g.maker, of: g.ofName, own: g.of === c.id, by: g.by, from: g.from || null, year: yr(g.made), when: yr(g.t), age: ago(g.made), v: g.v, state: g.written ? 'written down' : GROWN[g.v], written: !!g.written, also: heard(g).slice(0, 4),
+        title: g.title, verse: verse(s, c, g), truth: g.of === c.id ? truth(g) : truth(g).replace(/\bThey were\b/, `The ${g.ofName} were`).replace(/^They\b/, `The ${g.ofName}`), sad: !!KIND[g.k].sad, maker: g.maker, of: g.ofName, own: g.of === c.id, by: g.by, from: g.from || null, year: yr(g.made), when: yr(g.t), age: ago(g.made), v: g.v, state: g.written ? 'written down' : GROWN[g.v], written: !!g.written, also: heard(g).slice(0, 4),
       })),
       lost: c.lost || 0, lostSongs: (c.lostSongs || []).slice().reverse().map((l) => ({ title: l[0], year: yr(l[1]), heard: l[2] })),
       monuments: s.buildings.filter((b) => b.type === 'memorial' && b.built && b.mem && b.mem.clan === c.id).map((b) => memText(s, b)),

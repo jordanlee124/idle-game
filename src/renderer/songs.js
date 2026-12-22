@@ -88,7 +88,7 @@ const Songs = (() => {
     side.appendChild(el('p', '', `Their sign is ${a.motif}. They paint and weave ${a.bandName}, in ${andList(a.cols.map((c) => c.name))}.`));
     const kin = [];
     if (a.from) kin.push(`They came from the ${a.from}, and kept the ${a.kept}.`);
-    if (a.kin.length) kin.push(`The ${andList(a.kin)} ${a.kin.length === 1 ? 'wears' : 'wear'} the same sign.`);
+    if (a.kin.length) kin.push(`The ${andList(a.kin)} wear the same sign.`);
     for (const n of a.notes) kin.push(`In year ${n[0]} they ${n[1]}.`);
     if (kin.length) side.appendChild(el('p', 'muted', kin.join(' ')));
     art.appendChild(side);
