@@ -87,7 +87,7 @@ const Ways = (() => {
         m *= 1 + (end.amp == null ? 0.55 : end.amp) * (1 - u) * (1 - u);
       } else if (end.k === 'fray') {
         const len = Math.min(end.len || 1.8, L * 0.6);
-        m *= at >= len ? 1 : 0.12 + 0.88 * ease(at / len);
+        m *= at >= len ? 1 : 0.4 + 0.6 * Math.sqrt(at / len);
       } else if (end.k === 'into') {
         // a street going on as a country road narrows to its width
         const u = ease(clamp(at / Math.min(1.8, L * 0.6), 0, 1));
@@ -103,7 +103,7 @@ const Ways = (() => {
   function ribbon(path, w, scale, trim) {
     let line = w.line;
     const L = line[line.length - 1][2];
-    const cut = (e) => (e.k === 'worn' ? tailLen(L) : !trim ? 0 : e.k === 'join' ? e.r + 0.05 : e.k === 'fray' ? Math.min(e.len || 1.8, L * 0.6) * 0.45 : 0);
+    const cut = (e) => (e.k === 'worn' ? tailLen(w, L) : !trim ? 0 : e.k === 'join' ? e.r + 0.05 : e.k === 'fray' ? Math.min(e.len || 1.8, L * 0.6) * 0.45 : 0);
     const from = cut(w.a), to = L - cut(w.b);
     if (from > 0 || to < L) line = line.filter((p) => p[2] >= from && p[2] <= to);
     if (trim && w.gaps) {
@@ -151,19 +151,20 @@ const Ways = (() => {
     const out = [], L = lineEnd(w.line);
     for (const first of [true, false]) {
       if ((first ? w.a : w.b).k !== 'worn') continue;
-      const T = tailLen(L), at = first ? w.line.findIndex((p) => p[2] >= T) : w.line.findLastIndex((p) => p[2] <= L - T);
+      const T = tailLen(w, L), at = first ? w.line.findIndex((p) => p[2] >= T) : w.line.findLastIndex((p) => p[2] <= L - T);
       const pts = first ? w.line.slice(0, at + 1).reverse() : w.line.slice(at);
       if (at < 0 || pts.length < 2) continue;
       // (a hair's overlap with the way it goes on from)
       const d = dist(pts[0], pts[1]) || 1;
       pts[0] = [pts[0][0] - ((pts[1][0] - pts[0][0]) / d) * 0.03, pts[0][1] - ((pts[1][1] - pts[0][1]) / d) * 0.03];
       const e = pts[pts.length - 1], q = pts[Math.max(0, pts.length - 4)], l = dist(e, q) || 1;
-      const line = resample([...pts, [e[0] + ((e[0] - q[0]) / l) * 0.6, e[1] + ((e[1] - q[1]) / l) * 0.6]]);
+      const on = w.lv === 2 ? 1.2 : 0.6;
+      const line = resample([...pts, [e[0] + ((e[0] - q[0]) / l) * on, e[1] + ((e[1] - q[1]) / l) * on]]);
       out.push({ line, hw: w.hw, a: { k: 'cut' }, b: { k: 'thin' }, seed: w.seed + (first ? 400 : 500), rough: 0.09, from: line[0], to: line[line.length - 1], road: w.road });
     }
     return out;
   }
-  const tailLen = (L) => Math.min(TAIL, L * 0.45);
+  const tailLen = (w, L) => Math.min(w.lv === 2 ? 0.7 : TAIL, L * 0.45); // (paving is laid to its end, or nearly)
   function disc(path, x, y, r) {
     path.moveTo(x + r, y);
     path.arc(x, y, r, 0, Math.PI * 2);
