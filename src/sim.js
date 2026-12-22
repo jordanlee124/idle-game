@@ -3490,7 +3490,7 @@ function exilesDay(s) {
     if (!seat || !seat.pop || ours < theirs * 0.6) continue;
     const from = s.settlements.filter((t) => t.clan === host.id && t.pop && !t.nomad).sort((a, b) => Math.hypot(a.x - seat.x, a.y - seat.y) - Math.hypot(b.x - seat.x, b.y - seat.y))[0];
     if (!from || Math.hypot(from.x - seat.x, from.y - seat.y) >= 90 || (!host.techs.canoes && regionAt(s, from.x, from.y) !== regionAt(s, seat.x, seat.y))) continue;
-    if (rnd(s) > 0.02 * (host.rulerTrait === 'bold' ? 1.8 : host.rulerTrait === 'cautious' ? 0.4 : 1) * (0.5 + rel.t)) continue;
+    if (rnd(s) > 0.06 * (host.rulerTrait === 'bold' ? 1.8 : host.rulerTrait === 'cautious' ? 0.4 : 1) * (0.5 + rel.t)) continue;
     const w = { id: (s.nextWar = (s.nextWar || 0) + 1), a: host.id, b: c.id, goal: 'throne', claimant: p.id, target: seat.id, at: s.tick, score: 0, camp: 1, lastCamp: s.tick, men0: menOf(s, host), lost: 0 };
     (s.wars = s.wars || []).push(w);
     const y = Math.max(1, Math.round((s.tick - p.claim.at) / YEAR)), hr = rulerOf(s, host);
