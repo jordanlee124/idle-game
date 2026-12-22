@@ -2296,7 +2296,7 @@ const TribeMap = (() => {
   }
 
   const CIVIC_COL = { well: '#8d8a82', shrine: '#c8c4b8', granary: '#d9b25a', kiln: '#b0583a', forge: '#4a4440', hall: '#c8a060', temple: '#ece4cf', market: '#c8463a', mill: '#9a7a44', school: '#8a4a36', windmill: '#c8b48a', monastery: '#b8ae98', castle: '#8d8a82', guildhall: '#d8c8a0', university: '#a8956e', cathedral: '#c8c2b2' };
-  const PLACE_NAME = { well: 'Well', shrine: 'Shrine', granary: 'Granary', kiln: 'Kiln', forge: 'Forge', hall: 'Hall', temple: 'Temple', market: 'Market', mill: 'Watermill', school: 'School', windmill: 'Windmill', monastery: 'Monastery', castle: 'Castle', guildhall: 'Guildhall', university: 'University', cathedral: 'Cathedral', barrow: 'Long barrow, a grave for the dead', mound: "Round barrow, a chief's grave", henge: 'Great stones, where a people meets at midsummer', spring: 'Holy spring', tomb: "Prophet's tomb" };
+  const PLACE_NAME = { memorial: 'A monument', well: 'Well', shrine: 'Shrine', granary: 'Granary', kiln: 'Kiln', forge: 'Forge', hall: 'Hall', temple: 'Temple', market: 'Market', mill: 'Watermill', school: 'School', windmill: 'Windmill', monastery: 'Monastery', castle: 'Castle', guildhall: 'Guildhall', university: 'University', cathedral: 'Cathedral', barrow: 'Long barrow, a grave for the dead', mound: "Round barrow, a chief's grave", henge: 'Great stones, where a people meets at midsummer', spring: 'Holy spring', tomb: "Prophet's tomb" };
   const STYLE_COL = { hide: '#8b6a3e', mud: '#b98c5a', stone: '#9a9890' };
   function rect(x, y, w, hh, c) {
     if (noBaked && BAKED.has(c)) return;
@@ -3204,6 +3204,9 @@ const TribeMap = (() => {
         ctx.strokeRect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3);
         return;
       }
+      case 'memorial': // a cairn, post, stone, statue or column for something that happened (culture-art.js)
+        if (b.mem) CultureArt.monument(ctx, b.mem, cx, cy, s, b.id);
+        return;
       case 'mound': { // a chief's round barrow, ringed by its ditch
         ctx.strokeStyle = 'rgba(60,50,30,0.35)';
         ctx.lineWidth = Math.max(1, s * 0.1);
@@ -4967,7 +4970,7 @@ const TribeMap = (() => {
     const snowQ = Math.round(snowNow * 12) / 12;
     const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP)));
     const flag = b.kind === 'hall' || b.kind === 'castle' ? clanColor((snap.settlements[b.settle - 1] || {}).clan) : '';
-    const key = 'c|' + b.kind + '|' + b.style + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0) + '|' + flag;
+    const key = 'c|' + b.kind + (b.mem ? b.mem.down + b.mem.mk + Math.round(b.mem.old * 10) : '') + '|' + b.style + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0) + '|' + flag;
     let e = homePics.get(b.id);
     if (!e || e.key !== key) {
       const R = 1.9; // tiles from the middle to the picture's edge: the widest kinds (cathedral, castle, henge) with their shadow
@@ -4985,7 +4988,7 @@ const TribeMap = (() => {
       civPart = 1;
       try {
         drawCivic(b, 0, 0, sq, 0);
-        if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, sq);
+        if (b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring' && b.kind !== 'memorial') roofSnow(b, 0, 0, sq);
       } finally {
         ctx = keep;
         snowNow = keepSnow;
@@ -5123,7 +5126,7 @@ const TribeMap = (() => {
         m.fill();
         m.restore();
       }, ht);
-      if (!pic && b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring') roofSnow(b, 0, 0, s);
+      if (!pic && b.kind !== 'barrow' && b.kind !== 'mound' && b.kind !== 'henge' && b.kind !== 'spring' && b.kind !== 'memorial') roofSnow(b, 0, 0, s);
     }
     ctx.restore();
   }
@@ -9100,6 +9103,7 @@ const TribeMap = (() => {
       if (!spot) continue;
       labelBoxes.push(spot[2]);
       const nx = spot[0] - (signs * 15) / 2;
+      if (c.art) CultureArt.badge(ctx, c.art, nx - (tw - signs * 15) / 2 - 10, spot[1] - 1, 8.5);
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(12,12,10,0.7)';
       ctx.strokeText(name, nx, spot[1]);
@@ -9128,6 +9132,7 @@ const TribeMap = (() => {
     live.forEach((c, k) => {
       ctx.fillStyle = c.color;
       ctx.fillRect(W - 230, 37 + k * 18, 10, 10);
+      if (c.art) CultureArt.emblem(ctx, c.art.m, W - 225, 42 + k * 18, 4.4, '#1c1814');
       ctx.fillStyle = '#ece4d6';
       ctx.font = '12px Segoe UI, sans-serif';
       ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 214, 46 + k * 18);
@@ -10352,6 +10357,25 @@ const TribeMap = (() => {
       drawBeast(px, py, s, c[0] - p[0] < 0 ? Math.PI : 0, c[2] || 0, mv ? performance.now() / 1000 : 0, !c[2] && k % 4 === 0);
     }
 
+    // rocks the wandering bands painted
+    for (const p of snap.paint || []) {
+      const x = sx(p.x + 0.5), y = sy(p.y + 0.5);
+      if (onScreen(x, y, s * 2)) CultureArt.painting(ctx, p, x, y, s);
+    }
+    // close up, what each monument is for
+    if (s >= 22) {
+      ctx.font = '600 10px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      for (const b of snap.buildings) {
+        if (!b.mem || !b.built) continue;
+        const x = sx(b.x + 0.5), y = sy(b.y + 0.5) + s * 0.75 + 10;
+        if (!onScreen(x, y, 120)) continue;
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.fillText(b.mem.text, x + 1, y + 1);
+        ctx.fillStyle = '#f0e2b8';
+        ctx.fillText(b.mem.text, x, y);
+      }
+    }
     // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
     for (const [hx, hy, name] of snap.heroStones || []) {
       const x = sx(hx), y = sy(hy);
@@ -10450,6 +10474,9 @@ const TribeMap = (() => {
       // what each place is suffering, over its fire
       const r = Math.max(7, Math.min(12, s * 0.32));
       for (const st of snap.settlements) if (st.pop) drawWoeRow(st, sx(st.x), sy(st.y) - s * 3.2, r, t);
+      // at dusk, the song at each fire
+      const dusk = Math.max(0, Math.min(1, (snap.tod - 0.65) / 0.02, (0.8 - snap.tod) / 0.03));
+      if (dusk > 0) for (const st of snap.settlements) if (st.song && !(st.woe && st.woe.riot) && onScreen(sx(st.x), sy(st.y), s * 4)) CultureArt.song(ctx, st.song, sx(st.x), sy(st.y) - s * 2.3, s, t, dusk);
     }
     if (mid > 0) drawTradeLabels();
     else tradeLabels = [];
@@ -10565,7 +10592,7 @@ const TribeMap = (() => {
           if (d < bd) [b, bd] = [q, d];
         }
         const st = b && snap.settlements.find((t) => t.id === b.settle);
-        canvas.title = b ? `${PLACE_NAME[b.kind]}${st ? ` of ${st.name}` : ''}${b.built ? '' : ' (being built)'}${b.holy ? ` · a place of pilgrimage, fame ${Math.round(b.holy)}` : ''}` : '';
+        canvas.title = b && b.mem ? `${b.mem.text}${b.built ? '' : ' (being built)'}${b.mem.down ? ' (thrown down)' : ''}` : b ? `${PLACE_NAME[b.kind]}${st ? ` of ${st.name}` : ''}${b.built ? '' : ' (being built)'}${b.holy ? ` · a place of pilgrimage, fame ${Math.round(b.holy)}` : ''}` : '';
       } else if (cam.s < CLOSE) {
         const w = toWorld(e);
         const st = snap.settlements.find((t) => Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));

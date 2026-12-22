@@ -314,6 +314,7 @@ $('openTree').addEventListener('click', (e) => {
 $('techBox').addEventListener('click', () => TechTree.open());
 $('openEcon').addEventListener('click', () => Economy.open());
 $('histBtn').addEventListener('click', () => History.open());
+$('songBtn').addEventListener('click', () => Songs.open());
 $('stores').addEventListener('click', () => Economy.open());
 $('treeClose').addEventListener('click', () => TechTree.close());
 $('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
