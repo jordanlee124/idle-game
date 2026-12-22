@@ -14359,7 +14359,7 @@ const MILES = [
   ['work', 'temple', 1, 'A temple raised'], ['work', 'cathedral', 1, 'A cathedral finished'],
   ['legend', 'legend', 1, 'A legend of their own'], ['sea', 'overSea', 1, 'A home over the sea'],
   ['years', 'years', 25, 'Twenty-five years'], ['years', 'years', 100, 'A hundred years'], ['years', 'years', 250, 'Two hundred and fifty years'], ['years', 'years', 500, 'Five hundred years'],
-  // added later: a world from before v0.145 counts those it already has quietly (MILES_FIRST)
+  // added later: a world from before them counts those it already has quietly (MILES_FIRST)
   ['town', 'cities', 8, 'Eight cities'],
   ['years', 'years', 1000, 'A thousand years'], ['years', 'years', 2000, 'Two thousand years'],
   ['born', 'born', 250, 'Two hundred and fifty lives'], ['born', 'born', 1000, 'A thousand lives'], ['born', 'born', 5000, 'Five thousand lives'], ['born', 'born', 20000, 'Twenty thousand lives'], ['born', 'born', 50000, 'Fifty thousand lives'],
