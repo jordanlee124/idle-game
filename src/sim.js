@@ -3119,7 +3119,7 @@ function woesDay(s, c) {
     c.trust = Math.min(60, c.trust + 12);
     for (const t of sts) t.food -= Math.min(t.food * 0.1, t.pop * 0.5);
     if (isMine(c) || pop >= 150) log(s, `After ${WOES[c.woe.k].after}, the ${c.name} feared they had given ${god} too little. They killed their best beasts at the shrine and prayed for ${WOES[c.woe.k].for}.`, 'faith');
-  } else if (c.trust < 28 && faithOfClan(s, c).old && rnd(s) < 0.5) turnToGod(s, c, sts);
+  } else if (c.trust < 28 && faithOfClan(s, c).old && !(c.turnAt > s.tick - YEAR * 25) && rnd(s) < 0.35) turnToGod(s, c, sts);
 }
 function turnToGod(s, c, sts) {
   const was = godOf(s, c), woe = c.woe.k, list = [];
@@ -3145,6 +3145,7 @@ function turnToGod(s, c, sts) {
     delete fs[old.id];
   }
   c.turned = (c.turned || 0) + 1;
+  c.turnAt = s.tick; // a people does not change its god twice in one generation
   log(s, `After ${WOES[woe].after}, the ${c.name} lost trust in ${was}. ${to.from ? `They saw that the ${to.from.name} fared better under ${to.god}, and now pray there first` : `Their keepers dreamed of ${to.god}, and now pray there first`}. ${cap1(was)} keeps a smaller place at the shrine.`, 'faith');
   histMark(s, 'rule', `The ${c.name} turned to ${to.god}`);
 }
@@ -3265,9 +3266,9 @@ function feastGuests(s, c, st) {
 }
 // While a people keeps its god's great feast, others who pray to the same god do not raid it
 const godsPeace = (s, a, b) => !!a.faith && a.faith === b.faith && feastsOf(godOf(s, a)).some((f) => f.great && f.season === seasonOf(s));
-// feasting now, or still talking about it
+// feasting now; and the good a feast does while people still talk about it (a thin one half as much)
 const feasting = (s, st) => st.feastUntil > s.tick && !(st.feastFrom > s.tick);
-const feastGlow = (s, st) => (st.feastUntil > s.tick - DAY * (3 - (st.feastLen || 1)) ? st.feastFat ?? 1 : 0);
+const feastGlow = (s, st) => (st.feastUntil > s.tick - DAY * (3 - (st.feastLen || 1)) ? 0.5 + 0.5 * (st.feastFat ?? 1) : 0);
 
 // ---- a ruler and a new faith ----
 // When a new faith takes hold among a people whose ruler keeps another, the ruler must choose: let it be,

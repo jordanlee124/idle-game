@@ -322,7 +322,7 @@ test('a people whose god lets it down makes an offering, then turns to another g
   const was = c.god;
   s.tick = Math.ceil(s.tick / S.YEAR) * S.YEAR;
   const seen = [];
-  for (let y = 0; y < 12 && c.god === was; y++) {
+  for (let y = 0; y < 30 && c.god === was; y++) {
     c.woes = { hunger: 50 };
     S._beliefDay(s);
     seen.push(...s.log.filter((l) => l.kind === 'faith').map((l) => l.text));
