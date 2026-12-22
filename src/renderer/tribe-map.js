@@ -48,6 +48,8 @@ const TribeMap = (() => {
     return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
   }
 
+  GroundArt.use({ h, vnoise });
+
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
   // beaches and water blend instead of showing tile edges. Trees, bushes and fields are drawn on top.
@@ -85,6 +87,99 @@ const TribeMap = (() => {
   }
   const isPine = (x, y) => (tileAt(x, y) === T.TREE ? conifers[inY(y) * world.W + inX(x)] : 0);
   const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
+  // How sandy each land tile is, softened with its neighbours so a beach has no tile corners (the water counts as
+  // neither), and which tiles are near enough to sand to ask about at all. Kept up to date tile by tile.
+  let sandSoft = null, sandNear = null;
+  function softenSand(x0, y0, x1, y1) {
+    const w = world.W, n = w * world.H;
+    if (!sandSoft || sandSoft.length !== n) {
+      sandSoft = new Float32Array(n);
+      sandNear = new Uint8Array(n);
+    }
+    for (let y = Math.max(0, y0); y <= Math.min(world.H - 1, y1); y++)
+      for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+        let sum = 0, wt = 0, near = 0, all = 1;
+        for (let j = -2; j <= 2; j++)
+          for (let k = -2; k <= 2; k++) {
+            const t = tileAt(x + k, y + j);
+            if (t === T.SAND) near = 1;
+            else all = 0;
+            if (t === T.WATER || Math.abs(j) > 1 || Math.abs(k) > 1) continue;
+            const c = (j ? 1 : 2) * (k ? 1 : 2);
+            sum += t === T.SAND ? c : 0;
+            wt += c;
+          }
+        const i = y * w + x;
+        sandSoft[i] = wt ? sum / wt : 0;
+        sandNear[i] = near + all; // 2: nothing but sand all round
+      }
+  }
+  const sandyAt = (x, y) => sandSoft[inY(y) * world.W + inX(x)];
+  const nearSand = (fx, fy) => sandNear[inY(Math.floor(fy)) * world.W + inX(Math.floor(fx))];
+  const smooth = (a, b, v) => {
+    const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  // a tile changed: only a change to or from sand or water by a beach matters here
+  function sandChanged(x, y) {
+    const i = y * world.W + x;
+    if (!sandNear[i] && world.tiles[i] !== T.SAND) return;
+    softenSand(x - 2, y - 2, x + 2, y + 2);
+    bakeSand(x - 4, y - 4, x + 4, y + 4);
+  }
+  // The beach worked out ahead at SU samples a tile, as the shore is: how sandy each point is, pushed about by slow
+  // noise so its edge wanders, and the light on the low hummocks the wind heaps up.
+  let sandUp = null, sandHum = null;
+  function bakeSand(x0, y0, x1, y1) {
+    const uw = world.W * SU, n = uw * world.H * SU;
+    if (!sandUp || sandUp.length !== n) {
+      sandUp = new Float32Array(n);
+      sandHum = new Float32Array(n);
+    }
+    for (let y = Math.max(0, y0); y <= Math.min(world.H - 1, y1); y++)
+      for (let x = Math.max(0, x0); x <= Math.min(world.W - 1, x1); x++) {
+        // (one tile further than sand is asked about, as points are read between samples)
+        const any = sandNear[y * world.W + x] || nearSand(x - 1, y) || nearSand(x + 1, y) || nearSand(x, y - 1) || nearSand(x, y + 1) || nearSand(x - 1, y - 1) || nearSand(x + 1, y - 1) || nearSand(x - 1, y + 1) || nearSand(x + 1, y + 1);
+        for (let v = y * SU; v < (y + 1) * SU; v++)
+          for (let u = x * SU; u < (x + 1) * SU; u++) {
+            if (!any) {
+              sandUp[v * uw + u] = 0;
+              continue;
+            }
+            const fx = (u + 0.5) / SU, fy = (v + 0.5) / SU;
+            sandUp[v * uw + u] = field(fx + (vnoise(fx * 0.6, fy * 0.6, 83) - 0.5) * 1.5, fy + (vnoise(fx * 0.6, fy * 0.6, 84) - 0.5) * 1.5, sandyAt);
+            sandHum[v * uw + u] = (vnoise(fx * 0.95, fy * 1.25, 86) - vnoise(fx * 0.95 - 0.3, fy * 1.25 - 0.34, 86)) * 0.34;
+          }
+      }
+  }
+  // a point between those samples
+  function between(a, fx, fy) {
+    const uw = world.W * SU, uh = world.H * SU;
+    const gx = Math.max(0, Math.min(uw - 1.001, fx * SU - 0.5)), gy = Math.max(0, Math.min(uh - 1.001, fy * SU - 0.5));
+    const x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0, i = y0 * uw + x0;
+    return (a[i] * (1 - tx) + a[i + 1] * tx) * (1 - ty) + (a[i + uw] * (1 - tx) + a[i + uw + 1] * tx) * ty;
+  }
+  // how much sand lies at a point (0..1), with a frayed edge toward the grass; sd is the distance from the shore
+  function sandCover(fx, fy, sd, n2) {
+    const near = nearSand(fx, fy);
+    if (near !== 1) return near ? 1 : 0;
+    // sand reaches along the water's edge past the last sandy tile, so no sliver of grass is left there
+    let sf = between(sandUp, fx, fy);
+    if (sf < 0.04) return 0;
+    sf += (n2 - 0.5) * 0.22 + (sd > -1 ? smooth(-1, -0.25, sd) * 0.45 * smooth(0.04, 0.25, sf) : 0);
+    if (sf < 0.2) return 0;
+    if (sf > 0.74) return 1;
+    return smooth(0.34, 0.6, sf + (vnoise(fx * 3.1, fy * 3.1, 82) - 0.5) * 0.28);
+  }
+  // The bare rim by the water. By a beach it is wet sand; elsewhere a river bank: dark silt on rich land,
+  // gravel on poor. Leaves the colour in shoreRGB.
+  const shoreRGB = [0, 0, 0];
+  function shoreTone(fx, fy, n2, sandy) {
+    const stony = Math.max(0, Math.min(1, (0.62 - field(fx, fy, soilAt)) * 1.8 + (n2 - 0.5) * 0.9));
+    shoreRGB[0] = mix(mix(98, 142, stony), 168, sandy);
+    shoreRGB[1] = mix(mix(82, 130, stony), 148, sandy);
+    shoreRGB[2] = mix(mix(56, 104, stony), 106, sandy);
+  }
   // water with 5 fish or more looks full (the game only reports fish changes below that)
   const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(5, resAt(x, y)) / 5 : 1);
   const mix = (a, b, t) => a + (b - a) * t;
@@ -198,7 +293,7 @@ const TribeMap = (() => {
   function groundPixel(fx, fy, out, o) {
     const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
     const sd = shoreAt(fx, fy, n2);
-    let r, g, b, iceA = 0;
+    let r, g, b, iceA = 0, sand = 0;
     if (sd > 0) {
       // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
       const d = Math.min(1, 0.12 + sd / 2.6), depth = d * (2 - d);
@@ -241,13 +336,27 @@ const TribeMap = (() => {
           b = mix(b, mix(mix(52, 54, pine), 44, moss) * lum, k);
         }
       }
-      // beaches: sand tiles, and a soft rim along every shore
-      const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
-      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (sd + 0.3) / 0.22)));
+      // the bare rim along the water, here wide and there hardly any
+      sand = sandCover(fx, fy, sd, n2);
+      const rim = sd > -0.6 ? smooth(-0.16 - n1 * 0.42, -0.06 - n1 * 0.1, sd) : 0;
+      if (rim > 0 && sand < 1) {
+        shoreTone(fx, fy, n2, sand);
+        const k = rim * 0.92, l = 0.9 + vnoise(fx * 4.3, fy * 4.3, 85) * 0.2;
+        r = mix(r, shoreRGB[0] * l, k);
+        g = mix(g, shoreRGB[1] * l, k);
+        b = mix(b, shoreRGB[2] * l, k);
+      }
       if (sand > 0) {
-        r = mix(r, 204, sand);
-        g = mix(g, 186, sand);
-        b = mix(b, 134, sand);
+        // dry sand, paler or more golden from place to place, heaped by the wind into low hummocks lit from the
+        // top left; damp and darker toward the water, wet at its edge, with a line of weed at the last high water
+        const tone = n1 * 0.6 + n2 * 0.4;
+        const hum = sd < -0.5 ? between(sandHum, fx, fy) * smooth(-0.5, -1.4, sd) : 0;
+        const damp = smooth(-0.62, -0.3, sd + (n2 - 0.5) * 0.35), wet = smooth(-0.24, -0.08, sd + (n2 - 0.5) * 0.12);
+        const tide = Math.abs(sd + 0.66 + (n1 - 0.5) * 0.3 + (n2 - 0.5) * 0.12), weed = tide > 0.07 ? 0 : (1 - smooth(0.01, 0.07, tide)) * smooth(0.42, 0.66, vnoise(fx * 2.1, fy * 2.1, 87)) * smooth(0.35, 0.75, vnoise(fx * 8.3, fy * 8.3, 89)) * 0.36;
+        const l = (1 + hum) * (1 - weed);
+        r = mix(r, mix(mix(mix(224, 204, tone), 190, damp), 160, wet) * l, sand);
+        g = mix(g, mix(mix(mix(207, 183, tone), 168, damp), 140, wet) * l, sand);
+        b = mix(b, mix(mix(mix(163, 131, tone), 122, damp), 102, wet) * l, sand);
       }
     }
     if (gs) {
@@ -265,7 +374,7 @@ const TribeMap = (() => {
       } else {
         if (gs.autumn > 0) {
           // the grass yellows, and fallen leaves lie thick under the broadleaf trees
-          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
+          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
           r = mix(r, 168, lit);
           g = mix(g, 128, lit);
           b = mix(b, 58, lit);
@@ -287,9 +396,10 @@ const TribeMap = (() => {
       const edge = Math.max(0, Math.min(1, 1 - sd / 0.07));
       if (edge > iceA) {
         const k = edge > 0 ? (edge - iceA) / edge : 0;
-        r = mix(r, 172, k);
-        g = mix(g, 158, k);
-        b = mix(b, 116, k);
+        shoreTone(fx, fy, n2, sandCover(fx, fy, sd, n2));
+        r = mix(r, shoreRGB[0] * 0.9, k);
+        g = mix(g, shoreRGB[1] * 0.9, k);
+        b = mix(b, shoreRGB[2] * 0.9, k);
       }
       out[o] = r * (1 + grain);
       out[o + 1] = g * (1 + grain);
@@ -795,6 +905,36 @@ const TribeMap = (() => {
   }
   // What lies on the forest floor, seen close: ferns, fallen logs, mossy stones, cones and twigs, toadstools in
   // autumn, seedlings, thickest at the wood's sunny edge, where bracken spills out onto the grass
+  // ---- what lies on beaches and banks up close: dune grass where sand meets turf, driftwood, weed and shells by
+  // the high-water line, pebbles, sedge along the rivers ----
+  const DUNE = ['#7d8a48', '#a3a45e', '#5f7038'], DUNE_DRY = ['#a08c50', '#c0aa68', '#84713c'], SEDGE = ['#4c6e30', '#74903f', '#36521f'], SEDGE_DRY = ['#8c7638', '#a98f4c', '#6b5828'];
+  function drawStrand(c, x, y, i, P) {
+    let wet = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) wet++;
+    const beach = sandNear[i];
+    if (!beach && !wet) return;
+    const snow = gs ? gs.snow : 0, dry = (gs ? gs.autumn : 0) > 0.4 || snow > 0;
+    if (snow > 0.6) return;
+    for (let k = 0; k < 7; k++) {
+      const j = i * 7 + k, fx = x + h(j, 240), fy = y + h(j, 241), n2 = vnoise(fx * 0.7, fy * 0.7, 52), sd = shoreAt(fx, fy, n2), u = h(j, 242);
+      if (sd > -0.14) continue;
+      const cover = beach ? sandCover(fx, fy, sd, n2) : 0, X = fx * P, Y = fy * P;
+      if (cover > 0.12 && cover < 0.92) {
+        if (u < 0.75 && sd < -0.4) GroundArt.tuft(c, X, Y, P, j, dry ? DUNE_DRY : DUNE, 0.17 + h(j, 243) * 0.12);
+      } else if (cover >= 0.92) {
+        if (sd > -0.8 && sd < -0.5) {
+          if (u < 0.4) GroundArt.wrack(c, X, Y, P, j);
+          else if (u < 0.6) GroundArt.shell(c, X, Y, P, j);
+          else if (u < 0.68) GroundArt.driftwood(c, X, Y, P, j);
+        } else if (u < 0.05) GroundArt.pebbles(c, X, Y, P, j, 3 + ((h(j, 244) * 5) | 0));
+        else if (u < 0.09) GroundArt.shell(c, X, Y, P, j);
+        else if (u > 0.93 && sd < -0.9 && vnoise(fx * 0.5, fy * 0.5, 88) > 0.5) GroundArt.tuft(c, X, Y, P, j, dry ? DUNE_DRY : DUNE, 0.2 + h(j, 243) * 0.12);
+      } else if (sd > -0.45) {
+        if (u < 0.45) GroundArt.tuft(c, X, Y, P, j, dry ? SEDGE_DRY : SEDGE, 0.13 + h(j, 243) * 0.1);
+        else if (u < 0.7) GroundArt.pebbles(c, X, Y, P, j, 2 + ((h(j, 244) * 4) | 0));
+      }
+    }
+  }
   function drawFloor(c, x, y, i, P) {
     let out = 0;
     for (let d = 0; d < 4; d++) if (!isTree(x + [1, -1, 0, 0][d], y + [0, 0, 1, -1][d])) out++;
@@ -896,7 +1036,11 @@ const TribeMap = (() => {
     c.clip();
     if (P >= 20)
       for (let y = Math.max(0, y0 - 1); y <= Math.min(world.H - 1, y1 + 1); y++)
-        for (let x = Math.max(0, x0 - 1); x <= Math.min(world.W - 1, x1 + 1); x++) if (isTree(x, y)) drawFloor(c, x, y, y * world.W + x, P);
+        for (let x = Math.max(0, x0 - 1); x <= Math.min(world.W - 1, x1 + 1); x++) {
+          const i = y * world.W + x, t = world.tiles[i];
+          if (t === T.TREE) drawFloor(c, x, y, i, P);
+          else if (t === T.SAND || t === T.GRASS) drawStrand(c, x, y, i, P);
+        }
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
@@ -921,11 +1065,15 @@ const TribeMap = (() => {
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
+    sandChanged(x, y);
     paintRegion(x - 1, y - 1, x + 1, y + 1);
     dirtyDetail(x, y);
+    if (wornLvl && wornLvl[i]) wornChanged(x, y); // crops hide more of the bare ground than grass does
   }
   function buildTerrain() {
     findConifers();
+    softenSand(0, 0, world.W - 1, world.H - 1);
+    bakeSand(0, 0, world.W - 1, world.H - 1);
     buildShoreRaw();
     buildShoreUp(0, 0, world.W - 1, world.H - 1);
     terrain = document.createElement('canvas');
@@ -6637,30 +6785,34 @@ const TribeMap = (() => {
     }
   }
 
+  // pictures of trodden earth, a few of each so neighbours differ: small for a yard, large for a whole village
+  const troddenPics = new Map();
+  function troddenPic(large, id) {
+    const k = (large ? 10 : 0) + ((h(id, 245) * (large ? 3 : 6)) | 0);
+    let c = troddenPics.get(k);
+    if (!c) troddenPics.set(k, (c = large ? GroundArt.trodden(384, 26, k) : GroundArt.trodden(128, 3.4, k)));
+    return c;
+  }
   // bare, trodden earth around each lived-in place, growing with its people
   function drawGround(s) {
     ctx.save();
-    ctx.globalAlpha = 1 - Math.min(1, snowNow * 1.1); // trodden earth lies under the snow in winter
+    const lie = 1 - Math.min(1, snowNow * 1.1); // trodden earth lies under the snow in winter
+    if (lie <= 0) return ctx.restore();
+    ctx.imageSmoothingEnabled = true;
     for (const st of snap.settlements) {
       if (!st.pop || st.nomad) continue;
       const r = (3 + Math.sqrt(st.pop) * 1.3) * s, x = sx(st.x), y = sy(st.y);
       if (x < -r || y < -r || x > W + r || y > H + r) continue;
-      const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
-      g.addColorStop(0, 'rgba(128,104,70,0.22)');
-      g.addColorStop(0.6, 'rgba(128,104,70,0.1)');
-      g.addColorStop(1, 'rgba(128,104,70,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.globalAlpha = lie * 0.34;
+      ctx.drawImage(troddenPic(true, st.id), x - r * 1.1, y - r * 1.1, r * 2.2, r * 2.2);
     }
     // a worn yard in front of every finished building
-    ctx.fillStyle = 'rgba(120,98,66,0.28)';
+    ctx.globalAlpha = lie * 0.5;
     for (const b of snap.buildings) {
       if (!b.built) continue;
       const x = sx(b.x + 0.5), y = sy(b.y + 0.5);
       if (x < -s * 3 || y < -s * 3 || x > W + s * 3 || y > H + s * 3) continue;
-      ctx.beginPath();
-      ctx.ellipse(x, y + s * 0.5, s * 1.2, s * 0.9, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(troddenPic(false, b.id), x - s * 1.7, y - s * 0.9, s * 3.4, s * 2.8);
     }
     ctx.restore();
   }
@@ -6747,26 +6899,51 @@ const TribeMap = (() => {
     wearPaths = paths;
     wearPads = pads;
   }
-  // land that has lost its soil: washed-out, pale and stony, laid over the terrain
-  let erodeCanvas = null;
+  // Land that has lost its soil or gone white with salt, laid over the terrain. The game sends the whole list each
+  // day, but few tiles change their level, so only those are painted again: in a picture of the whole world at
+  // WPX pixels a tile, and in sharp squares of CH tiles for the close view, painted when first seen.
+  const WPX = 4;
+  let wornLvl = null, wornFar = null, wornAny = false;
+  const wornSquares = new Map(); // square key -> { c (null where no land is worn), P, dirty, used }
   function setErode(list) {
     if (!world) return;
-    groundVer++;
-    const c = document.createElement('canvas');
-    c.width = world.W;
-    c.height = world.H;
-    const g = c.getContext('2d');
-    const img = g.createImageData(world.W, world.H);
-    const A = [0, 55, 90, 125, 60, 95, 130];
-    for (let k = 0; k < list.length; k += 2) {
-      const i = list[k], l = list[k + 1];
-      // bare, washed-out earth showing through; or (4-6) a pale crust of salt (from afar a wash, not a stain)
-      img.data.set(l >= 4 ? [226, 222, 206, A[l]] : [156, 124, 88, A[l]], i * 4);
-    }
-    g.putImageData(img, 0, 0);
-    erodeCanvas = list.length ? c : null;
+    const n = world.W * world.H, next = new Uint8Array(n);
+    for (let k = 0; k < list.length; k += 2) next[list[k]] = list[k + 1];
     erodeList = list;
+    if (!wornFar || wornFar.width !== world.W * WPX || wornFar.height !== world.H * WPX) {
+      wornFar = document.createElement('canvas');
+      wornFar.width = world.W * WPX;
+      wornFar.height = world.H * WPX;
+      wornLvl = null;
+    }
+    const was = wornLvl || new Uint8Array(n), changed = [];
+    wornLvl = next;
+    wornAny = list.length > 0;
+    for (let i = 0; i < n; i++) if (was[i] !== next[i]) changed.push(i);
+    if (!changed.length) return;
     glMatDirty = true;
+    for (const i of changed) wornChanged(i % world.W, (i / world.W) | 0);
+  }
+  const wornAt = (x, y) => (x < 0 || y < 0 || x >= world.W || y >= world.H ? 0 : wornLvl[y * world.W + x]);
+  const wornImage = (g, x0, y0, nw, nh, P) => GroundArt.worn(g, x0, y0, nw, nh, P, wornAt, (x, y) => tileAt(x, y) === T.FIELD, (fx, fy) => shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)));
+  const wornFarDirty = new Set(); // blocks of 4 tiles to paint again in the far picture
+  function wornChanged(x, y) {
+    groundVer++;
+    for (let by = Math.max(0, y - 2) >> 2; by <= Math.min(world.H - 1, y + 2) >> 2; by++) for (let bx = Math.max(0, x - 2) >> 2; bx <= Math.min(world.W - 1, x + 2) >> 2; bx++) wornFarDirty.add(by * 4096 + bx);
+    for (let cy = Math.floor((y - 2) / CH); cy <= Math.floor((y + 2) / CH); cy++)
+      for (let cx = Math.floor((x - 2) / CH); cx <= Math.floor((x + 2) / CH); cx++) {
+        const e = wornSquares.get(cy * 4096 + cx);
+        if (e) e.dirty = true;
+      }
+  }
+  function paintWornFar() {
+    if (!wornFarDirty.size) return;
+    const g = wornFar.getContext('2d');
+    for (const k of wornFarDirty) {
+      const x0 = (k % 4096) * 4, y0 = Math.floor(k / 4096) * 4;
+      g.putImageData(wornImage(g, x0, y0, Math.min(4, world.W - x0), Math.min(4, world.H - y0), WPX), x0 * WPX, y0 * WPX);
+    }
+    wornFarDirty.clear();
   }
   let erodeList = [];
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
@@ -7905,145 +8082,66 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
-  // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
-  // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
-  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.5, 0.62, 0.74];
-  // repeating textures for worn ground up close (40 px = one tile): salt dries into white blooms and crazed
-  // plates with grey earth between; washed-out soil shows pebbles and darker runnels
-  let erodeTex = null;
-  function erodeTextures() {
-    if (erodeTex) return erodeTex;
-    const N = 160, mk = (paint) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = N;
-      paint(c.getContext('2d'));
-      return ctx.createPattern(c, 'repeat');
-    };
-    const blob = (g, x, y, r, k) => {
-      g.beginPath();
-      for (let a = 0; a < 9; a++) {
-        const an = (a / 9) * 6.283, rr = r * (0.65 + h(k * 9 + a, 171) * 0.6);
-        // wrap round the tile so the texture repeats without a seam
-        g.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
-      }
-      g.closePath();
-      g.fill();
-    };
-    const wrap = (g, x, y, r, k) => {
-      for (const ox of [-N, 0, N]) for (const oy of [-N, 0, N]) if (x + ox > -r && x + ox < N + r && y + oy > -r && y + oy < N + r) blob(g, x + ox, y + oy, r, k);
-    };
-    const salt = mk((g) => {
-      g.fillStyle = '#8a8270';
-      g.fillRect(0, 0, N, N);
-      for (let k = 0; k < 46; k++) {
-        g.fillStyle = h(k, 172) < 0.5 ? '#e4e0d4' : '#c8c2b0';
-        wrap(g, h(k, 173) * N, h(k, 174) * N, 4 + h(k, 175) * 11, k);
-      }
-      g.fillStyle = 'rgba(255,255,255,0.8)';
-      for (let k = 0; k < 220; k++) g.fillRect(h(k, 176) * N, h(k, 177) * N, 1.5, 1.5);
-      g.strokeStyle = 'rgba(120,110,96,0.45)';
-      g.lineWidth = 1;
-      g.beginPath();
-      for (let k = 0; k < 26; k++) {
-        let x = h(k, 178) * N, y = h(k, 179) * N;
-        g.moveTo(x, y);
-        for (let j = 0; j < 3; j++) {
-          x += (h(k * 3 + j, 180) - 0.5) * 30;
-          y += (h(k * 3 + j, 181) - 0.5) * 30;
-          g.lineTo(x, y);
+  // stones the rain has washed clean, and the last tufts of dry grass, where the soil is gone
+  function wornStones(g, x0, y0, nw, nh, P) {
+    g.save();
+    g.translate(-x0 * P, -y0 * P);
+    for (let y = y0 - 1; y <= y0 + nh; y++)
+      for (let x = x0 - 1; x <= x0 + nw; x++) {
+        const l = wornAt(x, y), i = y * world.W + x;
+        if (!l || tileAt(x, y) !== T.GRASS || besideWater(x, y)) continue;
+        for (let k = 0; k < 3; k++) {
+          const j = i * 3 + k, u = h(j, 250), X = (x + h(j, 251)) * P, Y = (y + h(j, 252)) * P;
+          if (l < 4 && u < 0.1 + l * 0.13) GroundArt.pebbles(g, X, Y, P, j, 2 + l + ((h(j, 253) * 3) | 0));
+          else if (u > (l < 4 ? 0.86 : 0.8)) GroundArt.tuft(g, X, Y, P, j, DUNE_DRY, 0.13 + h(j, 254) * 0.08);
         }
       }
-      g.stroke();
-    });
-    const soil = mk((g) => {
-      g.fillStyle = 'rgba(0,0,0,0)';
-      for (let k = 0; k < 40; k++) {
-        g.fillStyle = h(k, 182) < 0.5 ? 'rgba(120,84,54,0.35)' : 'rgba(176,138,98,0.3)';
-        wrap(g, h(k, 183) * N, h(k, 184) * N, 8 + h(k, 185) * 16, k + 100);
-      }
-      for (let k = 0; k < 90; k++) {
-        g.fillStyle = h(k, 186) < 0.5 ? 'rgba(150,140,124,0.9)' : 'rgba(104,90,74,0.9)';
-        g.beginPath();
-        g.arc(h(k, 187) * N, h(k, 188) * N, 0.8 + h(k, 189) * 1.6, 0, 6.283);
-        g.fill();
-      }
-    });
-    return (erodeTex = { salt, soil });
+    g.restore();
   }
+  const besideWater = (x, y) => {
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) return true;
+    return false;
+  };
+  // Worn-out land: from afar the picture of the whole world; close up, sharp squares over it as they are painted
+  // (at most one a frame; until then the far picture stands in)
   function drawErosion(s) {
-    if (!erodeCanvas) return;
-    const near = Math.max(0, Math.min(1, (s - 9) / 4));
+    if (!wornAny || !wornFar) return;
+    paintWornFar();
     const under = snap.season === undefined ? 1 : 1 - seasonAmounts().snow * 0.85; // snow lies over it
     ctx.save();
-    if (near < 1) {
-      ctx.globalAlpha = (1 - near) * under;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
-    }
-    if (near > 0) {
-      // up close, worn land is a flat patch with a ragged edge: neighbouring worn tiles share their corner points,
-      // so they join into one patch. Washed-out soil is cut by little gullies; salted land is a crazed white crust.
-      const x0 = cam.x - W / 2 / s - 1, x1 = cam.x + W / 2 / s + 1, y0 = cam.y - H / 2 / s - 1, y1 = cam.y + H / 2 / s + 1;
-      const VW = world.W * 2 + 1;
-      const vx = (gx, gy) => sx(gx / 2 + (h(gy * VW + gx, 150) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
-      const vy = (gx, gy) => sy(gy / 2 + (h(gy * VW + gx, 151) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
-      const RING = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
-      const patch = [null, new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-      const marks = new Path2D(), cracks = new Path2D(), seen = [];
-      for (let k = 0; k < erodeList.length; k += 2) {
-        const i = erodeList[k], l = erodeList[k + 1], x = i % world.W, y = (i / world.W) | 0;
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        seen.push(i, l);
-        const p = patch[l];
-        RING.forEach(([a, b], n) => (n ? p.lineTo : p.moveTo).call(p, vx(x * 2 + a, y * 2 + b), vy(x * 2 + a, y * 2 + b)));
-        p.closePath();
-        if (l >= 4) {
-          // the crust dries into plates: a few cracks meeting at odd angles
-          const cxp = sx(x + 0.3 + h(i, 152) * 0.4), cyp = sy(y + 0.3 + h(i, 153) * 0.4);
-          for (let c = 0; c < 3; c++) {
-            const an = h(i, 154 + c) * 6.283 + c * 2.1, L = s * (0.3 + h(i, 157 + c) * 0.25);
-            cracks.moveTo(cxp, cyp);
-            const mx = cxp + Math.cos(an) * L * 0.5 + (h(i, 160 + c) - 0.5) * s * 0.1, my = cyp + Math.sin(an) * L * 0.5;
-            cracks.lineTo(mx, my);
-            cracks.lineTo(cxp + Math.cos(an + 0.3) * L, cyp + Math.sin(an + 0.3) * L);
+    ctx.globalAlpha = under;
+    ctx.imageSmoothingEnabled = true;
+    const want = s * dpr;
+    if (want < 9) ctx.drawImage(wornFar, sx(0), sy(0), world.W * s, world.H * s);
+    else {
+      const P = want < 20 ? 12 : 24, [cx0, cx1, cy0, cy1] = detailRange(s);
+      let left = 1;
+      for (let cy = cy0; cy <= cy1; cy++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const k = cy * 4096 + cx, x0 = cx * CH, y0 = cy * CH, nw = Math.min(CH, world.W - x0), nh = Math.min(CH, world.H - y0);
+          let e = wornSquares.get(k);
+          if (!e || e.dirty || e.P !== P) {
+            let any = false;
+            for (let y = y0 - 2; y < y0 + nh + 2 && !any; y++) for (let x = x0 - 2; x < x0 + nw + 2; x++) if (wornAt(x, y)) { any = true; break; }
+            if (!any) wornSquares.set(k, (e = { c: null, P }));
+            else if (left > 0) {
+              left--;
+              const c = document.createElement('canvas');
+              c.width = nw * P;
+              c.height = nh * P;
+              const g = c.getContext('2d');
+              g.putImageData(wornImage(g, x0, y0, nw, nh, P), 0, 0);
+              if (P >= 24) wornStones(g, x0, y0, nw, nh, P);
+              wornSquares.set(k, (e = { c, P }));
+            } else groundBusy = true;
           }
-        } else {
-          // rain has run off it in little gullies, all one way down the slope
-          const an = vnoise(x * 0.12, y * 0.12, 162) * 6.283, ca = Math.cos(an), sa = Math.sin(an);
-          for (let c = 0; c < l; c++) {
-            const off = (c - (l - 1) / 2) * 0.3 + (h(i, 163 + c) - 0.5) * 0.15, bx = x + 0.5 - sa * off, by = y + 0.5 + ca * off;
-            const L = 0.35 + h(i, 166 + c) * 0.2, bend = (h(i, 169 + c) - 0.5) * 0.3;
-            marks.moveTo(sx(bx - ca * L), sy(by - sa * L));
-            marks.quadraticCurveTo(sx(bx - sa * bend), sy(by + ca * bend), sx(bx + ca * L), sy(by + sa * L));
-          }
+          if (e) {
+            e.used = detailFrame;
+            if (e.c) ctx.drawImage(e.c, sx(x0), sy(y0), nw * s, nh * s);
+          } else ctx.drawImage(wornFar, x0 * WPX, y0 * WPX, nw * WPX, nh * WPX, sx(x0), sy(y0), nw * s, nh * s);
         }
-      }
-      if (seen.length) {
-        const SUB = ['', '#a47450', '#9a6844', '#8e5c3a'];
-        const tex = erodeTextures(), m = new DOMMatrix([s / 40, 0, 0, s / 40, sx(0), sy(0)]);
-        tex.salt.setTransform(m);
-        tex.soil.setTransform(m);
-        for (let l = 1; l <= 6; l++) {
-          ctx.globalAlpha = near * under * ERODE_A[l];
-          // a soft rim (the edge thins out into the grass), then the textured crust or bare earth
-          ctx.save();
-          ctx.shadowColor = l >= 4 ? 'rgba(150,144,126,0.7)' : 'rgba(150,112,76,0.8)';
-          ctx.shadowBlur = Math.max(2, s * 0.35);
-          ctx.fillStyle = l >= 4 ? '#968e7c' : SUB[l];
-          ctx.fill(patch[l]);
-          ctx.restore();
-          ctx.fillStyle = l >= 4 ? tex.salt : tex.soil;
-          ctx.fill(patch[l]);
-        }
-        ctx.globalAlpha = near * under;
-        ctx.lineWidth = Math.max(0.8, s * 0.03);
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = 'rgba(112,78,52,0.4)';
-        ctx.stroke(marks);
-        ctx.lineWidth = Math.max(0.8, s * 0.03);
-        ctx.strokeStyle = 'rgba(150,144,128,0.8)';
-        ctx.stroke(cracks);
-      }
+      // forget squares not looked at for a while
+      if (wornSquares.size > 160) for (const [k, e] of wornSquares) if (e.used < detailFrame - 60) wornSquares.delete(k);
     }
     ctx.restore();
   }
@@ -10615,7 +10713,11 @@ const TribeMap = (() => {
       glWater();
       wearPaths = null;
       if (w.wear) setWear(w.wear);
-      erodeCanvas = null;
+      wornFar = wornLvl = null;
+      wornAny = false;
+      wornSquares.clear();
+      wornFarDirty.clear();
+      erodeList = [];
       if (w.erode) setErode(w.erode);
       glGround();
       seenGrid = null;

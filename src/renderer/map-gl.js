@@ -472,13 +472,13 @@ void main() {
         ea.fill();
       });
     }
-    // sand: a fine grain, faint ripples laid by the wind, a few pebbles
-    const s1 = tnoise(8, rnd), s2 = tnoise(4, rnd);
+    // sand: a fine grain, faint ripples laid by the wind that come and go, a few pebbles
+    const s1 = tnoise(8, rnd), s2 = tnoise(4, rnd), s3 = tnoise(3, rnd);
     const sa = grayCanvas((i) => {
       const x = i % DN, y = (i / DN) | 0;
-      return (rnd() - 0.5) * 34 + s1[i] * 10 + Math.sin(((y + x * 0.25) / DN) * Math.PI * 2 * 22 + s2[i] * 3) * 8;
+      return (rnd() - 0.5) * 34 + s1[i] * 10 + Math.sin(((y + x * 0.25) / DN) * Math.PI * 2 * 20 + s2[i] * 7) * Math.max(0, s3[i] * 9 + 1.5);
     });
-    for (let k = 0; k < 40; k++) {
+    for (let k = 0; k < 12; k++) {
       const x = rnd() * DN, y = rnd() * DN, r = 0.8 + rnd() * 1.3, v = 200 + rnd() * 40;
       wrapped(x, y, r + 1, (px, py) => {
         sa.fillStyle = grey(v);
