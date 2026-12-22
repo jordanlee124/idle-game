@@ -85,7 +85,8 @@
         <div class="tech-foot"><span id="econLine" class="muted small-text"></span><button id="openEcon" class="small">Economy ▸</button></div>
       </section>
       <section class="powers-panel">
-        <h2>Blessings <span class="muted">· spend faith, they last forever</span></h2>
+        <div class="bl-side-head"><h2>Blessings</h2><button id="openBless" class="small">See all ▸</button></div>
+        <button id="blessWaiting" class="bl-waiting hidden"></button>
         <div id="powers"></div>
       </section>
       <section class="log-panel">
@@ -163,6 +164,20 @@
     </div>
   </div>
 
+  <div id="bless" class="modal hidden">
+    <div class="econ-card">
+      <div class="tree-head">
+        <h2>Blessings</h2>
+        <span id="blessFaith" class="bl-faith"></span>
+        <button id="blessClose" class="ghost small" title="Close (Esc)">✕</button>
+      </div>
+      <div class="econ-body">
+        <p class="muted small-text bl-note">Blessings last forever and help only your own people.</p>
+        <div id="blessGrid" class="bl-grid"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="econ" class="modal hidden">
     <div class="econ-card">
       <div class="tree-head">
@@ -224,6 +239,7 @@
   <script src="vendor/pixi.min.js"></script>
   <script src="vendor/pixi-unsafe-eval.min.js"></script>
   <script src="map-gl.js"></script>
+  <script src="ways.js"></script>
   <script src="town-walls.js"></script>
   <script src="boat-art.js"></script>
   <script src="war-art.js"></script>
@@ -232,6 +248,7 @@
   <script src="start.js"></script>
   <script src="economy.js"></script>
   <script src="history.js"></script>
+  <script src="blessings.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
