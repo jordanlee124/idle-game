@@ -2062,6 +2062,7 @@ const TribeMap = (() => {
     // off the view: nothing to draw (a margin for boats, oxen, tools and names)
     const cx0 = sx(x), cy0 = sy(y), mg = Math.max(40, r * 5);
     if (cx0 < -mg || cy0 < -mg || cx0 > W + mg || cy0 > H + mg) return;
+    if (task === 'voyage') return; // aboard: drawn with the ship (see drawColonies)
     if (boat === 1 || boat === 2) {
       // out on the water: a fisher lies off the shore in a boat, and anyone afloat has a hull under them
       const b = drawFisherBoat(pr, x, y, s, t, gt);
@@ -2155,7 +2156,7 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
+      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' && task !== 'scout' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
       if (limbs) {
         // arms swing against the legs; the right hand holds the tool still, or works it
@@ -2245,6 +2246,25 @@ const TribeMap = (() => {
         ctx.fillStyle = '#e8e0c8';
         ctx.fillRect(bx - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
       }
+    }
+    if (task === 'scout') {
+      // a scout: a long spear to lean on, and a rolled hide and a food bag on the back
+      ctx.strokeStyle = '#6e5236';
+      ctx.lineWidth = Math.max(1, r * 0.13);
+      ctx.beginPath();
+      ctx.moveTo(bx + r * 0.95, py + r * 1.1 + bob);
+      ctx.lineTo(bx + r * 1.15, py - r * 1.9 + bob);
+      ctx.stroke();
+      ctx.fillStyle = '#c9ccc8';
+      ctx.beginPath();
+      ctx.moveTo(bx + r * 1.0, py - r * 1.8 + bob);
+      ctx.lineTo(bx + r * 1.19, py - r * 2.35 + bob);
+      ctx.lineTo(bx + r * 1.31, py - r * 1.78 + bob);
+      ctx.fill();
+      ctx.fillStyle = '#8a6440';
+      ctx.fillRect(bx - r * 0.95, py - r * 0.5 + bob, r * 0.5, r * 0.85);
+      ctx.fillStyle = '#d2b48a';
+      ctx.fillRect(bx - r * 1.05, py - r * 0.72 + bob, r * 0.8, r * 0.3);
     }
     if (task === 'pilgrim') {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
@@ -4845,7 +4865,7 @@ const TribeMap = (() => {
     if (!close) {
       for (const [a, b0, , kind, cx, cy, , , hold] of snap.raids || []) {
         const A = byId.get(a), B = hold ? { x: hold[0], y: hold[1] } : byId.get(b0), b = b0;
-        if (!A || !B) continue; // a host marches to the ground where it will stand
+        if (!A || !B || !onMap(B.x, B.y)) continue; // a host marches to the ground where it will stand
         // from where the men are now (drawn marching, see drawColumns) to where they are going
         const w = cx != null && kind !== 2 ? raidWas.get(`${a}|${b}`) : null, rx = w ? w.x : A.x, ry = w ? w.y : A.y;
         if (w && w.ang != null && Math.cos(w.ang - Math.atan2(B.y - ry, B.x - rx)) < 0) continue; // going home: no arrow
@@ -4871,6 +4891,7 @@ const TribeMap = (() => {
       }
     }
     for (const B of snap.battles || []) {
+      if (!onMap(B[0], B[1])) continue;
       if (B[3] != null) {
         if (close) battleLabels(B, s);
         else drawBattle(B, s, t);
@@ -5786,6 +5807,8 @@ const TribeMap = (() => {
     seenGrid = v;
     seenKey++;
   }
+  // does the spirit's own people know this spot? What lies out in the unknown gets no name, road or banner
+  const onMap = (x, y) => !seenGrid || !!seenGrid.cells[Math.floor(y / seenGrid.bs) * seenGrid.gw + Math.floor(x / seenGrid.bs)];
   function buildFog() {
     if (seenGrid) {
       if (fogKey === 'seen' + seenKey) return;
@@ -7847,9 +7870,10 @@ const TribeMap = (() => {
       ctx.fillText(`⛵ ${k.name} · ${k.land} · ${k.pop}${k.free ? ' · free' : ''}`, lx, ly);
     }
     for (const [i, v] of (snap.voyages || []).entries()) {
-      const f = v.out ? v.p : 1 - v.p;
-      if (v.p >= 1) continue;
-      const [x, y, ang] = along(v.way, f);
+      const f = v.out || v.explore ? v.p : 1 - v.p;
+      if (v.p >= 1 && !v.explore) continue;
+      if (v.explore && v.p <= 0) continue;
+      const [x, y, ang] = along(v.way, v.explore ? v.p : f);
       // the way it has come, for the wake
       let tot = 0;
       for (let q = 1; q < v.way.length; q++) tot += Math.hypot(v.way[q][0] - v.way[q - 1][0], v.way[q][1] - v.way[q - 1][1]);
@@ -7857,6 +7881,78 @@ const TribeMap = (() => {
       for (let d = 0; d < 9; d += 0.7) pts.push(along(v.way, Math.max(0, Math.min(1, f + ((v.out ? -1 : 1) * d) / (tot || 1)))));
       const z = Math.max(1, 15 / (s * BoatArt.KIND.trader.len));
       drawBoat('trader', x, y, v.out ? ang : ang + Math.PI, s, t, { z, v: 0.9, sail: 'plain', good: v.out ? 'food' : 'pots', pts, trav: (v.out ? f : 1 - f) * tot, k: i, crew: [[-0.4, 0.05], [0.36, -0.1]], alpha: 1 - Math.max(0, f - 0.85) / 0.15 });
+    }
+    ctx.restore();
+  }
+  // The spirit's own scouts, out past the edge of the known land: their way so far in small footprints over
+  // the cloud, and a marker with the name of the one who leads. The places they came home to tell of stand
+  // on the map as little cairns until somebody settles there.
+  function drawScouts(s, t, a) {
+    const far = s < CLOSE * 0.6;
+    ctx.save();
+    ctx.textAlign = 'center';
+    if (far) for (const [x, y, by] of snap.sites || []) {
+      const px = sx(x), py = sy(y), k = Math.max(4, Math.min(7, s * 1.1));
+      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      ctx.fillStyle = 'rgba(20,16,10,0.4)';
+      ctx.beginPath();
+      ctx.ellipse(px + k * 0.3, py + k * 0.35, k * 1.25, k * 0.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (const [ox, oy, w, col] of [[-0.55, 0, 0.62, '#8f8b80'], [0.55, 0.05, 0.6, '#7f7b72'], [0, -0.1, 0.6, '#a39e92'], [-0.1, -0.65, 0.5, '#b4afa2'], [0.05, -1.1, 0.34, '#c9c4b6']]) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(px + ox * k, py + oy * k, w * k, w * k * 0.68, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (s >= 3.2) {
+        ctx.font = 'italic 11px Georgia, serif';
+        const lab = `${by}'s find`;
+        const box = [px - ctx.measureText(lab).width / 2, py + k, px + ctx.measureText(lab).width / 2, py + k + 14];
+        if (labelHit(box)) continue;
+        labelBoxes.push(box);
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(lab, px + 1, py + k + 12);
+        ctx.fillStyle = '#ece2c6';
+        ctx.fillText(lab, px, py + k + 11);
+      }
+    }
+    for (const q of snap.scouts || []) {
+      const lead = (snap.people || []).find((p) => p[6] === 'scout' && Math.hypot(p[1] - q.x, p[2] - q.y) < 0.2);
+      const at = lead ? personPos(lead[0], a) : q, px = sx(at.x), py = sy(at.y);
+      // footprints, left and right of the way they went
+      ctx.fillStyle = 'rgba(70,44,20,0.85)';
+      const pts = [...q.track, [at.x, at.y]], gap = Math.max(7, s * 0.9);
+      let left = gap, side = 1;
+      for (let i = 1; i < pts.length; i++) {
+        const x0 = sx(pts[i - 1][0]), y0 = sy(pts[i - 1][1]), dx = sx(pts[i][0]) - x0, dy = sy(pts[i][1]) - y0, l = Math.hypot(dx, dy);
+        if (!l) continue;
+        for (; left < l; left += gap) {
+          const ux = dx / l, uy = dy / l;
+          ctx.beginPath();
+          ctx.ellipse(x0 + ux * left - uy * side * 2, y0 + uy * left + ux * side * 2, 2.1, 1.2, Math.atan2(uy, ux), 0, Math.PI * 2);
+          ctx.fill();
+          side = -side;
+        }
+        left -= l;
+      }
+      if (!far) continue; // close up the scouts themselves are drawn
+      for (let k = Math.min(3, q.n) - 1; k >= 0; k--) {
+        const x = px + (k - 1) * 5, y = py + (k % 2) * 3;
+        ctx.strokeStyle = '#3a2818';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x + 2.6, y + 4);
+        ctx.lineTo(x + 3.2, y - 8);
+        ctx.stroke();
+        circle(x, y, 3.4, '#2a1c10');
+        circle(x, y, 2.5, '#e8b45a');
+      }
+      ctx.font = '600 11px Segoe UI, sans-serif';
+      const lab = `${q.lead} ${q.back ? 'coming home' : 'scouting'}`;
+      ctx.fillStyle = 'rgba(0,0,0,0.65)';
+      ctx.fillText(lab, px + 1, py - 11);
+      ctx.fillStyle = '#ffe3a8';
+      ctx.fillText(lab, px, py - 12);
     }
     ctx.restore();
   }
@@ -8436,6 +8532,7 @@ const TribeMap = (() => {
           const u = (now - t0) / dur - (k * 2.4) / r.len;
           if (u < 0 || u > 1) continue;
           const at = dir ? (1 - u) * r.len : u * r.len, [x, y, ang, wet] = onRoute(r, at);
+          if (!onMap(x, y)) continue;
           if (wet) {
             // one ship holds what two carts do
             if (k !== 1 || waterKind(from.clan) !== 2) drawTradeBoat(r, at, dir ? -1 : 1, waterKind(from.clan), good, s, t, ia * 7 + ib * 3 + dir * 11 + k, Math.min(1, u * r.len, (1 - u) * r.len), clanColor(from.clan));
@@ -8496,7 +8593,7 @@ const TribeMap = (() => {
       const x = w ? w.px + (w.x - w.px) * a : cx, y = w ? w.py + (w.y - w.py) * a : cy;
       const ang = w && w.ang != null ? w.ang : Math.atan2(B.y - y, B.x - x);
       const px = sx(x), py = sy(y);
-      if (px < -80 || py < -80 || px > W + 80 || py > H + 80) continue;
+      if (px < -80 || py < -80 || px > W + 80 || py > H + 80 || !onMap(x, y)) continue;
       const army = kind === 1, men = Math.min(army ? 36 : 12, n), wide = army ? (men > 18 ? 4 : 3) : 2;
       const sp = Math.max(4.6, s * 0.55), rows = Math.ceil(men / wide);
       ctx.translate(px, py);
@@ -8562,6 +8659,7 @@ const TribeMap = (() => {
     for (const [a, b, ga, gb, age] of snap.trades) {
       const A = byId.get(a), B = byId.get(b);
       if (!A || !B || !A.pop || !B.pop) continue;
+      if (!onMap(A.x, A.y) || !onMap(B.x, B.y)) continue;
       const fade = alpha * Math.max(0.25, 1 - age / 2);
       const r = routeFor(A, B);
       if (r) {
@@ -8999,6 +9097,7 @@ const TribeMap = (() => {
     const order = snap.settlements.slice().sort((a, b) => (TIER_ICON[b.tier] || 0) - (TIER_ICON[a.tier] || 0) || b.pop - a.pop);
     for (const st of order) {
       if (world && st.tier === 'camp' && !st.nomad) continue;
+      if (!onMap(st.x, st.y)) continue;
       const x = sx(st.x), y = sy(st.y);
       if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
       const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
@@ -9084,7 +9183,7 @@ const TribeMap = (() => {
     ctx.lineJoin = 'round';
     const list = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
     for (const c of list) {
-      const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
+      const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop && onMap(t.x, t.y));
       if (!sts.length) continue;
       const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
       const name = c.name.toUpperCase(), signs = c.rule ? (c.rule.faith ? 1 : 0) + (c.rule.child ? 1 : 0) + (c.rule.coin && c.rule.coin !== 'good' ? 1 : 0) : 0;
@@ -10290,7 +10389,7 @@ const TribeMap = (() => {
       const go = [];
       for (const pr of snap.people) {
         const p = curPos.get(pr[0]);
-        if (pr[16]) continue; // in a battle: drawn in the ranks
+        if (pr[16] || pr[6] === 'voyage' || pr[6] === 'scout') continue; // in a battle: drawn in the ranks; on a ship or scouting: marked on their own
         if (pr[6] === 'pilgrim' || pr[6] === 'raid') {
           go.push(pr);
           continue;
@@ -10330,6 +10429,7 @@ const TribeMap = (() => {
         drawFallen(s, false);
         drawWar(s, t, false);
         drawColumns(s, t, a);
+        drawScouts(s, t, a);
         drawSky(s, t);
         if (far > 0) drawClanNames(s, far);
         drawTradeLabels();
@@ -10454,6 +10554,7 @@ const TribeMap = (() => {
     if (mid > 0) drawTradeLabels();
     else tradeLabels = [];
     drawWar(s, t, mid < 0.5);
+    drawScouts(s, t, a);
     drawSky(s, t);
 
     // falling snow and rain (on the GPU when it is on)
@@ -10568,7 +10669,7 @@ const TribeMap = (() => {
         canvas.title = b ? `${PLACE_NAME[b.kind]}${st ? ` of ${st.name}` : ''}${b.built ? '' : ' (being built)'}${b.holy ? ` · a place of pilgrimage, fame ${Math.round(b.holy)}` : ''}` : '';
       } else if (cam.s < CLOSE) {
         const w = toWorld(e);
-        const st = snap.settlements.find((t) => Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));
+        const st = snap.settlements.find((t) => onMap(t.x, t.y) && Math.hypot(t.x - w.x, t.y - w.y) < Math.max(3, 10 / cam.s));
         canvas.title = st ? `${st.name}: ${st.pop ? `${st.tier} of ${st.pop}, ${st.food} food, ${(snap.clans[st.clan - 1] || {}).name}` : 'abandoned'}` : '';
       } else canvas.title = '';
     });

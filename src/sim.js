@@ -827,6 +827,7 @@ function newTribe(now = Date.now(), seed) {
   }
   s.generation = Math.max(s.generation || 1, 2);
   s.peopled = true;
+  s.ownMaps = 1; // each people knows only what its own folk have seen
   s.grainLands = wildGrain(s);
   peopleTheLand(s);
   countSettlements(s);
@@ -1016,6 +1017,10 @@ function newClan(s, parent) {
     c.sparked = { ...from.sparked };
     for (const [id, v] of Object.entries(from.insight)) c.insight[id] = v * 0.5;
     if (from.research) c.insight[from.research.id] = (c.insight[from.research.id] || 0) + from.research.progress * 0.5;
+    // and the land they know, the peoples they have met, the places the scouts told of
+    if (from.known) c.known = from.known.slice();
+    c.met = { ...(from.met || {}), [from.id]: s.tick };
+    if (from.farKnown) c.farKnown = from.farKnown.slice();
   }
   s.clans.push(c);
   return c;
@@ -2624,46 +2629,350 @@ function erodeView(s) {
 }
 // the worn tiles the map shows: [tile, level 1-4, ...]
 // ---------- the known world ----------
-// Land any people has seen stays known: around every place (further as it grows and as its people
-// learn roads, carts, sails and the stars), and wherever anyone has walked or rowed.
+// Each people knows only the land its own folk have seen or been told of: around its places (further as
+// they grow and as it learns roads, carts, sails and the stars), wherever its people have walked, what
+// its scouts and ships come home to tell, and the country of the peoples it trades with. The map shows
+// what the spirit's own people know (s.seen); what they have once known is never forgotten.
 const SEEN_BS = 4;
 let SEEN_W = Math.ceil(W / SEEN_BS), SEEN_H = Math.ceil(H / SEEN_BS);
+const KBITS = 30; // a people's map is kept as bits, this many to a number, so that saves stay small
+const cellAt = (x, y) => Math.floor(y / SEEN_BS) * SEEN_W + Math.floor(x / SEEN_BS);
 function seenOf(s) {
   if (!s.seen || s.seen.length !== SEEN_W * SEEN_H) {
     s.seen = new Array(SEEN_W * SEEN_H).fill(0);
+    s.ownMaps = 1;
     exploreDay(s); // an older world knows what its places can see, and where its bands went
-    for (const st of s.settlements) for (const t of st.trail || []) reveal(s, t.x, t.y, 30);
+    for (const st of s.settlements) for (const t of st.trail || []) reveal(s, clanOfSt(s, st), t.x, t.y, 30);
+  }
+  if (!s.ownMaps) {
+    // a world from when all peoples shared one map: they all keep what was on it, and know each other
+    s.ownMaps = 1;
+    const live = livingClans(s);
+    for (const c of live) {
+      const k = knownOf(s, c);
+      for (let i = 0; i < s.seen.length; i++) if (s.seen[i]) k[(i / KBITS) | 0] |= 1 << (i % KBITS);
+      c.met = Object.fromEntries(live.filter((o) => o !== c).map((o) => [o.id, s.tick]));
+    }
+    s.farOld = 1;
   }
   return s.seen;
 }
-function reveal(s, x, y, r) {
-  const seen = s.seen;
+function knownOf(s, c) {
+  const n = Math.ceil((SEEN_W * SEEN_H) / KBITS);
+  if (!c.known || c.known.length !== n) c.known = new Array(n).fill(0);
+  return c.known;
+}
+const cellKnown = (k, i) => (k[(i / KBITS) | 0] >> (i % KBITS)) & 1;
+const knows = (s, c, x, y) => inMap(x, y) && !!cellKnown(knownOf(s, c), cellAt(x, y));
+function cellsIn(x, y, r, fn) {
   const bx0 = Math.max(0, Math.floor((x - r) / SEEN_BS)), bx1 = Math.min(SEEN_W - 1, Math.floor((x + r) / SEEN_BS));
   const by0 = Math.max(0, Math.floor((y - r) / SEEN_BS)), by1 = Math.min(SEEN_H - 1, Math.floor((y + r) / SEEN_BS));
-  let n = 0;
   for (let by = by0; by <= by1; by++)
-    for (let bx = bx0; bx <= bx1; bx++) {
-      const i = by * SEEN_W + bx;
-      if (seen[i]) continue;
-      if (Math.hypot((bx + 0.5) * SEEN_BS - x, (by + 0.5) * SEEN_BS - y) > r) continue;
-      seen[i] = 1;
+    for (let bx = bx0; bx <= bx1; bx++) if (Math.hypot((bx + 0.5) * SEEN_BS - x, (by + 0.5) * SEEN_BS - y) <= r) fn(by * SEEN_W + bx);
+}
+// a people comes to know some spots (cells of the map); returns how many were new to it
+function learnCells(s, c, cells) {
+  const k = knownOf(s, c), mine = isMine(c);
+  let n = 0, m = 0;
+  for (const i of cells) {
+    if (!cellKnown(k, i)) {
+      k[(i / KBITS) | 0] |= 1 << (i % KBITS);
       n++;
     }
-  if (n) s.seenV = (s.seenV || 0) + 1;
+    if (mine && !s.seen[i]) {
+      s.seen[i] = 1;
+      m++;
+    }
+  }
+  if (m) s.seenV = (s.seenV || 0) + 1;
+  return n;
+}
+function reveal(s, c, x, y, r) {
+  const k = knownOf(s, c), mine = isMine(c), fresh = [];
+  cellsIn(x, y, r, (i) => {
+    if (!cellKnown(k, i) || (mine && !s.seen[i])) fresh.push(i);
+  });
+  return fresh.length ? learnCells(s, c, fresh) : 0;
 }
 const sightOf = (s, st) => {
   const c = clanOfSt(s, st);
   return 24 + 2.5 * Math.sqrt(st.pop) + 6 * clanEra(c) + (c.techs.roads ? 6 : 0) + (c.techs.wheel ? 6 : 0) + (c.techs.sailing ? 10 : 0) + (c.techs.astronomy ? 10 : 0);
 };
 function exploreDay(s) {
-  if (!s.seen) return seenOf(s);
-  for (const st of s.settlements) if (st.pop) reveal(s, st.x, st.y, sightOf(s, st));
+  if (!s.seen || !s.ownMaps) return seenOf(s);
+  for (const st of s.settlements) if (st.pop) reveal(s, clanOfSt(s, st), st.x, st.y, sightOf(s, st));
+  // what a people newly the spirit's own knows (a daughter people, or the one it turned to) joins the map
+  for (const c of livingClans(s)) {
+    if (!isMine(c)) continue;
+    const k = knownOf(s, c), more = [];
+    for (let i = 0; i < s.seen.length; i++) if (!s.seen[i] && cellKnown(k, i)) more.push(i);
+    if (more.length) learnCells(s, c, more);
+  }
 }
 function explorePeople(s) {
   seenOf(s);
-  for (const p of s.people) reveal(s, p.x, p.y, 7);
+  const trips = new Map((s.trips || []).map((q) => [q.id, q]));
+  for (const p of s.people) {
+    const k = p.task && p.task.type;
+    if (k === 'voyage') continue; // what a ship sees is told when it comes home
+    const T = k === 'scout' ? trips.get(p.task.trip) : null;
+    if (T) tripLook(s, T, p);
+    else reveal(s, kp(s, p), p.x, p.y, 7);
+  }
 }
 const seenView = (s) => ({ bs: SEEN_BS, gw: SEEN_W, gh: SEEN_H, cells: seenOf(s) });
+
+// for the Country tab: how much of the world a people knows, who is out exploring, the places told of.
+// How many lands lie over the water is only counted once it has found one itself.
+function landsView(s, c) {
+  seenOf(s);
+  const k = knownOf(s, c);
+  let n = 0, got = 0;
+  for (let i = 0; i < SEEN_W * SEEN_H; i++) {
+    const x = Math.min(W - 1, (i % SEEN_W) * SEEN_BS + 2), y = Math.min(H - 1, Math.floor(i / SEEN_W) * SEEN_BS + 2);
+    if (s.tiles[idx(x, y)] === T.WATER || isleAt(s, x, y)) continue;
+    n++;
+    got += cellKnown(k, i);
+  }
+  const isles = (s.isles || []).filter((I) => cellKnown(k, cellAt(I.x, I.y))).length;
+  const trip = (s.trips || []).find((q) => q.clan === c.id && !q.done), ship = (s.voyages || []).find((v) => v.kind === 'explore' && !v.told && v.clan === c.id);
+  const home = seatOf(s, c) || s.settlements.find((t) => t.clan === c.id && t.pop);
+  return {
+    known: Math.round((100 * got) / Math.max(1, n)), isles: [isles, isles ? s.isles.length : 0],
+    far: (c.farKnown || []).map((id) => (s.farLands || []).find((L) => L.id === id)).filter(Boolean).map((L) => L.name),
+    out: [trip && `${trip.lead} and ${trip.party.length - 1} more, on foot`, ship && `${ship.lead} with a ship out of ${s.settlements[ship.st - 1].name}`].filter(Boolean).join(' · ') || null,
+    sites: (c.sites || []).map((q) => ({ by: q.by, years: Math.floor((s.tick - q.at) / YEAR), where: `${home ? `${dirWord(q.x - home.x, q.y - home.y)} of ${home.name}, ` : ''}${landWord(s, q.x, q.y)}` })),
+  };
+}
+
+// ---- scouts ----
+// Now and then, and oftener when the land at home is filling up or the ruler is bold, a place sends two
+// or three of its people out past the edge of what they know. They walk for days, sleep where they are,
+// look about, and turn for home; only then does their people learn what they saw: good land nobody
+// holds, wild grain, ore, the sea, another people. Some never come back, and what they saw is lost with
+// them. When a village next outgrows its land, its young families can go to the best place the scouts
+// told of, even a long way off.
+const SCOUT_P = 0.04; // a day, for a people with unknown land in reach and enough hands
+const SCOUT_LOOK = 13; // how far off the path scouts see
+const SCOUT_LOSS = 0.05; // the whole party comes to grief
+const SITE_FAR = 100; // the farthest from home young families will follow a scout's tale
+const SITE_KEEP = 30; // years the tale of a good place is remembered
+const ORE_WORD = { copper: 'copper ore in the rocks', tin: 'tin in a stream bed', iron: 'iron ore', salt: 'a salt spring', amber: 'amber on the shore', dye: 'plants that give a strong dye' };
+const ORE_TECH = { copper: 'copper', tin: 'bronze', iron: 'iron', salt: 'pottery', amber: 'barter', dye: 'weaving' };
+const dirWord = (dx, dy) => {
+  const a = Math.atan2(dy, dx) / (Math.PI / 4);
+  return ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'][((Math.round(a) % 8) + 8) % 8];
+};
+const onTrip = (p) => !!p.task && (p.task.type === 'scout' || p.task.type === 'voyage');
+function tripLook(s, T, p) {
+  const have = new Set(T.seen);
+  cellsIn(p.x, p.y, SCOUT_LOOK, (i) => {
+    if (!have.has(i)) T.seen.push(i);
+  });
+  const l = T.track[T.track.length - 1];
+  if (p.id === T.party[0] && (!l || Math.hypot(l[0] - p.x, l[1] - p.y) > 4) && T.track.length < 80) T.track.push([+p.x.toFixed(1), +p.y.toFixed(1)]);
+}
+// a spot beyond the known land that can be walked to, the nearer the likelier
+function scoutGoal(s, c, x, y, near, far, salt, trip) {
+  const k = knownOf(s, c), here = regionAt(s, x, y), boat = canBoat(c), had = trip ? new Set(trip.seen) : null;
+  let best = null;
+  for (let n = 0; n < 40; n++) {
+    const a = hash(n, salt, 4711) * Math.PI * 2, r = near + hash(n, salt, 4713) * (far - near);
+    const gx = Math.floor(x + Math.cos(a) * r), gy = Math.floor(y + Math.sin(a) * r);
+    if (gx < 3 || gy < 3 || gx > W - 4 || gy > H - 4 || s.tiles[idx(gx, gy)] === T.WATER || isleAt(s, gx, gy)) continue;
+    const i = cellAt(gx, gy);
+    if (cellKnown(k, i) || (had && had.has(i)) || (!boat && regions(s)[idx(gx, gy)] !== here)) continue;
+    const sc = hash(n, salt, 4715) - r / 140;
+    if (!best || sc > best.sc) best = { x: gx + 0.5, y: gy + 0.5, sc };
+  }
+  return best;
+}
+function scoutsDay(s) {
+  seenOf(s);
+  s.trips = s.trips || [];
+  for (const T of s.trips) {
+    if (T.done) continue;
+    const alive = T.party.map((id) => byId(s, id)).filter(Boolean);
+    if (!alive.length) scoutsLost(s, T);
+    else if (!alive.some((p) => onTrip(p) && p.task.trip === T.id)) scoutsHome(s, T, alive); // called away on the road home: they tell what they saw all the same
+  }
+  s.trips = s.trips.filter((T) => !T.done);
+  if (seasonOf(s) === 3) return;
+  for (const c of livingClans(s)) {
+    if (s.trips.some((T) => T.clan === c.id) || c.scoutRest > s.tick) continue;
+    const own = s.settlements.filter((t) => t.clan === c.id && t.pop >= 12 && !t.nomad && !t.steppe);
+    if (!own.length) continue;
+    const st = own[Math.floor(hash(c.id, s.tick, 4701) * own.length)], tr = c.techs.chiefdom ? trait(s, c) : null;
+    const q = SCOUT_P * (crowdOf(s, st) > 0.8 ? 2 : 1) * (tr === 'bold' ? 1.6 : tr === 'cautious' ? 0.6 : 1) * (isleAt(s, st.x, st.y) ? 0.3 : 1);
+    if (hash(c.id, s.tick, 4703) >= q || st.siege) continue;
+    const goal = scoutGoal(s, c, st.x, st.y, 25, 75 + 12 * clanEra(c), s.tick + c.id);
+    if (!goal) {
+      // nothing unknown in reach of this village; after a few tries, a people stops asking
+      if ((c.scoutMiss = (c.scoutMiss || 0) + 1) >= 4) {
+        c.scoutMiss = 0;
+        c.scoutRest = s.tick + YEAR * 8;
+      }
+      continue;
+    }
+    c.scoutMiss = 0;
+    const party = s.people.filter((p) => p.settle === st.id && !p.outlaw && !p.unfree && !p.carry && !p.sick && !p.hurt && p.id !== c.ruler && !tiedHome(s, p) && !(p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim' || onTrip(p))) && ageYears(s, p) >= 16 && ageYears(s, p) <= 45)
+      .map((p) => ({ p, v: hash(p.id, s.tick, 4705) + (p.sex === 'm' ? 0.6 : 0) + (p.job === 'hunter' ? 0.8 : 0) + (p.partner ? 0 : 0.3) }))
+      .sort((a, b) => b.v - a.v).slice(0, st.pop >= 25 ? 3 : 2).map((o) => o.p);
+    if (party.length < 2) continue;
+    const T = { id: (s.nextTrip = (s.nextTrip || 0) + 1), clan: c.id, st: st.id, party: party.map((p) => p.id), lead: party[0].name, at: s.tick, legs: 0, tx: goal.x, ty: goal.y, seen: [], track: [] };
+    s.trips.push(T);
+    for (const p of party) {
+      cancel(p);
+      p.task = { type: 'scout', trip: T.id, stage: 0, t: 0 };
+    }
+    if (isMine(c) && !c.scoutedOnce) {
+      c.scoutedOnce = 1;
+      log(s, `${andList(party.map((p) => p.name))} left ${st.name} to see what lies to the ${dirWord(goal.x - st.x, goal.y - st.y)}, where none of the ${c.name} have ever been.`, 'found');
+    }
+  }
+}
+// one scout's day on the road
+function scoutStep(s, p, task) {
+  const T = (s.trips || []).find((q) => q.id === task.trip), st = stOf(s, p);
+  if (isNight(s)) {
+    task.asleep = true;
+    return false;
+  }
+  task.asleep = false;
+  if (!T || T.done) return walk(s, p, st.x, st.y + 1);
+  const k = T.party.indexOf(p.id);
+  if (task.stage === 0) {
+    task.leg = task.leg || 0;
+    if (task.leg < T.legs) {
+      task.leg = T.legs;
+      task.t = 0;
+      if (T.back) task.stage = 1;
+      return false;
+    }
+    if (!task.t && !walk(s, p, T.tx + (k - 1) * 0.8, T.ty + (k % 2) * 0.7)) return false;
+    // there: look about for a while, and then on, a little further each time, or home
+    if ((task.t = (task.t || 0) + STRIDE) < 45 || T.party.find((id) => byId(s, id) && byId(s, id).task && byId(s, id).task.trip === T.id) !== p.id) return false;
+    T.legs++;
+    if (T.legs === 1 && hash(T.id, T.at, 4721) < SCOUT_LOSS) {
+      const why = seasonOf(s) === 0 || p.y > H * 0.7 ? 'a flood far from home' : 'wild beasts far from home';
+      for (const id of T.party) {
+        const q = byId(s, id);
+        if (q && q.task && q.task.trip === T.id) die(s, q, why, true);
+      }
+      return true;
+    }
+    const next = T.legs < 3 ? scoutGoal(s, kp(s, p), p.x, p.y, 10, 30, s.tick + T.id, T) : null;
+    if (next) {
+      T.tx = next.x;
+      T.ty = next.y;
+    } else T.back = true;
+    return false;
+  }
+  if (!walk(s, p, st.x + (k - 1) * 0.8, st.y + 1)) return false;
+  if (!T.done) scoutsHome(s, T, [p]);
+  return true;
+}
+function scoutsLost(s, T) {
+  T.done = true;
+  const c = s.clans[T.clan - 1], st = s.settlements[T.st - 1];
+  if (isMine(c)) log(s, `${T.lead} and the others who went out from ${st.name} to look for new land never came back. Nobody knows how far they got.`, 'hurt');
+}
+function scoutsHome(s, T, back) {
+  T.done = true;
+  const c = kp(s, back[0]), st = s.settlements[T.st - 1], known = knownOf(s, c);
+  const fresh = T.seen.filter((i) => !cellKnown(known, i));
+  learnCells(s, c, T.seen);
+  if (!st || !fresh.length) return;
+  const cells = new Set(fresh), at = (x, y) => cells.has(cellAt(x, y)), tale = [];
+  for (const o of meetPeoples(s, c, st)) tale.push(`a people they had never met, the ${o.name}, ${o.pop >= 3 ? `in ${o.pop > 60 ? 'many houses' : 'their houses'} at ${o.place}` : `near ${o.place}`}`);
+  const grain = (s.grainLands || []).find((g) => at(g.x, g.y));
+  if (grain) tale.push('wide stands of wild wheat');
+  const ore = lodesOf(s).list.find((m) => at(m.x, m.y) && c.techs[ORE_TECH[m.kind]]);
+  if (ore) tale.push(ORE_WORD[ore.kind]);
+  // the best land they saw that nobody holds
+  const own = landOwner(s);
+  let best = null;
+  for (const i of fresh) {
+    const x = (i % SEEN_W) * SEEN_BS + 2, y = Math.floor(i / SEEN_W) * SEEN_BS + 2;
+    if (!inMap(x, y) || own[idx(x, y)] || isleAt(s, x, y) || s.settlements.some((o) => o.pop && Math.hypot(o.x - x, o.y - y) < 18)) continue;
+    let v = landValue(s, x, y, c.techs);
+    if (v <= 0) continue;
+    if (grain && Math.hypot(grain.x - x, grain.y - y) < grain.r + 8) v *= 1.3;
+    if (ore && Math.hypot(ore.x - x, ore.y - y) < LODE_REACH) v *= 1.2;
+    if (!best || v > best.v) best = { x, y, v };
+  }
+  const lead = back[0];
+  if (best && best.v > 0.75 * landValue(s, Math.floor(st.x), Math.floor(st.y), c.techs)) {
+    c.sites = (c.sites || []).filter((q) => s.tick - q.at < YEAR * SITE_KEEP && Math.hypot(q.x - best.x, q.y - best.y) > 14).slice(-5);
+    c.sites.push({ x: best.x, y: best.y, by: T.lead, at: s.tick });
+    tale.push(`good empty land ${landWord(s, best.x, best.y)}`);
+  }
+  for (const id of T.party) {
+    const p = byId(s, id);
+    if (p) lifeAdd(s, p, 'deed', `Went out from ${st.name} as a scout and came home with word of ${tale.length ? andList(tale) : 'the country beyond'}.`);
+  }
+  if (!isMine(c)) return;
+  const way = dirWord(T.track.length ? T.track[T.track.length >> 1][0] - st.x : T.tx - st.x, T.track.length ? T.track[T.track.length >> 1][1] - st.y : T.ty - st.y);
+  const gone = T.party.length - T.party.filter((id) => byId(s, id)).length;
+  const who = byId(s, T.party[0]) ? T.lead : lead.name;
+  if (tale.length || hash(T.id, 3, 4723) < 0.35) log(s, `${who} came home to ${st.name} from the country to the ${way}${tale.length ? ` and told of ${andList(tale)}` : '. There was nothing there but more of the same'}.${gone ? ` ${gone === 1 ? 'One of the scouts' : `${gone} of the scouts`} did not live to see home.` : ''}`, 'found');
+}
+// what kind of country a good place lies in, in a few words
+function landWord(s, x, y) {
+  let wood = 0, wet = 0, sea = 0;
+  const m = seaMask(s);
+  for (let dy = -8; dy <= 8; dy += 2) for (let dx = -8; dx <= 8; dx += 2) {
+    if (!inMap(x + dx, y + dy)) continue;
+    const i = idx(x + dx, y + dy);
+    if (m[i]) sea++;
+    else if (s.tiles[i] === T.WATER) wet++;
+    else if (s.tiles[i] === T.TREE) wood++;
+  }
+  return sea > 4 ? 'by the sea' : wet > 1 ? 'by the water' : wood > 30 ? 'in the deep woods' : wood > 14 ? 'at the edge of the woods' : 'on open ground';
+}
+// peoples whose places a people now knows and had never met
+function meetPeoples(s, c, st) {
+  const out = [];
+  c.met = c.met || {};
+  for (const o of livingClans(s)) {
+    if (o === c || c.met[o.id]) continue;
+    const t = s.settlements.find((q) => q.clan === o.id && q.pop && knows(s, c, Math.floor(q.x), Math.floor(q.y)));
+    if (!t) continue;
+    c.met[o.id] = s.tick;
+    const kinOf = o.parent === c.id || c.parent === o.id || (o.parent && c.met[o.parent]) || (c.folk && c.folk === o.folk);
+    o.met = o.met || {};
+    o.met[c.id] = o.met[c.id] || s.tick;
+    if (!kinOf) out.push({ name: o.name, place: t.name, pop: t.nomad ? 0 : t.pop, x: t.x, y: t.y });
+  }
+  return out;
+}
+// Once a day the spirit's own people take note of strangers they have come upon by themselves; once a
+// year peoples who deal with each other tell of their own country.
+function contactDay(s) {
+  const live = livingClans(s);
+  for (const c of live) {
+    const met = meetPeoples(s, c);
+    if (!isMine(c)) continue;
+    for (const o of met) {
+      log(s, `The ${c.name} have come upon another people, the ${o.name}${o.pop ? `, living at ${o.place}` : ', wandering the land as they do'}.`, 'found');
+      if (!s.metOnce) {
+        s.metOnce = 1;
+        histMark(s, 'found', `The ${c.name} first met another people, the ${o.name}`);
+      }
+    }
+  }
+  if (s.tick % YEAR >= DAY) return;
+  for (const c of s.clans) if (c.known && !live.includes(c)) delete c.known; // a people that is gone takes its map with it
+  for (const c of live)
+    for (const o of live) {
+      if (o === c || !heard(s, c, o)) continue;
+      const rel = s.rel && s.rel[relKey(c, o)], deal = (rel && rel.ally) || c.lord === o.id || o.lord === c.id || (c.econ && c.econ.partners.includes(o.name));
+      if (!deal) continue;
+      const r = c.techs.writing && o.techs.writing ? 26 : 14; // letters and road lists tell more than talk
+      for (const t of s.settlements) if (t.clan === o.id && t.pop) reveal(s, c, t.x, t.y, r);
+      for (const id of o.farKnown || []) if (hash(c.id * 31 + id, s.tick, 4727) < 0.15) (c.farKnown = c.farKnown || []).includes(id) || c.farKnown.push(id);
+    }
+}
 
 function wearView(s) {
   const w = wearOf(s), out = [];
@@ -3538,7 +3847,7 @@ function arms(c) {
 function holdOf(s, st, c) {
   return (c.techs.crossbows ? 1.3 : 1) * (st.castle ? 1.5 : 1);
 }
-const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && ageYears(s, p) >= 16 && ageYears(s, p) <= 50 && !hurtNow(s, p));
+const fighters = (s, st) => s.people.filter((p) => p.settle === st.id && p.sex === 'm' && !(p.task && p.task.type === 'raid') && !onTrip(p) && ageYears(s, p) >= 16 && ageYears(s, p) <= 50 && !hurtNow(s, p));
 function conflictDay(s) {
   s.rel = s.rel || {};
   s.raids = (s.raids || []).filter((r) => s.tick - r.at < DAY * 2 || (r.army && s.tick - r.at < DAY * (SIEGE_DAYS + 4))); // a raid that never arrived is called off
@@ -4304,7 +4613,7 @@ function pilgrimsGo(s, H) {
     for (const p of s.people) {
       if (p.settle !== st.id || p.outlaw || p.unfree || p.carry || tiedHome(s, p)) continue;
       const a = ageYears(s, p);
-      if (a < 15 || a > 65 || (p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim'))) continue;
+      if (a < 15 || a > 65 || (p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim' || onTrip(p)))) continue;
       if ((p.piety ?? 50) < 50 && !p.sick) continue;
       const h = goTo[faithOfPerson(s, fs, p)];
       if (!h || (p.sick ? sick >= 2 : well >= cap)) continue;
@@ -5468,6 +5777,10 @@ function sendSettlers(s, c, st, col, want) {
     for (const k of s.people) if ((k.mother === p.id || k.father === p.id) && ageYears(s, k) < 14 && k.settle) go.add(k.id);
   }
   const list = s.people.filter((p) => go.has(p.id));
+  if (!col.lead) {
+    const head = list.filter((p) => p.sex === 'm' && ageYears(s, p) >= 18).sort((a, b) => (b.renown || 0) + (b.wealth || 0) * 0.1 - (a.renown || 0) - (a.wealth || 0) * 0.1)[0] || list[0];
+    if (head) col.lead = head.name;
+  }
   const faithful = list.filter((p) => stOf(s, p).faithClash).length;
   for (const p of list) emigrate(s, p);
   col.pop += list.length;
@@ -5475,9 +5788,20 @@ function sendSettlers(s, c, st, col, want) {
   (s.voyages = s.voyages || []).push({ st: st.id, col: col.id, at: s.tick, out: true, n: list.length });
   return { n: list.length, faithful };
 }
+function cameHome(s, col, land, port) {
+  const sex = hash(col.id, s.tick, 4563) < 0.7 ? 'm' : 'f', age = 32 + Math.floor(hash(col.id, s.tick, 4561) * 20);
+  const p = addPerson(s, sex, s.tick - age * YEAR, null, null, port.id);
+  p.folk = folkOfClan(clanOfSt(s, port));
+  p.wealth = 12 + Math.round(hash(col.id, s.tick, 4565) * 40);
+  lifeAdd(s, p, 'start', `Came home to ${port.name} from ${col.name} on ${land.name}, aged ${age}, after years over the sea.`);
+  if (isMine(clanOfSt(s, port)) && !(col.homeTold > s.tick - YEAR * 12)) {
+    col.homeTold = s.tick;
+    log(s, `${p.name} came home to ${port.name} after years at ${col.name}, with money put by and stories of ${land.name} that half the town does not believe.`, 'join');
+  }
+}
 function colonyYear(s) {
   s.colonies = s.colonies || [];
-  s.voyages = (s.voyages || []).filter((v) => s.tick - v.at < DAY * 3);
+  s.voyages = (s.voyages || []).filter((v) => s.tick - v.at < DAY * 3 && !(v.kind === 'explore' && v.told));
   // new colonies
   for (const c of livingClans(s)) {
     if (!canColonise(c) || !isState(c) || c.steppe) continue;
@@ -5492,27 +5816,16 @@ function colonyYear(s) {
     if (have >= 3 || hash(c.id, s.tick, 4511) >= q) continue;
     const port = ports[0];
     const lands = (s.farLands = s.farLands || []);
-    let land = lands.length && hash(c.id, s.tick, 4521) < 0.6 ? lands[Math.floor(hash(c.id, s.tick, 4523) * lands.length)] : null;
-    let found = false;
-    if (!land) {
-      const left = FAR_LANDS.filter((L) => !lands.some((x) => x.name === L.name));
-      if (!left.length) land = lands[0];
-      else {
-        land = { ...left[Math.floor(hash(c.id, s.tick, 4525) * left.length)], id: lands.length + 1, by: c.id };
-        lands.push(land);
-        found = true;
-      }
-    }
-    const col = { id: s.colonies.length + 1, clan: c.id, cname: c.name, land: land.id, lname: land.name, name: [`New ${port.name}`, `${port.name} Haven`, `Far ${port.name}`, `Port ${port.name}`].find((n) => !s.colonies.some((k) => k.name === n)) || `New ${port.name}`, port: port.id, at: s.tick, pop: 0, sent: 0, dead: 0, state: 'young', shipped: 0, wars: 0 };
+    // only to a land its own ships have found, or traders have told it of
+    const known = lands.filter((L) => (c.farKnown || []).includes(L.id));
+    if (!known.length) continue;
+    const land = known[Math.floor(hash(c.id, s.tick, 4521) * known.length)];
+    const col = { id: s.colonies.length + 1, clan: c.id, cname: c.name, land: land.id, lname: land.name, name: [`New ${port.name}`, `${port.name} Haven`, `Far ${port.name}`, `Port ${port.name}`].find((n) => !s.colonies.some((k) => k.name === n)) || `New ${port.name}`, port: port.id, at: s.tick, pop: 0, sent: 0, dead: 0, state: 'young', shipped: 0, wars: 0, towns: 1 };
     s.colonies.push(col);
     const sent = sendSettlers(s, c, port, col, Math.round(Math.min(30, Math.max(8, pop * (0.06 + 0.04 * hash(c.id, s.tick, 4531))))));
     if (sent.n < 6) {
       s.colonies.pop();
       continue;
-    }
-    if (found) {
-      log(s, `Ships of the ${c.name}, sailing out of ${port.name} beyond the edge of the known sea, found land: ${land.name}. Nobody had known it was there.`, 'found');
-      histMark(s, 'found', `The ${c.name} found ${land.name} over the sea`);
     }
     log(s, `${sent.n} settlers sailed from ${port.name} to found ${col.name} on ${land.name}${sent.faithful >= sent.n / 3 ? `, many of them people of another faith who would rather leave than bow` : ', most of them poor families with no land of their own'}.`, 'found');
     histMark(s, 'found', `The ${c.name} founded ${col.name} over the sea`);
@@ -5547,8 +5860,25 @@ function colonyYear(s) {
       histMark(s, 'found', `${col.name} on ${land.name} was lost`);
       continue;
     }
+    // it spreads inland: a new town for every hundred and twenty people or so
+    if (col.pop >= (col.towns || 1) * 120 + 60) {
+      col.towns = (col.towns || 1) + 1;
+      if (col.towns === 2 || col.towns % 4 === 0) log(s, col.towns === 2 ? `${col.name} on ${land.name} has outgrown its first shore. Families have gone up the river and founded a second town there.` : `There are ${col.towns} towns of settlers on ${land.name} now, and ${col.pop} people. Most of them were born there and have never seen the old country.`, 'found');
+    }
+    // now and then somebody comes home, older and better off, with stories of the far land
+    if (port && port.pop && col.pop >= 25 && h(9) < 0.05) cameHome(s, col, land, port);
     if (col.state === 'free' || !home) {
       if (col.state !== 'free') col.state = 'free';
+      // a free colony still sells to the old country, for a price
+      if (port && port.pop && home && home.techs.barter && h(7) < 0.5) {
+        const n = Math.round(Math.min(col.pop, 400) * 0.05);
+        if (n && (port.chest || 0) >= n * 0.2) {
+          port.chest -= n * 0.2;
+          if (land.good === 'silver') port.chest += n * 0.3;
+          else port[land.good] = (port[land.good] || 0) + n * (land.good === 'food' ? 4 : land.good === 'dye' ? 0.3 : 1);
+          (s.voyages = s.voyages || []).push({ st: port.id, col: col.id, at: s.tick, out: false, n });
+        }
+      }
       continue;
     }
     // more settlers follow, from a crowded home
@@ -5612,7 +5942,138 @@ function seaPath(s, st, I) {
   path.reverse();
   return path.filter((_, i) => i % 6 === 0 || i === path.length - 1).map((j) => [(j % W) + 0.5, ((j / W) | 0) + 0.5]);
 }
-const ISLE_P = 0.12; // a year, for each empty island with a sailing people's port in reach
+// Ships of discovery. A people that can sail sends a ship out now and then to see what lies over the
+// water: a crew of real men, away for most of a season. They come home with news of an island (which
+// only then can be settled, and gets its name), or of nothing but sea, or they do not come home. Once
+// its people can steer by the stars, a ship may sail out past the edge of the map and find the far
+// lands there; colonies are only founded on lands that somebody has found, or been told of in trade.
+const SHIP_P = 0.06; // a day, for a sailing people with an island still unknown
+const SHIP_FAR_P = 0.02; // a day, for one that can steer by the stars
+const SHIP_LOSS = 0.1;
+const wayAt = (way, f) => {
+  const d = Math.max(0, Math.min(1, f)) * (way.length - 1), i = Math.min(way.length - 2, Math.floor(d));
+  return way.length < 2 ? way[0] : [way[i][0] + (way[i + 1][0] - way[i][0]) * (d - i), way[i][1] + (way[i + 1][1] - way[i][1]) * (d - i)];
+};
+// where along its way a ship is (0 home, 1 the far end): explorers go out, look about, and come back
+const shipAt = (s, v) => {
+  const t = (s.tick - v.at) / v.dur;
+  return v.kind !== 'explore' ? Math.min(1, t) : t < 0.42 ? t / 0.42 : t < 0.58 ? 1 : Math.max(0, 1 - (t - 0.58) / 0.42);
+};
+function voyageStep(s, p, task) {
+  const v = (s.voyages || []).find((q) => q.id === task.v), t = v ? (s.tick - v.at) / v.dur : 1;
+  if (v && t < 1) {
+    const [x, y] = wayAt(v.way, shipAt(s, v));
+    p.x = Math.min(W - 0.01, Math.max(0, x));
+    p.y = Math.min(H - 0.01, Math.max(0, y));
+    if (p.hunger < 40) p.hunger = 70; // they live on the ship's stores
+    return false;
+  }
+  // ashore: the settlers at their new home, a crew at the landing below their own
+  const st = stOf(s, p), L = v && v.kind === 'explore' && landingFor(s, st);
+  p.x = (L ? L.x + 0.5 : st.x) + (hash(p.id, 1, 4627) - 0.5) * (L ? 0.6 : 3);
+  p.y = (L ? L.y + 0.5 : st.y) + (hash(p.id, 2, 4627) - 0.5) * (L ? 0.6 : 3);
+  return true;
+}
+const putToSea = (s, v, group) => {
+  v.id = s.nextShip = (s.nextShip || 0) + 1;
+  (s.voyages = s.voyages || []).push(v);
+  for (const p of group) {
+    cancel(p);
+    p.carry = null;
+    p.path = null;
+    p.task = { type: 'voyage', v: v.id };
+  }
+  return v;
+};
+function shipsDay(s) {
+  const live = livingClans(s);
+  if (s.farOld) {
+    // an older world: its peoples already know the islands on the shared map and the lands their colonies stand on
+    delete s.farOld;
+    for (const c of live) {
+      const L = [...new Set((s.colonies || []).filter((k) => k.clan === c.id).map((k) => k.land))];
+      if (L.length) c.farKnown = L;
+    }
+  }
+  for (const v of s.voyages || []) {
+    if (v.kind !== 'explore' || v.told) continue;
+    const c = s.clans[v.clan - 1], port = s.settlements[v.st - 1], t = (s.tick - v.at) / v.dur;
+    const crew = v.crew.map((id) => byId(s, id)).filter(Boolean);
+    if (v.lost) {
+      if (t >= 0.5) for (const p of crew) if (p.task && p.task.type === 'voyage' && p.task.v === v.id) die(s, p, 'drowned in a storm at sea', true);
+      if (t < 1.4) continue;
+      v.told = true;
+      if (isMine(c)) log(s, `The ship that ${v.lead} took out from ${port.name} has not come back. The ${crewWord(v.crew.length)} aboard are given up for lost.`, 'hurt');
+      continue;
+    }
+    if (t < 1) continue;
+    v.told = true;
+    shipHome(s, v, c, port, crew);
+  }
+  if (seasonOf(s) !== 0 && seasonOf(s) !== 1) return; // the sea is closed in autumn and winter
+  for (const c of live) {
+    if (!c.techs.sailing || c.steppe || (s.voyages || []).some((v) => v.kind === 'explore' && !v.told && v.clan === c.id)) continue;
+    const ports = s.settlements.filter((t) => t.clan === c.id && t.pop >= 20 && !t.nomad && !t.siege && landingFor(s, t)).sort((a, b) => b.pop - a.pop);
+    if (!ports.length) continue;
+    const isles = (s.isles || []).filter((I) => !knows(s, c, I.x, I.y));
+    const lure = c.techs.compass ? 1.5 : 1, q = hash(c.id, s.tick, 4741);
+    const farLeft = FAR_LANDS.length - (c.farKnown || []).length;
+    const far = c.techs.astronomy && isState(c) && farLeft > 0 && q < SHIP_FAR_P * lure;
+    if (!far && !(isles.length && q < SHIP_P * lure)) continue;
+    const port = ports[Math.floor(hash(c.id, s.tick, 4743) ** 2 * ports.length)];
+    // toward an unknown island the lookouts will only find by coming on it, the nearest likeliest; or out to the open sea
+    const I = far ? null : isles.sort((a, b) => Math.hypot(a.x - port.x, a.y - port.y) * (0.6 + hash(a.id, s.tick, 4745)) - Math.hypot(b.x - port.x, b.y - port.y) * (0.6 + hash(b.id, s.tick, 4745)))[0];
+    if (I && I.noWay && I.noWay[port.id] > s.tick - YEAR * 20) continue;
+    const way = far ? (seaWayOf(s, port) || {}).pts : seaPath(s, port, I);
+    if (!way || way.length < 2) {
+      if (I) (I.noWay = I.noWay || {})[port.id] = s.tick;
+      continue;
+    }
+    const men = s.people.filter((p) => p.settle === port.id && p.sex === 'm' && !p.unfree && !p.outlaw && !p.sick && !p.hurt && !p.carry && p.id !== c.ruler && p.id !== c.regent && !(p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim' || onTrip(p))) && ageYears(s, p) >= 17 && ageYears(s, p) <= 48)
+      .map((p) => ({ p, v: hash(p.id, s.tick, 4747) + (p.job === 'fisher' ? 0.8 : p.job === 'trader' ? 0.4 : 0) })).sort((a, b) => b.v - a.v).slice(0, far ? 6 : 4).map((o) => o.p);
+    if (men.length < 3) continue;
+    const v = putToSea(s, { kind: 'explore', st: port.id, clan: c.id, isle: I ? I.id : null, far: !!far, at: s.tick, dur: Math.round(DAY * (far ? 1.5 : 0.7 + Math.min(0.6, way.length / 60))), out: true, n: men.length, crew: men.map((p) => p.id), lead: men[0].name, way, lost: hash(c.id, s.tick, 4749) < SHIP_LOSS / lure }, men);
+    if (isMine(c)) log(s, `${v.lead} took a ship with ${crewWord(men.length - 1)} out of ${port.name} to see what lies ${far ? 'beyond the edge of the known sea' : 'over the water'}.`, 'found');
+  }
+}
+const NUM_WORD = ['no', 'one', 'two', 'three', 'four', 'five', 'six'];
+const crewWord = (n) => `${NUM_WORD[n] || n} ${n === 1 ? 'man' : 'men'}`;
+function shipHome(s, v, c, port, crew) {
+  const cells = new Set();
+  for (const [x, y] of v.way) cellsIn(x, y, 12, (i) => cells.add(i));
+  const mine = isMine(c), lead = crew.length ? crew[0].name : v.lead;
+  const life = (t) => crew.forEach((p) => lifeAdd(s, p, 'deed', t));
+  const I = v.isle && s.isles.find((q) => q.id === v.isle);
+  if (I) cellsIn(I.x, I.y, I.r + 4, (i) => cells.add(i));
+  learnCells(s, c, [...cells]);
+  if (I) {
+    const folk = s.settlements.find((t) => t.pop && isleAt(s, t.x, t.y) === I), first = !I.found;
+    if (first) I.found = { clan: c.id, by: lead, at: s.tick };
+    life(`Sailed from ${port.name} and ${first ? 'was the first to set eyes on' : 'came to'} ${I.name}.`);
+    if (mine) log(s, `${lead} sailed home to ${port.name} with news of land across the water. They call it ${I.name}: ${folk ? `the ${clanOfSt(s, folk).name} live there` : 'green, with fresh water, and not one hearth on it'}.`, 'found');
+    if (first) histMark(s, 'found', `${lead} of the ${c.name} found ${I.name}`);
+    return;
+  }
+  if (!v.far) return;
+  c.farKnown = c.farKnown || [];
+  const lands = (s.farLands = s.farLands || []);
+  if (hash(v.id, v.at, 4751) >= 0.55) {
+    life(`Sailed out from ${port.name} past the edge of the known sea, and found nothing but water.`);
+    if (mine) log(s, `${lead} came home to ${port.name} after weeks on the open sea. They found nothing out there but water and weather.`, 'found');
+    return;
+  }
+  const pool = FAR_LANDS.filter((L) => !lands.some((q) => q.name === L.name && c.farKnown.includes(q.id)));
+  const L = pool[Math.floor(hash(v.id, v.at, 4753) * pool.length)];
+  let land = lands.find((q) => q.name === L.name);
+  const first = !land;
+  if (first) lands.push((land = { ...L, id: lands.length + 1, by: c.id, who: lead }));
+  c.farKnown.push(land.id);
+  life(`Sailed out from ${port.name} past the edge of the known sea and found ${land.name}.`);
+  log(s, first ? `Ships of the ${c.name}, sailing out of ${port.name} under ${lead} beyond the edge of the known sea, found land: ${land.name}. They brought home ${land.what} to show for it.` : `${lead} of the ${c.name} found the way over the sea to ${land.name}.`, 'found');
+  if (first) histMark(s, 'found', `${lead} of the ${c.name} found ${land.name} over the sea`);
+}
+
+const ISLE_P = 0.2; // a year, for each empty island known to a sailing people with a port in reach
 const ISLE_NEAR = 120; // beyond this, a long voyage round the coast: less likely
 function isleYear(s) {
   if (!s.isles || !s.isles.length) return;
@@ -5622,7 +6083,7 @@ function isleYear(s) {
     for (const t of s.settlements) {
       if (t.pop < 25 || t.nomad || t.steppe || isleAt(s, t.x, t.y)) continue;
       const c = clanOfSt(s, t);
-      if (!c.techs.sailing) continue;
+      if (!c.techs.sailing || !knows(s, c, I.x, I.y)) continue; // somebody has to have found it first
       const d = Math.hypot(t.x - I.x, t.y - I.y);
       if (d < pd && landingFor(s, t)) {
         port = t;
@@ -5669,15 +6130,9 @@ function isleYear(s) {
     for (const p of group) {
       p.settle = nu.id;
       p.home = null;
-      if (p.task && p.task.type === 'hunt' && p.task.deer) p.task.deer.hunted = false;
-      p.task = null;
-      p.path = null;
-      p.carry = null;
-      p.x = nu.x + (hash(p.id, 1, 4627) - 0.5) * 3;
-      p.y = nu.y + (hash(p.id, 2, 4627) - 0.5) * 3;
     }
+    putToSea(s, { kind: 'settle', st: port.id, isle: I.id, to: nu.id, at: s.tick, dur: DAY / 2, out: true, n: group.size, way }, group);
     countSettlements(s);
-    (s.voyages = s.voyages || []).push({ st: port.id, isle: I.id, to: nu.id, at: s.tick, out: true, n: group.size, way });
     const first = !I.by;
     I.by = I.by || c.id;
     log(s, `${group.size} people of the ${c.name} sailed from ${port.name} to ${I.name}${first ? ', where nobody had ever lived,' : ''} and founded ${nu.name} on the island.`, 'found');
@@ -11442,6 +11897,10 @@ function act(s, p, task) {
       pilgrimHome(s, p, task);
       return true;
     }
+    case 'scout':
+      return scoutStep(s, p, task);
+    case 'voyage':
+      return voyageStep(s, p, task);
     case 'dues': {
       // a bearer carrying the village's dues to town (the food itself is counted when it is sent)
       if (task.stage === 1) {
@@ -12976,6 +13435,7 @@ function dailyEvents(s) {
   saltDay(s);
   wearDay(s);
   exploreDay(s);
+  contactDay(s);
   soilDay(s);
   capacityDay(s);
   demoDay(s);
@@ -12991,6 +13451,8 @@ function dailyEvents(s) {
     colonyYear(s);
     isleYear(s);
   }
+  shipsDay(s);
+  scoutsDay(s);
   kinDay(s);
   readDay(s);
   lodeDay(s);
@@ -13530,9 +13992,12 @@ function splitAt(s, st) {
   return Math.round(base * capital * city);
 }
 
+// The most living places in a world. At forty, the land stopped filling after about eighty years with half of
+// it still empty and a third of the villages overcrowded.
+const MAX_PLACES = +(process.env.MAX_PLACES || 60);
 const TOWN_SETTLE_BELOW = +(process.env.TOWN_SETTLE_BELOW || 36);
 function splitSettlements(s) {
-  // at most forty living places (ruins do not count: deserted or sacked land can be settled again)
+  // only so many living places (ruins do not count: deserted or sacked land can be settled again)
   let liveN = s.settlements.reduce((n, t) => n + (t.pop ? 1 : 0), 0);
   for (const st of [...s.settlements]) {
     if (st.nomad) continue;
@@ -13543,7 +14008,7 @@ function splitSettlements(s) {
     // but when villages have died and their land lies empty, a town sends families out to clear it again
     const town = st.tierName === 'town' || st.tierName === 'city';
     const resettle = town && liveN < TOWN_SETTLE_BELOW && st.pop >= 40;
-    if (((st.pop < splitAt(s, st) || town) && !landless && !resettle) || liveN >= 40) continue;
+    if (((st.pop < splitAt(s, st) || town) && !landless && !resettle) || liveN >= MAX_PLACES) continue;
     if (rnd(s) > 0.25) continue;
     // leaders: a young couple; they take their children and maybe a second couple
     const couples = s.people.filter((p) => p.settle === st.id && p.sex === 'f' && p.partner && ageYears(s, p) >= 18 && ageYears(s, p) <= 34);
@@ -13567,6 +14032,7 @@ function splitSettlements(s) {
       if (!canBoat(kx) && (!inMap(x, y) || regions(s)[idx(x, y)] !== regionAt(s, st.x, st.y))) continue;
       if (!kx.techs.sailing && isleAt(s, x, y) && !isleAt(s, st.x, st.y)) continue; // the islands lie over open sea
       if (inMap(x, y) && landOwner(s)[idx(x, y)]) continue; // new places go on unclaimed land // no boats: only land they can walk to
+      if (!knows(s, kx, x, y)) continue; // nobody sets out for land they have never seen or heard of
       const v = landValue(s, x, y, kx.techs);
       if (v <= 0) continue;
       // land near other settlements is shared, so worth less
@@ -13574,13 +14040,27 @@ function splitSettlements(s) {
       const sc = v * (1 - 0.12 * crowd) - r * 0.08;
       if (!best || sc > best.sc) best = { x, y, sc };
     }
+    // the places their scouts came home and told of, even a long way off
+    kx.sites = (kx.sites || []).filter((q) => s.tick - q.at < YEAR * SITE_KEEP && !landOwner(s)[idx(q.x, q.y)] && !s.settlements.some((o) => o.pop && Math.hypot(o.x - q.x, o.y - q.y) < 16));
+    for (const q of kx.sites) {
+      const r = Math.hypot(q.x - st.x, q.y - st.y), v = landValue(s, q.x, q.y, kx.techs);
+      if (r > SITE_FAR || v <= 0 || (!canBoat(kx) && regions(s)[idx(q.x, q.y)] !== regionAt(s, st.x, st.y))) continue;
+      const sc = v * 1.1 - r * 0.08 - Math.max(0, r - 48) * 0.05; // somebody has stood there and can lead the way
+      if (!best || sc > best.sc) best = { x: q.x, y: q.y, sc, site: q, r };
+    }
     if (!best) continue;
+    // far from home a couple alone would not last: more families go together
+    if (best.r > 48) for (const w of couples) {
+      if (group.size >= 12) break;
+      if (!group.has(w) && !w.unfree && hash(w.id, s.tick, 4731) < 0.5) addFam(w);
+    }
+    if (best.site) kx.sites = kx.sites.filter((q) => q !== best.site);
     // settlers stay one people with those they left unless they go well beyond the group's other
     // places or across water; now and then a group leaves in anger and goes its own way
     const own = s.settlements.filter((o) => o.clan === st.clan && o.pop && !o.nomad);
     const nearest = Math.min(...own.map((o) => Math.hypot(o.x - best.x, o.y - best.y)));
     const overWater = !own.some((o) => regionAt(s, o.x, o.y) === regionAt(s, best.x, best.y));
-    const clan = nearest > Math.max(45, ruleReach(s.clans[st.clan - 1]) - 20) || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
+    const clan = nearest > Math.max(45, ruleReach(s.clans[st.clan - 1]) - 20) + (best.site ? 25 : 0) || overWater || rnd(s) < 0.03 ? newClan(s, st.clan) : s.clans[st.clan - 1];
     if (s.tiles[idx(best.x, best.y)] !== T.GRASS) setTile(s, idx(best.x, best.y), T.GRASS, 0);
     const nu = foundSettlement(s, best.x, best.y, clan.id, st.id);
     liveN++;
@@ -13597,10 +14077,12 @@ function splitSettlements(s) {
       q.task = null;
     }
     countSettlements(s);
-    const names = [...group].filter((q) => ageYears(s, q) >= 16).map((q) => q.name).join(' and ');
-    log(s, clan.id !== st.clan
+    const names = [...group].filter((q) => ageYears(s, q) >= 16).slice(0, 4).map((q) => q.name).join(' and ');
+    const told = best.site ? ` They went to the land ${landWord(s, best.x, best.y)} that ${best.site.by} had found.` : '';
+    if (best.site) nu.scouted = best.site.by;
+    log(s, (clan.id !== st.clan
       ? `${names} left ${st.name} with ${group.size} people and founded ${nu.name}, beginning the ${clan.name}.`
-      : `${names} led ${group.size} people from ${st.name} to found ${nu.name}.`, 'found');
+      : `${names} led ${group.size} people from ${st.name} to found ${nu.name}.`) + told, 'found');
   }
 }
 
@@ -14614,7 +15096,7 @@ function step(s) {
     }
     if (p.pregnantUntil > 0 && s.tick >= p.pregnantUntil) birth(s, p);
     if (p.task && p.task.type === 'sleep' && !isNight(s)) p.task = null;
-    if (p.task && p.task.type !== 'sleep' && p.task.type !== 'raid' && p.task.type !== 'defend' && p.task.type !== 'pilgrim' && isNight(s) && !p.carry) cancel(p);
+    if (p.task && p.task.type !== 'sleep' && p.task.type !== 'raid' && p.task.type !== 'defend' && p.task.type !== 'pilgrim' && !onTrip(p) && isNight(s) && !p.carry) cancel(p);
     if (!p.task) {
       reach = canBoat(kx) ? null : regionAt(s, p.x, p.y);
       landClan = kx.id; // never work or gather on another group's land
@@ -14842,6 +15324,7 @@ const TASK_LABEL = {
   dues: 'Carrying grain to town',
   pray: 'Tending the shrine',
   pilgrim: 'On pilgrimage',
+  scout: 'Scouting far from home', voyage: 'Away at sea',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
@@ -15004,7 +15487,7 @@ function economyView(s, clanId) {
           const trade = c.econ.partners.includes(k.name);
           return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
         }),
-        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, colonies: (s.colonies || []).filter((k) => k.clan === c.id && k.state !== 'lost').map((k) => ({ name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', years: Math.round((s.tick - k.at) / YEAR) })), debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
+        made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, colonies: (s.colonies || []).filter((k) => k.clan === c.id && k.state !== 'lost').map((k) => ({ name: k.name, land: k.lname, pop: k.pop, towns: k.towns || 1, lead: k.lead || null, free: k.state === 'free', years: Math.round((s.tick - k.at) / YEAR) })), lands: landsView(s, c), debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
     goods: GOODS,
   };
@@ -15304,9 +15787,16 @@ function snapshot(s) {
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
     herds: (s.herds || []).map((h) => [h.id, +h.x.toFixed(2), +h.y.toFixed(2), h.n, h.k === 'aurochs' ? 1 : 0, h.walk || h.scared > s.tick ? 1 : 0]),
     packs: (s.packs || []).map((q) => [q.id, +q.x.toFixed(2), +q.y.toFixed(2), q.n, q.raid && q.raid.until > s.tick ? 1 : 0]),
-    isles: (s.isles || []).map((I) => ({ name: I.name, x: I.x, y: I.y, r: I.r })),
-    colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, way: w } : null; }).filter(Boolean),
-    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && v.way, w = to ? v.way : t && t.seaWay && t.seaWay.pts; return to ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY / 2)).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
+    // only islands the spirit's own people know of have a name on the map
+    isles: (s.isles || []).filter((I) => seenOf(s)[cellAt(I.x, I.y)]).map((I) => ({ name: I.name, x: I.x, y: I.y, r: I.r })),
+    // the spirit's own scouts out past the known land: where they are, their way so far, who leads them; and the good places they told of
+    scouts: (s.trips || []).filter((q) => !q.done && isMine(s.clans[q.clan - 1])).map((q) => {
+      const p = q.party.map((id) => byId(s, id)).find((o) => o && o.task && o.task.type === 'scout');
+      return p ? { id: q.id, x: +p.x.toFixed(2), y: +p.y.toFixed(2), n: q.party.filter((id) => byId(s, id)).length, lead: q.lead, back: !!q.back, track: q.track } : null;
+    }).filter(Boolean),
+    sites: livingClans(s).filter(isMine).flatMap((c) => (c.sites || []).map((q) => [q.x + 0.5, q.y + 0.5, q.by, Math.floor((s.tick - q.at) / YEAR)])),
+    colonies: (s.colonies || []).filter((k) => k.state !== 'lost').map((k) => { const t = s.settlements[k.port - 1], w = t && t.seaWay && t.seaWay.pts; return w ? { name: k.name, land: k.lname, pop: k.pop, free: k.state === 'free', clan: k.clan, towns: k.towns || 1, way: w } : null; }).filter(Boolean),
+    voyages: (s.voyages || []).map((v) => { const t = s.settlements[v.st - 1], to = v.isle && v.way, w = to ? v.way : t && t.seaWay && t.seaWay.pts; if (v.kind === 'explore') return v.told || (v.lost && (s.tick - v.at) / v.dur > 0.5) ? null : { way: v.way, p: +shipAt(s, v).toFixed(4), out: (s.tick - v.at) / v.dur < 0.58, explore: true, lead: v.lead, mine: isMine(s.clans[v.clan - 1]) }; return to ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY / 2)).toFixed(3), out: true } : w ? { way: w, p: +Math.min(1, (s.tick - v.at) / (DAY * 3)).toFixed(3), out: v.out } : null; }).filter(Boolean),
     heroStones: (s.legends || []).map((L) => [L.x, L.y, `${L.name} ${L.ep}`]),
     dearths: (s.dearths || []).filter((d) => d.until > s.tick).map((d) => [d.x, d.y, d.r]),
     wolves: (s.wolfSeen || []).filter((w) => w[3] > s.tick).map((w) => [w[0], w[1], w[2]]),
@@ -15342,7 +15832,7 @@ function takeDirty(s) {
 function serialize(s) {
   const out = { ...s, dirty: [] };
   // a raid or a pilgrimage under way is kept; every other task is picked afresh after loading
-  out.people = s.people.map((p) => ({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? { ...p.task } : null, path: null, pathKey: null }));
+  out.people = s.people.map((p) => ({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim' || onTrip(p)) ? { ...p.task } : null, path: null, pathKey: null }));
   out.deer = s.deer.map((d) => ({ x: d.x, y: d.y, tx: d.tx, ty: d.ty, herd: d.herd, k: d.k, until: d.until }));
   if (s.wear) out.wear = s.wear.map((v) => (v ? Math.round(v * 10) / 10 : 0));
   return out;
@@ -15352,7 +15842,7 @@ function restore(raw, now = Date.now()) {
   useWorld(raw);
   if (!raw || raw.version !== 3 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
   const s = { ...raw, dirty: [] };
-  s.people = (raw.people || []).map((p) => shaped({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim') ? p.task : null }));
+  s.people = (raw.people || []).map((p) => shaped({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim' || onTrip(p)) ? p.task : null }));
   for (const p of s.people) {
     // goods a trader was carrying go back to their home stores
     if (p.carry && p.carry.kind !== 'food' && p.carry.kind !== 'wood') {
@@ -15435,6 +15925,9 @@ const api = {
   _colonyYear: (s) => colonyYear(s),
   _isleYear: (s) => isleYear(s),
   _isleAt: isleAt,
+  _knows: (s, c, x, y) => knows(s, c, x, y),
+  _scoutsDay: (s) => scoutsDay(s),
+  _shipsDay: (s) => shipsDay(s),
   _herdPlagueDay: (s) => herdPlagueDay(s),
   _fewHands: (s, t, k) => fewHands(s, t, k),
   _handsYear: (s, t) => handsYear(s, t),
