@@ -16,7 +16,7 @@ module.exports = (sim) => {
   const MARCH_LAST = 0.7; // by this part of the day whoever is still on the road goes on as they like
   const HUNT_REACH = 26, HUNT_RING = 3.2, HUNT_MIN = 3, HUNT_REST = YEAR * 0.5;
   const HUNT_STRIKE = 0.42; // by this part of the day they strike with whoever has come up
-  const MEET_REACH = 46, MEET_FROM = 0.36, MEET_REST = YEAR * 1.5, MEET_POP = 30;
+  const MEET_REACH = 55, MEET_FROM = 0.36, MEET_REST = YEAR * 1.5, MEET_POP = 30;
   const MEET_TEACH = 0.35, MEET_WED = 0.9;
 
   const tod = (s) => (s.tick % DAY) / DAY;
@@ -155,7 +155,7 @@ module.exports = (sim) => {
     const tail = hurt ? ` ${hurt.name} was knocked down in the rush and hurt.` : '';
     if (!kills) return void log(s, `${up.length} of the band crept up on a herd of ${beast}, but the wind turned and the herd was gone.${tail}`, 'info');
     lifeAdd(s, first, 'deed', `Struck the first blow in a great hunt of ${beast}.`);
-    log(s, `A great hunt: ${count(up.length, 'hunter', 'hunters')} ringed a herd of ${beast} and brought down ${count(kills, 'beast', 'beasts')}. ${first.name} struck first. The whole band carried the meat home.${tail}`, 'work');
+    log(s, `A great hunt: ${count(up.length, 'hunter', 'hunters')} ringed a herd of ${beast} and brought down ${count(kills, 'beast', 'beasts')}. ${first.name} struck first. They carried the meat home on their backs.${tail}`, 'work');
   }
 
   // ---- the meeting fire ----

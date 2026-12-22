@@ -5221,6 +5221,7 @@ const TribeMap = (() => {
       glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
       glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
     }
+    for (const [, x, y] of snap.meets || []) glow(sx(x), sy(y), s * 6.5, '255,146,60', 0.75);
     for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
     lctx.globalAlpha = 1;
   }
