@@ -4356,8 +4356,9 @@ function templeLand(s, st, L) {
 // eat much of what they carry on a long walk, carts on finished roads lose far less, and boats lose
 // least, which is why great cities grew on rivers and coasts. A town that already has plenty asks
 // for nothing. Bearers can be seen carrying the food in.
+// (its own name: a second rankOf, for people, once hid this one and no dues were ever paid)
 // villages pay the nearest town, towns the nearest city, and cities the ruler's seat
-function rankOf(s, c, t) {
+function placeRank(s, c, t) {
   const r = rulerOf(s, c);
   if (r && c.techs.chiefdom && r.settle === t.id) return 3;
   return t.tierName === 'city' ? 2 : t.tierName === 'town' ? 1 : 0;
@@ -4381,7 +4382,7 @@ function supplyDay(s) {
   for (const c of livingClans(s)) {
     if (!c.techs.farming) continue;
     const all = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
-    const rank = new Map(all.map((t) => [t.id, rankOf(s, c, t)]));
+    const rank = new Map(all.map((t) => [t.id, placeRank(s, c, t)]));
     if (all.every((t) => rank.get(t.id) === rank.get(all[0].id))) continue;
     const want = new Map(all.map((h) => [h.id, Math.max(0, keepOf(h, 'food') * 2 - h.food)])); // about twelve days' food in store
     // the smallest pay first, so food flows up from the villages through the towns
@@ -10180,7 +10181,7 @@ function unrestDay(s) {
     let burden = 0;
     if (c.techs.chiefdom && c.ruler && c.rulerTrait === 'greedy') burden += 12;
     if (econStage(c) >= 2) burden += c.easeUntil > s.tick ? 2 : 4;
-    if (c.techs.chiefdom && rankOf(s, c, st) === 0) burden += c.easeUntil > s.tick ? 2 : 4; // a village owes a tithe of its harvest
+    if (c.techs.chiefdom && placeRank(s, c, st) === 0) burden += c.easeUntil > s.tick ? 2 : 4; // a village owes a tithe of its harvest
     if (burden) g.burden = burden;
     if ((st.raided && s.tick - st.raided < DAY * 2) || st.outbreak) g.fear = (st.raided && s.tick - st.raided < DAY * 2 ? 10 : 0) + (st.outbreak ? 8 : 0);
     if ((s.bands || []).some((b) => b.lastRob > s.tick - DAY * 2 && Math.hypot(b.x - st.x, b.y - st.y) < 22)) g.fear = (g.fear || 0) + 4; // outlaws on the roads

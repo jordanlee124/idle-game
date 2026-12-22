@@ -916,3 +916,11 @@ test('feasts: a people keeps harvest home, midwinter and the feast of its own go
   assert.ok(reckon('the Grey Wolf', 55, { war: 0.1 }).trust < reckon('the Green Man', 55, { war: 0.1 }).trust);
   assert.ok(reckon('the Grey Wolf', 55, { war: 0 }).trust > 55);
 });
+
+test('no function in the simulation is hidden by a later one of the same name', () => {
+  const src = require('fs').readFileSync(require.resolve('../src/sim'), 'utf8'), seen = new Set();
+  for (const [, name] of src.matchAll(/^function (\w+)/gm)) {
+    assert.ok(!seen.has(name), `${name} is declared twice`);
+    seen.add(name);
+  }
+});
