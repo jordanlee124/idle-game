@@ -8610,14 +8610,13 @@ const TribeMap = (() => {
   }
 
   const FLECK = { sheep: '#eee8da', goat: '#a8825a', pig: '#c09078', cow: '#7a5a3a', horse: '#5e4028' };
-  // which beasts a people keeps, as shares of its flock: goats first, sheep once they weave, cattle once they
-  // plough, a few pigs where they farm; the herders of the steppe have horses among their sheep
+  // which beasts a place keeps, as shares of its herd (the counts come from the world: goats, sheep,
+  // cattle, pigs); the herders of the steppe have horses among theirs
   function flockMix(st) {
-    if (st.steppe) return [['sheep', 0.55], ['goat', 0.2], ['horse', 0.25]];
-    const pigs = knows(st.clan, 'farming') ? 0.1 : 0;
-    if (knows(st.clan, 'plough')) return [['sheep', 0.5], ['cow', 0.28], ['goat', 0.22 - pigs], ['pig', pigs]];
-    if (knows(st.clan, 'weaving')) return [['sheep', 0.7], ['goat', 0.3 - pigs], ['pig', pigs]];
-    return [['goat', 1 - pigs], ['pig', pigs]];
+    const [goat, sheep, cow, pig] = st.beasts || [1, 0, 0, 0], n = goat + sheep + cow + pig || 1, k = st.steppe ? 0.75 : 1;
+    const mix = [['sheep', (k * sheep) / n], ['cow', (k * cow) / n], ['goat', (k * goat) / n], ['pig', (k * pig) / n]].filter((m) => m[1] > 0);
+    if (st.steppe) mix.push(['horse', 0.25]);
+    return mix.length ? mix : [['goat', 1]];
   }
   function mixAt(mix, u) {
     for (const [kind, share] of mix) if ((u -= share) < 0) return kind;

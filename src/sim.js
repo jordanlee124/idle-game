@@ -1939,7 +1939,7 @@ function jobTargets(s, st, adults) {
   if (can('miner') && c.techs.masonry && (st.stone || 0) < (st.stoneWant || 0)) want.miner = (want.miner || 0) + Math.min(3, 1 + (st.stoneWant || 0) / 40);
   if (can('toolmaker')) want.toolmaker = glutted(st, 'tools') ? 0 : Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
   if (can('healer')) want.healer = st.pop >= 8 ? 1 + Math.floor(st.pop / 30) : 0;
-  if (can('herder')) want.herder = Math.max(1, st.pop / 10);
+  if (can('herder')) want.herder = Math.max(1, (st.herd || 0) / HERD_PER);
   if (can('priest') && st.pop >= 15 && (hasCivic(s, st, 'shrine') || hasCivic(s, st, 'temple'))) want.priest = 1 + Math.floor(st.pop / 60) + (st.monk ? 2 : 0);
   if (can('trader') && st.orders && st.orders.length) want.trader = Math.min(4, 1 + st.orders.length / 4 + st.pop / 50);
   // when the stores run low, craftsmen put down their tools and go to the fields
@@ -4609,7 +4609,7 @@ function weddingGifts(s, bride, groom) {
     payer.wealth -= b;
     to.wealth = (to.wealth || 0) + b;
     groom.bridePrice = bride.bridePrice = b;
-    if (b >= 40 && rnd(s) < 0.4) log(s, `${groom.name}'s family paid a bride price of ${b} for ${bride.name}.`, 'love');
+    if (b >= 40 && rnd(s) < 0.4) log(s, `${groom.name}'s family paid a bride price of ${b}${keepsBeast(stOf(s, groom), 'cow') ? ', most of it in cattle,' : keepsBeast(stOf(s, groom), 'sheep') ? ', most of it in sheep,' : ''} for ${bride.name}.`, 'love');
   }
 }
 function kinDay(s) {
@@ -4731,14 +4731,24 @@ function wolfDay(s) {
     if (rnd(s) >= q) continue;
     if (pack) pack.raid = { x: at.x + 0.5, y: at.y + 0.5, until: s.tick + Math.floor(DAY * 0.5) };
     // a raid on the flock: the fewer watching, the more are killed
-    const f = Math.min(0.4, 0.04 + 0.2 * rnd(s) * (1.3 - care));
+    const f = Math.min(0.4, 0.04 + 0.2 * rnd(s) * (1.3 - care)) * (st.steppe ? 1 : 0.6);
     const n = Math.max(1, Math.round(st.herd * f));
+    let animals = keepsBeast(st, 'sheep') || st.steppe ? 'sheep' : 'goats';
+    if (st.beasts && !st.steppe) {
+      let left = n;
+      for (const k of ['sheep', 'goat', 'cow']) { // the small beasts first, and calves if there is nothing else
+        const m = Math.min(left, Math.floor(st.beasts[k] || 0));
+        if (m && left === n) animals = BEASTS[k].many;
+        st.beasts[k] = (st.beasts[k] || 0) - m;
+        left -= m;
+      }
+      countHerd(st);
+    }
     const was = st.flockLoss && st.flockLoss.until > s.tick ? st.flockLoss.f : 0;
     st.flockLoss = { f: Math.min(0.5, was + f), until: s.tick + YEAR / 2 }; // fewer to milk and kill until the lambs grow
     st.wolfKills = (st.wolfKills || 0) + n;
     const ox = at.x + 0.5 + (rnd(s) - 0.5) * 6, oy = at.y + 0.5 + (rnd(s) - 0.5) * 6;
     s.wolfSeen.push([+ox.toFixed(1), +oy.toFixed(1), 2 + Math.floor(rnd(s) * 3), s.tick + Math.floor(DAY * 0.35)]);
-    const animals = clanOfSt(s, st).techs.weaving ? 'sheep' : 'goats';
     // a child minding the flock alone
     const boy = sn === 3 && rnd(s) < 0.06 * (1 - care) && s.people.find((p) => p.settle === st.id && p.task && p.task.type === 'herd' && p.task.child);
     if (boy) {
@@ -5035,6 +5045,281 @@ function scatterWild(s, at, r) {
     o.scared = s.tick + Math.floor(DAY * 0.4);
   }
 }
+// ---- the beasts ----
+// Every place that keeps animals keeps real ones, counted by kind (st.beasts): goats, sheep, cattle and
+// pigs. They have to be come by first. The young of wild goats and sheep are caught in the hills and
+// boar piglets in the woods, and reared by hand; the wild cattle are huge and savage, and few peoples
+// ever tame them. After that beasts pass from people to people, as gifts, in trade and by theft, and
+// families who found a new village drive a few of theirs along.
+//   A herd lives by the year. The young are born in spring, the hay is made in summer, and in autumn
+// the beasts the hay will not carry through the winter are killed and eaten. A herd short of fodder
+// loses beasts before the spring. When the stores fail a village eats its herd, and then it has little
+// milk and no oxen for years. What a people keeps goes by its land: pigs in the woods, sheep and goats
+// on the hills, cattle on good grass; and where the soil is poor and the grass wide, it lives by its herds.
+const BEASTS = {
+  goat: { one: 'goat', many: 'goats', lu: 0.14, born: 0.7, milk: 0.24, meat: 1.6, hide: 0.5, hay: 0.4 },
+  sheep: { one: 'sheep', many: 'sheep', lu: 0.14, born: 0.6, milk: 0.12, meat: 1.6, hide: 0.5, hay: 0.8 },
+  cow: { one: 'cow', many: 'cattle', lu: 1, born: 0.3, milk: 0.6, meat: 10, hide: 1.5, hay: 1.8 },
+  pig: { one: 'pig', many: 'pigs', lu: 0.2, born: 1, milk: 0, meat: 2.2, hide: 0.3, hay: 0 },
+};
+const BEAST_KINDS = Object.keys(BEASTS);
+const MILK_SEASON = [1.3, 1.4, 0.8, 0.5]; // ewes and cows give most on the spring and summer grass
+const GRASS_LU = 0.13; // cattle (or seven sheep each) that a tile of open grass in reach will feed
+const HERD_PER = 12; // beasts to each herder
+const YOKE_FIELDS = 5; // fields to each head of cattle, for the ploughing to go at its best
+const headsOf = (st) => (st.beasts ? BEAST_KINDS.reduce((n, k) => n + (st.beasts[k] || 0), 0) : 0);
+const keepsBeast = (st, k) => ((st.beasts && st.beasts[k]) || 0) >= 1.5;
+const givesMilk = (st) => keepsBeast(st, 'goat') || keepsBeast(st, 'cow') || keepsBeast(st, 'sheep');
+const countHerd = (st) => { st.herd = Math.round(headsOf(st)); };
+// "14 cattle and 30 sheep"
+const beastWords = (o) => andList(BEAST_KINDS.filter((k) => Math.round(o[k] || 0) >= 1).sort((a, b) => BEASTS[b].lu * o[b] - BEASTS[a].lu * o[a]).map((k) => `${Math.round(o[k])} ${Math.round(o[k]) === 1 ? BEASTS[k].one : BEASTS[k].many}`));
+// the beasts a place has most of its wealth in
+function mainBeast(st) {
+  let best = 'goat', w = 0;
+  for (const k of BEAST_KINDS) {
+    const n = ((st.beasts && st.beasts[k]) || 0) * Math.sqrt(BEASTS[k].lu);
+    if (n > w) { w = n; best = k; }
+  }
+  return best;
+}
+// the land round a place as its beasts see it: open grass, woods, hills, soil; looked over every few years
+function pastureLand(s, st) {
+  const L = st.graze;
+  if (L && s.tick - L.at < YEAR * 3 && L.x === Math.floor(st.x) && L.y === Math.floor(st.y)) return L;
+  const R = 13, own = landOwner(s), soil = soilOf(s);
+  let n = 0, grass = 0, tree = 0, hill = 0, rich = 0;
+  for (let y = Math.floor(st.y) - R; y <= st.y + R; y++)
+    for (let x = Math.floor(st.x) - R; x <= st.x + R; x++) {
+      if (!inMap(x, y) || Math.hypot(x - st.x, y - st.y) > R) continue;
+      const i = idx(x, y), t = s.tiles[i];
+      if (t === T.WATER || (own[i] && own[i] !== st.id)) continue;
+      n++;
+      if (t === T.TREE || t === T.BUSH) tree++;
+      if (t !== T.GRASS) continue;
+      grass++;
+      hill += slopeOf(s, x, y);
+      rich += soilLeft(s, soil, i);
+    }
+  return (st.graze = { at: s.tick, x: Math.floor(st.x), y: Math.floor(st.y), grass, open: +(n ? grass / n : 0).toFixed(2), tree: +(n ? tree / n : 0).toFixed(2), hill: +(grass ? hill / grass : 0).toFixed(2), soil: +(grass ? rich / grass : 0).toFixed(2) });
+}
+// how many of each kind a place wants to keep, out of the kinds it has
+function herdWants(s, st, c) {
+  const L = pastureLand(s, st), f = folkOfClan(c);
+  const taste = (k) => 0.6 + 0.8 * hash(f, BEAST_KINDS.indexOf(k), 4201 + (s.seed | 0)); // every people has its own ways
+  const w = {
+    goat: (0.35 + L.hill) * taste('goat'),
+    sheep: (0.5 + 0.8 * L.hill + 0.4 * L.open) * (c.techs.weaving ? 1.7 : 0.8) * taste('sheep'),
+    cow: (0.2 + 0.5 * L.soil) * (1 - 0.5 * L.hill) * (c.techs.plough ? 1.2 : 0.8) * taste('cow'),
+    pig: (0.2 + 1.2 * L.tree) * taste('pig'),
+  };
+  let sum = 0;
+  for (const k of BEAST_KINDS) sum += (w[k] = keepsBeast(st, k) ? w[k] : 0);
+  // thin soil and wide grass make herders of a people
+  const per = 0.7 + 1.3 * L.open * Math.max(0, Math.min(1, 1.3 - 1.4 * L.soil)) + (st.sheepRun ? 0.3 : 0);
+  let lu = 0;
+  for (const k of BEAST_KINDS) {
+    w[k] = sum ? Math.max(w[k] ? 3 : 0, (st.pop * per * w[k]) / sum) : 0;
+    if (k === 'cow' && c.techs.plough && w[k]) w[k] = Math.max(w[k], Math.min(st.pop * 0.6, (st.fields || 0) / YOKE_FIELDS));
+    if (k !== 'pig') lu += w[k] * BEASTS[k].lu; // pigs feed themselves in the woods and on scraps
+  }
+  if (keepsBeast(st, 'sheep')) w.sheep += st.sheepRun || 0; // fields put down to grass after a mass death
+  const most = Math.max(2, L.grass * GRASS_LU);
+  if (lu > most) for (const k of BEAST_KINDS) if (k !== 'pig') w[k] *= most / lu;
+  return w;
+}
+// the share of the ploughing a place has oxen for
+const oxenFor = (s, st, c) => (!c.techs.plough || st.steppe || !st.beasts ? 1 : Math.min(1, (st.beasts.cow || 0) / Math.max(1, (st.fields || 0) / YOKE_FIELDS)));
+// a place's first beasts are a few goats, reared from orphaned kids. (In a world from before beasts were
+// counted each place gets the flock it was shown with, in the kinds its people knew.)
+function firstBeasts(s, st, c) {
+  if (s.beastsV) {
+    st.beasts = { goat: 4, sheep: 0, cow: 0, pig: 0 };
+    c.beasts = c.beasts || {};
+    c.beasts.goat = c.beasts.goat || s.tick;
+    s.tamed = s.tamed || {};
+    s.tamed.goat = s.tamed.goat || { at: s.tick, st: st.id, clan: c.id };
+    countHerd(st);
+    return;
+  }
+  const n = Math.max(4, Math.min(st.herd || 0, st.pop * 1.2)), L = pastureLand(s, st);
+  const w = { goat: 0.3 + 0.3 * L.hill, sheep: c.techs.weaving ? 0.8 : 0, cow: c.techs.plough ? 0.35 : 0, pig: c.techs.farming ? 0.1 + 0.4 * L.tree : 0 };
+  const sum = BEAST_KINDS.reduce((a, k) => a + w[k], 0);
+  st.beasts = {};
+  for (const k of BEAST_KINDS) st.beasts[k] = +((n * w[k]) / sum).toFixed(2);
+  if (c.techs.plough) st.beasts.cow = Math.max(st.beasts.cow, Math.min(st.pop * 0.4, (st.fields || 0) / YOKE_FIELDS), 2);
+  st.herdLoss = null;
+  c.beasts = c.beasts || {};
+  s.tamed = s.tamed || {};
+  for (const k of BEAST_KINDS) if (keepsBeast(st, k)) {
+    c.beasts[k] = c.beasts[k] || s.tick;
+    s.tamed[k] = s.tamed[k] || { at: s.tick, st: st.id, clan: c.id };
+  }
+  countHerd(st);
+}
+// beasts killed at home: the meat goes to the store and the skins to the tanner; returns the meat
+function slaughter(s, st, k, n) {
+  n = Math.min(n, st.beasts[k] || 0);
+  if (!(n > 0)) return 0;
+  const B = BEASTS[k], thin = seasonOf(s) === 3 ? 0.8 : 1, meat = n * B.meat * thin;
+  st.beasts[k] -= n;
+  st.food += meat;
+  dietAdd(st, 'meat', meat);
+  made(s, st, null, 'hides', n * B.hide);
+  st.killedYear = (st.killedYear || 0) + n;
+  return meat;
+}
+// beasts driven from one place to another; returns what went
+function driveOff(from, to, share, most) {
+  const got = {};
+  let left = most;
+  for (const k of ['cow', 'sheep', 'goat']) {
+    // the cattle first: they are worth the most and walk the best (pigs will not be driven)
+    const n = Math.floor(Math.min(left, ((from.beasts && from.beasts[k]) || 0) * share));
+    if (n < 1) continue;
+    from.beasts[k] -= n;
+    if (to) {
+      to.beasts = to.beasts || {};
+      to.beasts[k] = (to.beasts[k] || 0) + n;
+    }
+    got[k] = n;
+    left -= n;
+  }
+  countHerd(from);
+  if (to && !to.steppe) countHerd(to);
+  return got;
+}
+// one day (a season) in the life of a place's beasts; returns the milk and meat they gave
+function beastsDay(s, st, c, care) {
+  const sn = seasonOf(s);
+  if (!st.beasts) firstBeasts(s, st, c);
+  const b = st.beasts, want = herdWants(s, st, c);
+  let meat = 0, milk = 0;
+  // a hard winter, or too little hay, and beasts are lost before the grass comes (without a plough people
+  // are still few on the land, and their beasts find leaves and dead grass enough to live)
+  let fed = 1;
+  if (sn === 3) {
+    const need = hayWant(st);
+    if (fieldAge(c) && !st.nomad && need >= 4) {
+      const eaten = Math.min(st.hay || 0, need);
+      fed = eaten / need;
+      st.hay = ((st.hay || 0) - eaten) * 0.5; // what is left over goes musty by the next summer
+    } else fed = 0.8;
+    if (wxFor(s, c) === 'harsh') fed *= 0.7;
+    const lost = Math.max(0, 0.6 - fed) * 0.4;
+    st.starved = 0;
+    if (lost > 0) for (const k of BEAST_KINDS) if (BEASTS[k].hay) {
+      st.starved += b[k] * lost;
+      b[k] *= 1 - lost;
+    }
+    st.hayFed = +fed.toFixed(2);
+    if (st.starved >= 6 && !(st.starveTold > s.tick - YEAR * 8)) {
+      st.starveTold = s.tick;
+      log(s, `The hay ran out at ${st.name} before the winter did. ${Math.round(st.starved)} of its beasts died in the byres, and the rest could hardly stand when they were led out to the spring grass.`, 'hurt');
+    }
+  }
+  // spring: the lambs, kids, calves and piglets; a herd that wintered badly or is ill watched rears fewer
+  if (sn === 0) for (const k of BEAST_KINDS) if (b[k] >= 1.5) b[k] += b[k] * BEASTS[k].born * (0.5 + 0.5 * care) * (0.5 + 0.5 * (st.hayFed ?? 0.8)) * (st.herdIll ? 0.4 : 1);
+  // autumn: what there is no hay or no use for is killed, and there is meat on every table; some is kept
+  // on the hoof to kill at midwinter
+  if (sn >= 2) {
+    const need = hayWant(st), carry = sn === 2 && fieldAge(c) && need >= 4 ? Math.max(0.65, Math.min(1, 0.25 + (st.hay || 0) / need)) : 1;
+    let n = 0;
+    for (const k of BEAST_KINDS) {
+      const over = b[k] - want[k] * (BEASTS[k].hay ? carry : 1);
+      if (over <= 0) continue;
+      const kill = Math.min(over * (sn === 2 ? 0.65 : 0.8), b[k] * 0.6);
+      n += kill;
+      meat += slaughter(s, st, k, kill);
+    }
+    if (sn === 2 && n >= 8 && st.pop >= 12 && !c.slaughterTold) {
+      c.slaughterTold = true;
+      log(s, `As the grass failed in autumn, ${st.name} killed the beasts it had no hay to feed through the winter. There was fresh meat for everyone, and the rest was hung in the smoke.`, 'farm');
+    }
+  }
+  // a hungry place eats its herd: a little at a time while it can, the breeding beasts last of all
+  const short = st.food / Math.max(1, st.pop);
+  if (short < 1.5 && headsOf(st) >= 1) {
+    let needs = st.pop * (1.5 - short), n = 0;
+    const share = short < 0.5 ? 0.4 : 0.2;
+    for (const k of ['pig', 'sheep', 'goat', 'cow']) {
+      const kill = Math.min(b[k] * share, needs / BEASTS[k].meat);
+      if (kill <= 0) continue;
+      n += kill;
+      const got = slaughter(s, st, k, kill);
+      meat += got;
+      needs -= got;
+    }
+    if (n >= 5 && !(st.eatTold > s.tick - YEAR * 6)) {
+      st.eatTold = s.tick;
+      log(s, `With the stores of ${st.name} almost empty, its people are killing their herds to live: ${Math.round(n)} beasts already. It will be years before they have so many again.`, 'hurt');
+    }
+  }
+  const ill = st.herdIll ? illNow(s, st) : 1, lush = summerOn(s, st) ? 1.15 : 1;
+  for (const k of BEAST_KINDS) {
+    b[k] = b[k] < 0.5 ? 0 : +b[k].toFixed(2);
+    milk += b[k] * BEASTS[k].milk;
+  }
+  milk *= MILK_SEASON[sn] * (0.25 + 0.75 * care) * lush * ill * (sn === 3 ? 0.4 + 0.6 * fed : 1);
+  st.food += milk;
+  dietAdd(st, 'milk', milk);
+  countHerd(st);
+  return milk + meat;
+}
+// ---- taming, and how beasts spread ----
+const TAME = { goat: 0.3, sheep: 0.2, pig: 0.2, cow: 0.1 }; // a year, for a place with the wild kind at its door
+const WILD_FROM = { goat: 'wild goats', sheep: 'wild sheep', pig: 'wild boar', cow: 'wild cattle' };
+function tamingYear(s) {
+  s.tamed = s.tamed || {};
+  const live = s.settlements.filter((t) => t.pop && !t.nomad && clanOfSt(s, t).techs.husbandry);
+  const roll = (st, k, q) => hash(st.id * 7 + q, s.tick + BEAST_KINDS.indexOf(k) * 13, 4211 + (s.seed | 0));
+  for (const st of live) {
+    const c = clanOfSt(s, st);
+    if (!st.beasts) firstBeasts(s, st, c);
+    st.killedLast = st.killedYear || 0;
+    st.killedYear = 0;
+    const b = st.beasts, L = pastureLand(s, st), folk = (c.beasts = c.beasts || {});
+    for (const k of BEAST_KINDS) {
+      if (keepsBeast(st, k)) { folk[k] = folk[k] || s.tick; continue; }
+      if (k === 'pig' && L.tree < 0.08 && !c.techs.farming) continue; // nothing to feed them on
+      // from kin, who give freely, or from a people they are not at odds with, for a price
+      const seller = live.filter((o) => o !== st && ((o.beasts && o.beasts[k]) || 0) >= 7 && Math.hypot(o.x - st.x, o.y - st.y) < 45 && !o.herdIll && (canBoat(c) || regionAt(s, o.x, o.y) === regionAt(s, st.x, st.y)) && (o.clan === st.clan || !(s.rel[relKey(c, clanOfSt(s, o))] && s.rel[relKey(c, clanOfSt(s, o))].t >= 0.6)))
+        .sort((x, y) => (y.clan === st.clan) - (x.clan === st.clan) || Math.hypot(x.x - st.x, x.y - st.y) - Math.hypot(y.x - st.x, y.y - st.y))[0];
+      if (seller && roll(st, k, 1) < (seller.clan === st.clan ? 0.6 : 0.2)) {
+        const n = 3 + Math.floor(roll(st, k, 2) * 2);
+        seller.beasts[k] -= n;
+        b[k] = (b[k] || 0) + n;
+        countHerd(seller);
+        if (!folk[k] && seller.clan !== st.clan) log(s, `${st.name} got its first ${BEASTS[k].many} from ${seller.name}, of the ${clanOfSt(s, seller).name}, and the ${c.name} are learning to keep them.`, 'farm');
+        folk[k] = folk[k] || s.tick;
+        continue;
+      }
+      // or from the wild: hills for goats and sheep, woods for boar, and a wild herd near for cattle
+      const aurochs = k === 'cow' && (s.herds || []).some((h) => h.k === 'aurochs' && Math.hypot(h.x - st.x, h.y - st.y) < HERD_NEAR + 10);
+      const near = k === 'cow' ? (aurochs ? 1 : 0) : k === 'pig' ? Math.min(1, L.tree * 3) : Math.min(1, 0.15 + L.hill * 1.6);
+      if (roll(st, k, 3) >= TAME[k] * near) {
+        // the great bulls do not come quietly
+        if (aurochs && roll(st, k, 4) < 0.04) {
+          const p = s.people.find((q) => q.settle === st.id && q.sex === 'm' && q.job === 'hunter' && ageYears(s, q) >= 16);
+          if (p) {
+            wound(s, p, 'gored by a wild bull', 1, 0.3);
+            log(s, `${p.name} of ${st.name} went to take a calf from the wild cattle and was gored by the bull.`, 'hurt');
+          }
+        }
+        continue;
+      }
+      b[k] = 4;
+      const first = !s.tamed[k];
+      if (first) s.tamed[k] = { at: s.tick, st: st.id, clan: c.id };
+      if (!folk[k]) log(s, k === 'cow'
+        ? `Hunters of ${st.name} drove a few calves of the wild cattle into a pit and brought them home alive. Reared by hand and penned, they are smaller and quieter with every calving${first ? '. Nobody had ever kept cattle before' : ''}.`
+        : `The people of ${st.name} caught the young of the ${WILD_FROM[k]} and reared them by the houses. The ${c.name} keep ${BEASTS[k].many} now${first ? ', the first people to do so' : ''}.`, 'farm');
+      if (first) histMark(s, 'land', `The ${c.name} tamed ${WILD_FROM[k]}`);
+      folk[k] = folk[k] || s.tick;
+    }
+    countHerd(st);
+  }
+}
+
 // ---- cattle plagues ----
 // The herds have their own sicknesses. The murrain is catching: it runs from herd to herd wherever
 // beasts meet (neighbours' pastures and the summer grazing, cattle driven to market, the herds of the
@@ -5053,22 +5338,28 @@ const MURRAIN_P = 0.0012; // a day, in a place with a big herd: rare, about once
 function herdLeft(s, st) {
   const h = st.herdLoss;
   if (!h) return 1;
-  if (s.tick >= h.back) {
+  if (s.tick >= h.back || (h.was && headsOf(st) >= h.was * 0.95)) {
     st.herdLoss = null;
     return 1;
   }
+  if (h.was) return Math.min(1, headsOf(st) / h.was); // real beasts: as many as have been bred back
   return 1 - h.f * Math.min(1, (h.back - s.tick) / Math.max(1, h.back - h.at));
 }
+// what a sickness running through the herd now has left of it
+const illNow = (s, st) => 1 - st.herdIll.f * Math.min(1, (s.tick - st.herdIll.at) / Math.max(1, st.herdIll.until - st.herdIll.at));
 // and what is left today, while a sickness is still running through it
 function herdNow(s, st) {
   const ill = st.herdIll, left = herdLeft(s, st);
-  return ill ? left * (1 - ill.f * Math.min(1, (s.tick - ill.at) / Math.max(1, ill.until - ill.at))) : left;
+  return ill ? left * illNow(s, st) : left;
 }
-const herdBeasts = (s, st) => (clanOfSt(s, st).techs.plough ? 'cattle' : clanOfSt(s, st).techs.weaving ? 'sheep' : 'goats');
+const herdBeasts = (s, st) => (st.steppe || !st.beasts ? 'herds' : keepsBeast(st, 'cow') ? 'cattle' : keepsBeast(st, 'sheep') ? 'sheep' : 'goats');
+// how hard each sickness falls on each kind
+const st0 = (s, p) => s.settlements[p.settle - 1] || {};
+const ILL_ON = { murrain: { cow: 1, sheep: 0.6, goat: 0.6, pig: 0.2 }, rot: { sheep: 1, goat: 0.6, cow: 0.1, pig: 0 } };
 function herdSick(s, st, k, from, how, news) {
   const d = HERD_ILLS[k];
   st.herdIll = { k, at: s.tick, until: s.tick + Math.floor(DAY * (1 + rnd(s) * 1.2)), f: Math.min(0.9, d.kill + d.more * rnd(s)), from: from ? from.id : 0 };
-  const beasts = k === 'rot' ? (clanOfSt(s, st).techs.plough || clanOfSt(s, st).techs.weaving ? 'sheep' : 'goats') : herdBeasts(s, st);
+  const beasts = k === 'rot' ? (keepsBeast(st, 'sheep') ? 'sheep' : 'goats') : herdBeasts(s, st);
   if (k === 'rot' && news) news.rot.push(st.name);
   else if (k === 'rot') log(s, `After the wet year the ${beasts} of ${st.name} have the rot: they grow thin and listless, and one after another they lie down and do not get up.`, 'hurt');
   else if (!from) log(s, `The murrain has broken out among the ${beasts} of ${st.name}. The beasts stop eating, run at the nose and mouth, and die where they stand.`, 'hurt');
@@ -5118,11 +5409,18 @@ function herdPlagueDay(s) {
     const was = herdLeft(s, st);
     const left = was * (1 - ill.f);
     st.herdLoss = { f: +(1 - left).toFixed(3), at: s.tick, back: s.tick + Math.floor(YEAR * d.years * (1 - left) / Math.max(0.3, ill.f)) };
+    const beasts = herdBeasts(s, st);
+    if (st.beasts && !st.steppe) {
+      st.herdLoss.was = Math.round(headsOf(st));
+      st.herdLoss.back = s.tick + YEAR * d.years * 2;
+      for (const b of BEAST_KINDS) st.beasts[b] = (st.beasts[b] || 0) * (1 - ill.f * ILL_ON[ill.k][b]);
+      countHerd(st);
+    }
     st.herdIll = null;
     (st.herdSafe = st.herdSafe || {})[ill.k] = s.tick + YEAR * (ill.k === 'murrain' ? 6 : 1); // the beasts that lived through it do not take it again
     st.herdDead = (st.herdDead || 0) + 1;
-    const beasts = herdBeasts(s, st), tenths = Math.max(1, Math.round(ill.f * 10)), c = clanOfSt(s, st);
-    const plough = c.techs.plough && !st.steppe && !st.nomad ? ' With the oxen dead, the ploughing will go slowly until new ones are reared.' : st.steppe ? ' The herders go hungry, and look with hard eyes at the farmers\' cattle.' : '';
+    const tenths = Math.max(1, Math.round(ill.f * 10)), c = clanOfSt(s, st);
+    const plough = c.techs.plough && ill.k === 'murrain' && !st.steppe && !st.nomad ? ' With the oxen dead, the ploughing will go slowly until new ones are reared.' : st.steppe ? ' The herders go hungry, and look with hard eyes at the farmers\' cattle.' : '';
     news.passed.push([st.name, d, beasts, tenths, plough]);
     if (ill.k === 'murrain' && !c.herdBan) {
       c.herdBan = true;
@@ -5143,7 +5441,7 @@ function herdPlagueDay(s) {
       if (!f || f.old) needFire(s, st, c);
       continue;
     }
-    if (sn === 2 && s.rotYear && s.wetAt && s.tick - s.wetAt < YEAR && !(st.herdSafe && st.herdSafe.rot > s.tick) && !st.steppe && waterNear(s, Math.round((grazeAt(s, st) || st).x), Math.round((grazeAt(s, st) || st).y), 6) <= 6 && hash(st.id, s.tick, 4127 + (s.seed | 0)) < 0.5)
+    if (sn === 2 && (keepsBeast(st, 'sheep') || keepsBeast(st, 'goat')) && s.rotYear && s.wetAt && s.tick - s.wetAt < YEAR && !(st.herdSafe && st.herdSafe.rot > s.tick) && !st.steppe && waterNear(s, Math.round((grazeAt(s, st) || st).x), Math.round((grazeAt(s, st) || st).y), 6) <= 6 && hash(st.id, s.tick, 4127 + (s.seed | 0)) < 0.5)
       herdSick(s, st, 'rot', null, null, news);
   }
   herdNews(s, news);
@@ -5344,6 +5642,10 @@ function resolveRaid(s, r) {
         goods = goods || g;
       }
     }
+    // and above all the beasts, which walk home by themselves
+    const drove = to.steppe ? {} : driveOff(to, from, 0.4, Math.ceil(atk.length * 1.5));
+    const beasts = beastWords(drove);
+    if (beasts) from.stolen = (from.stolen || 0) + Object.values(drove).reduce((a, n) => a + n, 0);
     const pa = s.settlements.reduce((n, t) => n + (t.clan === ca.id ? t.pop : 0), 0), pb = s.settlements.reduce((n, t) => n + (t.clan === cb.id ? t.pop : 0), 0);
     const cbSeat = seatOf(s, cb);
     if (ca.steppe && from.steppe && isState(cb) && cbSeat && Math.hypot(cbSeat.x - from.x, cbSeat.y - from.y) < 70) {
@@ -5373,7 +5675,7 @@ function resolveRaid(s, r) {
       rel.truce = s.tick + DAY * 3;
       const burnt = rnd(s) < 0.7 ? burnSome(s, to, r.battle ? r.battle.x : to.x, r.battle ? r.battle.y : to.y, 1 + Math.floor(rnd(s) * 3)) : 0;
       const took = rnd(s) < 0.6 ? takeCaptives(s, to, from, ca, Math.min(3, 1 + Math.floor((rnd(s) * atk.length) / 3))) : 0;
-      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and carried off food${goods ? ` and ${goods}` : ''}${took ? `, and ${took} captive${took > 1 ? 's' : ''}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}${yielded}`, 'war');
+      log(s, `Raiders from ${from.name} beat the defenders of ${to.name}${lostD ? `, killing ${lostD}` : ''}, and ${beasts ? `drove off ${beasts}, with` : 'carried off'} food${goods ? ` and ${goods}` : ''}${took ? `, and ${took} captive${took > 1 ? 's' : ''}` : ''}.${burnt ? ` ${burnt === 1 ? 'A home was' : `${burnt} homes were`} set alight.` : ''}${lostA ? ` ${lostA} of them died.` : ''}${yielded}`, 'war');
     }
   } else {
     rel.t = Math.max(0, rel.t - 0.25);
@@ -6741,6 +7043,8 @@ function hordeBeaten(s, to, from, ca, cb, rel) {
   const food = Math.min(to.food * 0.5, 300);
   to.food -= food;
   from.food += food;
+  if (!from.steppe && !from.nomad) driveOff({ beasts: { ...(to.beasts || {}) } }, from, 0.6, 25);
+  from.horses = (from.horses || 0) + 4;
   rel.t = 0.3;
   rel.truce = s.tick + DAY * 6;
   const d = settledNear(s, to.x, to.y);
@@ -8673,7 +8977,7 @@ const TEND_W = +(process.env.TEND_W || 0.6); // how readily someone goes to milk
 const HAY_W = +(process.env.HAY_W || 1.4); // how readily someone goes haymaking in summer while the ricks are short
 const HAY_PER = +(process.env.HAY_PER || 4); // hay each beast needs to see it through the winter
 const HAY_WORK = 30, HAY_UNIT = 4; // ticks of mowing, and the hay it makes
-const hayWant = (st) => (st.herd || 0) * HAY_PER;
+const hayWant = (st) => (st.beasts && !st.steppe ? BEAST_KINDS.reduce((n, k) => n + (st.beasts[k] || 0) * BEASTS[k].hay, 0) : st.herd || 0) * HAY_PER;
 const BERRY_W = +(process.env.BERRY_W || 2.5); // how much farther a fed farming household walks to its crop than to the berries
 const BERRY_R = +(process.env.BERRY_R || 12); // how far a fed farming household goes for berries (the hungry go 30)
 // the grain still in the sheaf, and the threshed grain ready for the quern
@@ -11141,7 +11445,7 @@ function act(s, p, task) {
       if (!walk(s, p, task.tx, task.ty)) return false;
       if (s.tiles[task.i] !== T.GRASS) return true;
       task.work = (task.work || 0) + STRIDE;
-      if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till * (kx.techs.plough && (st.herdLoss || st.herdIll) ? 1 + 0.8 * (1 - herdNow(s, st)) : 1)) return false; // no oxen left to pull the plough
+      if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till * (1 + 0.8 * (1 - oxenFor(s, st, kx)))) return false; // too few oxen to pull the plough
       setTile(s, task.i, T.FIELD, 1);
       delete hoedOf(s)[task.i];
       st.fields++;
@@ -11166,10 +11470,10 @@ function act(s, p, task) {
       }
       if (task.stage === 'work') {
         if (s.tiles[task.i] !== T.FIELD) return true;
-        if ((task.work = (task.work || 0) + STRIDE) < (!fieldAge(kx) ? 12 : s.res[task.i] >= 100 ? REAP_WORK : SOW_WORK) * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
+        if ((task.work = (task.work || 0) + STRIDE) < (!fieldAge(kx) ? 12 : s.res[task.i] >= 100 ? REAP_WORK : SOW_WORK * (1 + 0.5 * (1 - oxenFor(s, st, kx)))) * workMul(s, kx, p) * (task.child ? 1.6 : 1)) return false;
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
-          const full = fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
+          const full = (1 - 0.12 * (1 - oxenFor(s, st, kx))) * fxOf(kx).harvest * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
           const hoed = hoedOf(s), weeds = WEEDS[Math.min(2, hoed[task.i] || 0)]; // a crop nobody hoed shares the field with weeds
           delete hoed[task.i];
           p.carry = { kind: 'food', n: full * left * weeds, field: task.i };
@@ -11222,9 +11526,11 @@ function act(s, p, task) {
       (st.herdBy = st.herdBy || {})[p.id] = (st.herdBy[p.id] || 0) + 1;
       if (st.herdIll) made(s, st, p, 'hides', 0.4); // skinning the dead beasts
       if (kx.techs.weaving) {
-        st.fibre = (st.fibre || 0) + 0.3 * (st.herdLoss || st.herdIll ? herdNow(s, st) : 1); // the fleece
-        made(s, st, p, 'hides', 0.1); // and a skin now and then
-      } else made(s, st, p, 'hides', 0.3); // wool and skins
+        // the fleeces: shorn in early summer, and what is plucked and combed out the rest of the year
+        const sheep = st.steppe || !st.beasts ? 1 : Math.min(1.5, (st.beasts.sheep || 0) / Math.max(4, st.pop * 0.3));
+        st.fibre = (st.fibre || 0) + 0.3 * [1, 2, 0.5, 0.5][seasonOf(s)] * sheep * (st.herdIll ? illNow(s, st) : 1);
+      }
+      if (st.steppe) made(s, st, p, 'hides', 0.1);
       if (!marketOf(s, st)) earn(p, 1.5); // and the milk and meat the flocks give (in a market, sold: see the daily flocks)
       addKnowledge(s, 0.25, p, 'farm');
       return true;
@@ -12890,7 +13196,7 @@ function dailyEvents(s) {
       // a baby whose mother has died needs another woman's milk, or a goat's
       if (a < 2 && !byId(s, p.mother)) {
         const nurse = p.foster && byId(s, p.foster);
-        h *= nurse && nurse.sex === 'f' && nurse.nursingUntil > s.tick ? 1.3 : kx.techs.husbandry ? 2 : 3.5; // a kinswoman with milk of her own
+        h *= nurse && nurse.sex === 'f' && nurse.nursingUntil > s.tick ? 1.3 : givesMilk(st0(s, p)) ? 2 : 3.5; // a kinswoman with milk of her own
       }
       if (healers.has(p.settle)) h *= 0.9;
       // a grandmother close by feeds and minds the small ones while their mother works
@@ -12922,37 +13228,33 @@ function dailyEvents(s) {
     if (!st.pop) continue;
     const c = clanOfSt(s, st);
     const here = s.people.filter((p) => p.settle === st.id);
-    const herders = here.filter((p) => p.job === 'herder').length;
-    const herdPart = c.techs.husbandry ? 0.6 : 0;
-    const care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
-    const left = st.herdLoss || st.herdIll ? herdNow(s, st) : 1; // what a cattle plague has left
-    st.herd = herdPart ? Math.round(Math.min(40 + (st.sheepRun || 0), 4 + herders * 7 * (0.5 + care) + (st.sheepRun || 0)) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left) : 0;
+    const herdPart = c.techs.husbandry ? 0.6 : 0, snare = st.pop * 0.7 * (fxOf(c).passive - herdPart);
+    let flock = 0; // the milk and meat of the day
     if (st.steppe) {
-      // a horde's flocks and horses graze all round its tents
+      // a horde's flocks and horses graze all round its tents, and feed it (see the steppe)
+      const left = st.herdLoss || st.herdIll ? herdNow(s, st) : 1;
       st.herd = Math.round(Math.min(70, st.pop * 1.4) * left);
+      st.beasts = { goat: st.herd * 0.2, sheep: st.herd * 0.45, cow: st.herd * 0.12, pig: 0 };
       st.pasture = { x: Math.floor(st.x) + 3, y: Math.floor(st.y) + 2 };
+      st.care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.pop / 10) / 3);
+    } else if (herdPart && !st.nomad) {
+      // enough pairs of eyes for the beasts there are?
+      st.care = Math.min(1, (st.herdCare || 0) / Math.max(1, st.herd / 10) / 3);
+      flock = beastsDay(s, st, c, st.care);
+    } else {
+      st.herd = 0;
+      st.care = 0;
     }
-    st.care = care;
-    // the sweet grass of the high pastures, and the flock the wolves have thinned
-    // winter: the beasts live on the hay made in summer, and without enough of it give little milk
-    let hayFed = 1;
-    if (seasonOf(s) === 3 && fieldAge(c) && herdPart && st.herd >= 8 && !st.steppe && !st.nomad) {
-      const need = hayWant(st), eaten = Math.min(st.hay || 0, need);
-      hayFed = need ? 0.5 + 0.5 * (eaten / need) : 1;
-      st.hay = ((st.hay || 0) - eaten) * 0.5; // what is left over goes musty by the next summer
-    }
-    const lush = hayFed * (summerOn(s, st) ? 1.15 : 1) * (st.flockLoss && st.flockLoss.until > s.tick ? 1 - st.flockLoss.f : 1) * left;
-    st.food += st.pop * 0.7 * (fxOf(c).passive - herdPart + herdPart * care * lush);
-    dietAdd(st, 'milk', st.pop * 0.7 * herdPart * care * lush);
-    dietAdd(st, 'meat', st.pop * 0.7 * (fxOf(c).passive - herdPart));
+    st.food += snare;
+    dietAdd(st, 'meat', snare);
     // in a market the milk and meat belong to those who minded the flocks, and each household's
     // snares and kitchen plot feed it: the catch is theirs, shared among the grown people
     if (marketOf(s, st)) {
       if (st.herdBy) {
-        const flock = st.pop * 0.7 * herdPart * care * lush, by = Object.entries(st.herdBy), n = by.reduce((a, [, k]) => a + k, 0);
+        const by = Object.entries(st.herdBy), n = by.reduce((a, [, k]) => a + k, 0);
         for (const [id, k] of by) addClaim(st, 'food', id, (flock * k) / Math.max(1, n));
       }
-      const snare = st.pop * 0.7 * (fxOf(c).passive - herdPart), grown = here.filter((p) => ageYears(s, p) >= 16);
+      const grown = here.filter((p) => ageYears(s, p) >= 16);
       if (snare > 0 && grown.length) for (const p of grown) addClaim(st, 'food', p.id, snare / grown.length);
     }
     st.herdBy = {};
@@ -12960,6 +13262,7 @@ function dailyEvents(s) {
     st.tools = (st.tools || 0) * 0.97; // tools wear out
     useGoods(s, st, c);
   }
+  s.beastsV = 1; // every place's beasts are counted now
   economyDay(s);
   unrestDay(s);
   captivesDay(s);
@@ -12987,6 +13290,7 @@ function dailyEvents(s) {
   if (s.tick % YEAR < DAY) {
     legendsYear(s);
     bynamesYear(s);
+    tamingYear(s);
     coinYear(s);
     colonyYear(s);
     isleYear(s);
@@ -13590,6 +13894,17 @@ function splitSettlements(s) {
     const wood = Math.min(st.wood * 0.3, 8);
     st.wood -= wood;
     nu.wood = wood;
+    if (st.beasts) {
+      // and a few of the beasts, driven along behind them
+      nu.beasts = {};
+      for (const k of BEAST_KINDS) {
+        const n = Math.min((st.beasts[k] || 0) * 0.4, Math.max(2, ((st.beasts[k] || 0) * group.size) / Math.max(1, st.pop)));
+        nu.beasts[k] = n >= 1 ? +n.toFixed(2) : 0;
+        st.beasts[k] = (st.beasts[k] || 0) - nu.beasts[k];
+      }
+      countHerd(st);
+      countHerd(nu);
+    }
     for (const q of group) {
       q.settle = nu.id;
       q.home = null;
@@ -13943,7 +14258,8 @@ function wayFit(s, c, t) {
     if (t.id === 'farming') f *= nearGrain(s, c) ? Math.max(0.8, pressOf(s, c)) : pressOf(s, c);
     // a shore rich in fish and shellfish fed fishing peoples so well that they farmed late
     if (L.water > 0.2 && c.techs.fishing) f *= 0.7;
-  } else if (t.id === 'husbandry') f = Math.min(1, (L.grass + L.soil * 0.2) / 0.35);
+  } else if (t.id === 'plough') f = (c.beasts && c.beasts.cow) || (c.research && c.research.id === 'plough') ? 1 : 0; // no one yokes an ox who has no cattle
+  else if (t.id === 'husbandry') f = Math.min(1, (L.grass + L.soil * 0.2) / 0.35);
   else if (t.id === 'canoes' || t.id === 'sailing') f = Math.min(1, L.water / 0.06);
   return Math.max(FIT_MIN, Math.min(1, f));
 }
@@ -13956,7 +14272,7 @@ function pressOf(s, c) {
 // smiths kept the secrets of the furnace in their families; neighbours learned them from smiths who
 // came to live among them, or were taken captive, not from seeing the finished blades
 const CRAFT_SECRETS = new Set(['kiln', 'copper', 'bronze', 'bronzetools', 'iron', 'irontools']);
-const WAY_TECHS = new Set(['seeds', 'farming', 'husbandry', 'canoes', 'sailing']);
+const WAY_TECHS = new Set(['seeds', 'farming', 'husbandry', 'plough', 'canoes', 'sailing']);
 function chooseResearch(s, c) {
   let open = available(c.techs);
   if (!open.length) return null;
@@ -14991,7 +15307,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, wild: t.pop ? (() => { const hs = (s.herds || []).filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < HERD_NEAR), pk = packNear(s, t.x, t.y); return hs.length || pk ? { deer: hs.filter((h) => h.k === 'deer').length, cattle: hs.filter((h) => h.k === 'aurochs').length, pack: pk ? pk.n : 0, gone: !!s.aurochsGone } : null; })() : null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, infields: t.pop ? infieldCount(s, t) : 0, farming: t.pop ? farmWord(clanOfSt(s, t)) : null, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, keeps: t.pop && t.beasts && t.herd > 0 && !t.steppe ? { n: BEAST_KINDS.map((k) => [BEASTS[k].many, Math.round(t.beasts[k] || 0)]).filter(([, n]) => n > 0), oxen: clanOfSt(s, t).techs.plough ? Math.round(oxenFor(s, t, clanOfSt(s, t)) * 100) : null, hay: fieldAge(clanOfSt(s, t)) && t.hayFed != null ? Math.round(t.hayFed * 100) : null, starved: Math.round(t.starved || 0), killed: Math.round(t.killedLast || 0), care: Math.round((t.care || 0) * 100), stolen: t.stolen || 0 } : null, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && MONUMENT.has(b.type) && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, wild: t.pop ? (() => { const hs = (s.herds || []).filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < HERD_NEAR), pk = packNear(s, t.x, t.y); return hs.length || pk ? { deer: hs.filter((h) => h.k === 'deer').length, cattle: hs.filter((h) => h.k === 'aurochs').length, pack: pk ? pk.n : 0, gone: !!s.aurochsGone } : null; })() : null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, infields: t.pop ? infieldCount(s, t) : 0, farming: t.pop ? farmWord(clanOfSt(s, t)) : null, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -15227,7 +15543,7 @@ function snapshot(s) {
     food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith,
     places: ownPlaces.filter((t) => t.pop).length,
     others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: t.herd || 0, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
+    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
     // raids under way: from, to, fighting, kind (0 war band, 1 army, 2 siege), where the men are now (their middle), how many, whose
     raids: (() => {
       const live = (s.raids || []).filter((r) => !r.done);
@@ -15435,6 +15751,10 @@ const api = {
   _colonyYear: (s) => colonyYear(s),
   _isleYear: (s) => isleYear(s),
   _isleAt: isleAt,
+  _tamingYear: (s) => tamingYear(s),
+  _beastsDay: (s, st, care) => beastsDay(s, st, clanOfSt(s, st), care),
+  _oxenFor: (s, st) => oxenFor(s, st, clanOfSt(s, st)),
+  _driveOff: driveOff,
   _herdPlagueDay: (s) => herdPlagueDay(s),
   _fewHands: (s, t, k) => fewHands(s, t, k),
   _handsYear: (s, t) => handsYear(s, t),

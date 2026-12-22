@@ -288,6 +288,18 @@ const Economy = (() => {
       }
       if (t.pilgrims) top.appendChild(el('span', 'muted', `${t.pilgrims.n} of its people went on pilgrimage ${t.pilgrims.now ? 'this' : 'last'} summer, to ${t.pilgrims.to}`));
       if (t.burned) top.appendChild(el('span', 'muted', `${t.burned} building${t.burned > 1 ? 's' : ''} lost to fire${t.fireRules ? ' · fire rules: hearths covered at curfew, no thatch' : ''}`));
+      if (t.keeps && t.keeps.n.length) {
+        const q = t.keeps, few = q.oxen != null && q.oxen < 60, thin = q.hay != null && q.hay < 60;
+        const text = [
+          `keeps ${q.n.sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(', ')}`,
+          q.killed >= 1 ? `${q.killed} killed for meat last year` : '',
+          q.oxen == null ? '' : q.oxen < 5 ? 'no oxen for its ploughs' : few ? `oxen for ${q.oxen}% of its ploughing` : '',
+          thin ? `hay for only ${q.hay}% of the winter${q.starved >= 1 ? `, ${q.starved} beasts starved` : ''}` : '',
+          q.care < 40 ? 'few hands to mind them' : '',
+          q.stolen ? `${q.stolen} won in raids` : '',
+        ].filter(Boolean).join(' · ');
+        top.appendChild(el('span', few || thin ? 'e-short' : 'muted', text));
+      }
       if (t.herds) {
         const q = t.herds, ban = q.ban ? " · strangers' beasts kept off its pastures" : '';
         const text = q.ill ? `${q.ill} is in its herds now${q.down ? ` · ${q.down}% dead so far` : ''}` : q.down ? `herds down ${q.down}% after a cattle plague · ${q.years === 1 ? 'about a year' : `about ${q.years} years`} to breed back` : `its herds have come through ${q.times === 1 ? 'a cattle plague' : `${q.times} cattle plagues`}`;

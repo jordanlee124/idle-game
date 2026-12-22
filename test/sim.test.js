@@ -312,3 +312,50 @@ test('milestones are reached and dated, and the summary of a time away compares 
   assert.ok(Object.values(old.miles).every((t) => t === -1));
   assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
 });
+
+test('herds: real beasts breed in spring, are killed in autumn, and are eaten in a famine', () => {
+  const s = S.newTribe(T0, 5);
+  S.step(s);
+  const st = s.settlements[0], c = s.clans[st.clan - 1];
+  Object.assign(c.techs, { husbandry: true, farming: true, plough: true });
+  Object.assign(st, { nomad: false, pop: 30, food: 3000, fields: 20, hay: 1e4 });
+  s.beastsV = 1;
+  st.beasts = { goat: 6, sheep: 20, cow: 6, pig: 5 };
+  const at = (season) => { s.tick = S.YEAR * 60 + season * S.DAY + 1; };
+  at(0);
+  S._beastsDay(s, st, 1);
+  const spring = { ...st.beasts };
+  assert.ok(spring.sheep > 25 && spring.cow > 6, 'young are born in spring');
+  st.beasts.sheep = 200;
+  at(2);
+  S._beastsDay(s, st, 1);
+  assert.ok(st.beasts.sheep < 200 && st.killedYear > 10, 'the surplus is killed in autumn');
+  const before = st.herd;
+  at(1);
+  st.food = 0;
+  S._beastsDay(s, st, 1);
+  assert.ok(st.herd < before && st.food > 0, 'a starving place eats its herd');
+  st.beasts.cow = 0;
+  assert.equal(S._oxenFor(s, st), 0, 'no cattle, no ploughing with oxen');
+  const to = { beasts: {}, herd: 0 }, had = st.beasts.sheep;
+  st.beasts.cow = 8;
+  const got = S._driveOff(st, to, 0.5, 6);
+  assert.equal(to.beasts.cow, got.cow);
+  assert.equal(st.beasts.cow, 8 - got.cow);
+  assert.ok(st.beasts.sheep <= had);
+});
+
+test('herds: cattle are taken only where wild cattle or a neighbour with cattle are near', () => {
+  const s = S.newTribe(T0, 5);
+  S.step(s);
+  const st = s.settlements[0], c = s.clans[st.clan - 1];
+  c.techs.husbandry = true;
+  Object.assign(st, { nomad: false, pop: 20 });
+  s.beastsV = 1;
+  s.herds = [];
+  for (let y = 0; y < 60; y++) { s.tick += S.YEAR; S._tamingYear(s); }
+  assert.ok(!(st.beasts.cow >= 1), 'no wild cattle, no cattle');
+  s.herds = [{ id: 1, k: 'aurochs', x: st.x + 5, y: st.y, n: 20 }];
+  for (let y = 0; y < 120 && !(st.beasts.cow >= 1); y++) { s.tick += S.YEAR; S._tamingYear(s); }
+  assert.ok(st.beasts.cow >= 1, 'calves are caught from the wild herd in time');
+});
