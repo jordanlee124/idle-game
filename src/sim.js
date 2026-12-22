@@ -2747,7 +2747,7 @@ function landsView(s, c) {
     known: Math.round((100 * got) / Math.max(1, n)), isles: [isles, isles ? s.isles.length : 0],
     far: (c.farKnown || []).map((id) => (s.farLands || []).find((L) => L.id === id)).filter(Boolean).map((L) => L.name),
     out: [trip && `${trip.lead} and ${trip.party.length - 1} more, on foot`, ship && `${ship.lead} with a ship out of ${s.settlements[ship.st - 1].name}`].filter(Boolean).join(' · ') || null,
-    sites: (c.sites || []).map((q) => ({ by: q.by, years: Math.floor((s.tick - q.at) / YEAR), where: `${home ? `${dirWord(q.x - home.x, q.y - home.y)} of ${home.name}, ` : ''}${landWord(s, q.x, q.y)}` })),
+    sites: (c.sites || []).slice(-2).map((q) => ({ by: q.by, years: Math.floor((s.tick - q.at) / YEAR), where: `${home ? `${dirWord(q.x - home.x, q.y - home.y)} of ${home.name}, ` : ''}${landWord(s, q.x, q.y)}` })),
   };
 }
 
@@ -15594,7 +15594,7 @@ function economyView(s, clanId) {
       ? { relations: live.filter((k) => k !== c).map((k) => {
           const r = (s.rel || {})[relKey(c, k)] || { t: 0, raids: 0, taken: 0 };
           const trade = c.econ.partners.includes(k.name);
-          return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : 'at peace' };
+          return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : s.ownMaps && !(c.met && c.met[k.id]) && !r.raids ? 'never met' : 'at peace' };
         }),
         made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, colonies: (s.colonies || []).filter((k) => k.clan === c.id && k.state !== 'lost').map((k) => ({ name: k.name, land: k.lname, pop: k.pop, towns: k.towns || 1, lead: k.lead || null, free: k.state === 'free', years: Math.round((s.tick - k.at) / YEAR) })), lands: landsView(s, c), debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
