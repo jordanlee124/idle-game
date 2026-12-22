@@ -315,6 +315,37 @@ const Economy = (() => {
     box.appendChild(s);
   }
 
+  // trade between peoples: what goes each way, who depends on whom, and who lives by selling
+  function named(k) {
+    const name = el('span', 'e-cell'), d = el('i', 'dot');
+    d.style.background = k.color;
+    d.style.width = d.style.height = '8px';
+    d.style.borderRadius = '50%';
+    d.style.display = 'inline-block';
+    name.append(d, document.createTextNode(k.name));
+    return name;
+  }
+  function tradeSection(v, t, box) {
+    const good = (g) => (GOOD[g] || g).toLowerCase();
+    const list = (a) => (a.length ? a.map((x) => `${good(x.g)} ${n1(x.n)}`).join(', ') : '·');
+    const r = section('Trade with other peoples', 'a day, over about the last two years');
+    for (const n of t.needs)
+      r.appendChild(el('p', n.cut ? 'e-short' : '', n.cut ? `War has cut off the ${good(n.g)} the ${v.name} got from the ${n.on}.` : `The ${v.name} depend on the ${n.on} for ${good(n.g)}${n.years ? `, and have for ${n.years} year${n.years > 1 ? 's' : ''}` : ''}.`));
+    const who = new Map();
+    for (const f of t.feeds) (who.get(f.g) || who.set(f.g, []).get(f.g)).push('the ' + f.who);
+    for (const [g, names] of who) r.appendChild(el('p', '', `${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]} depend on the ${v.name} for ${good(g)}.`.replace(/^t/, 'T')));
+    if (t.partners.length)
+      r.appendChild(table(['Tribe group', 'We send', 'They send', 'Worth sent', 'Worth received', 'Owed'], t.partners.map((k) => [named(k), k.war ? el('span', 'e-short', 'at war: no trade') : list(k.sends), list(k.gets), n1(k.out), n1(k.back), k.owed > 0 ? `they owe ${k.owed}` : k.owed < 0 ? `we owe ${-k.owed}` : '·'])));
+    box.appendChild(r);
+    const w = section('Who lives by trade', 'all the peoples, by what each person earns from it a day');
+    w.appendChild(table(['Tribe group', 'Sells', 'Earned per person', 'Savings per person', 'People'], t.rank.map((k) => {
+      const nm = named(k);
+      if (k.me) nm.style.fontWeight = '600';
+      return [nm, k.sells.length ? k.sells.map(good).join(', ') : '·', k.earned ? k.earned.toFixed(2) : '·', k.rich.toLocaleString(), k.pop];
+    })));
+    box.appendChild(w);
+  }
+
   function country(v, box) {
     const c = v.country;
     if (!c) {
@@ -338,6 +369,7 @@ const Economy = (() => {
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
     s.appendChild(g);
     s.appendChild(goodsTable(c));
+    if (c.trade && (c.trade.partners.length || c.trade.rank.some((k) => k.earned > 0))) tradeSection(v, c.trade, s);
     if (c.relations && c.relations.length) {
       const r = section('Neighbours', 'how things stand with the other tribe groups');
       const STATE_COL = { hostile: '#e06a5a', wary: '#e0a060', trading: '#8fc47a', 'at peace': '#9d9282' };
@@ -355,7 +387,7 @@ const Economy = (() => {
       })));
       s.appendChild(r);
     }
-    s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Groups that both know Barter and live close enough swap what each has spare for what the other lacks; roads and sails let them reach further.'));
+    s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Peoples who know Barter, live close enough and are not at war carry goods from where they are cheap to where they are dear, and split the gain, so whoever has what others lack is paid well for it. Timber and stone are too heavy to go far except by boat; salt, tin, amber and dyes go anywhere. What goods do not cover is owed until a later visit, or, between peoples who both reckon in silver, paid in it by the buying town\'s merchants, who sell the cargo at home. A place whose wares are wanted abroad makes more of them. Roads and sails let caravans reach further.'));
     box.appendChild(s);
   }
 
