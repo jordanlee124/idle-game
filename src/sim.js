@@ -47,6 +47,7 @@ const FISH_MAX = 10; // fish stock of one water tile (kept in res)
 const FISH_SHOWN = 5;
 
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
+const { Ties } = require('./ties');
 
 // Effects of known technologies, recomputed only when a technology is discovered.
 const fxCache = new WeakMap();
@@ -1039,7 +1040,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom', 'circle', 'sweet', 'sweetOn', 'sweetAt', 'barred', 'lost', 'mate', 'wedHow', 'grief'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -4454,12 +4455,14 @@ function fosterDay(s) {
       for (const t of s.settlements) if (t.pop && t !== st && t.clan === st.clan && !t.nomad && Math.hypot(t.x - st.x, t.y - st.y) < 40) near.push(...(byClan.get(t.id) || []));
       q = fosterOf(s, p, near);
     }
+    const god = q ? null : ties.godparent(s, p, byClan.get(p.settle) || []);
+    if (god) q = god[0];
     if (!q) {
       if (p.foster !== 0) p.orphanAt = s.tick;
       p.foster = 0; // no kin: the village raises them
       continue;
     }
-    const word = KIN_WORD(p, q);
+    const word = god ? god[1] : KIN_WORD(p, q);
     p.foster = q.id;
     p.fosterWord = `${word} ${q.name}`;
     if (q.settle !== p.settle) {
@@ -4543,12 +4546,16 @@ function feudDay(s) {
     if (men.length < 3) continue;
     const q = (KILL_RATE / 4) * men.length * (c.techs.law ? 0.35 : c.techs.chiefdom ? 0.6 : 1) * (st.aleDay >= 0.15 ? 1.3 : 1) * ((st.unrest || 0) >= 50 ? 1.5 : 1) * (winter ? 0.8 : 1);
     if (rnd(s) >= q) continue;
-    const killer = pick(s, men), dead = pick(s, men.filter((p) => p !== killer && lineOf(p) !== lineOf(killer) && !kin(s, p, killer)));
+    // most killings come out of an old quarrel; a few are strangers to each other, and drunk or proud
+    const old = rnd(s) < 0.85 ? ties.killing(s, men) : null;
+    const killer = old ? old[0] : pick(s, men), dead = old ? old[1] : pick(s, men.filter((p) => p !== killer && lineOf(p) !== lineOf(killer) && !kin(s, p, killer)));
     if (!dead) continue;
-    const why = quarrelWhy(s, c, st);
+    const why = (old && old[2]) || quarrelWhy(s, c, st), gone = ties.slim(dead);
     log(s, `${cap1(why)}, ${killer.name} killed ${dead.name} at ${st.name}.`, 'death');
     die(s, dead, `was killed by ${killer.name} in a quarrel`);
+    ties.slain(s, killer, gone, why);
     bloodPrice(s, killer, dead, c, st);
+    ties.feudBegan(s, killer, gone, why);
   }
   // the feuds: a killing answers a killing, until the families make peace or are worn out
   const fs = feudsOf(s);
@@ -4569,12 +4576,15 @@ function feudDay(s) {
     const grown = (line) => s.people.filter((p) => lineOf(p) === line && p.sex === 'm' && !p.unfree && ageYears(s, p) >= 16 && ageYears(s, p) <= 60 && p.settle && Math.hypot(stOf(s, p).x - st.x, stOf(s, p).y - st.y) < 40);
     const by = grown(avenge).filter((p) => !p.outlaw), targets = grown(on);
     if (!by.length || !targets.length) continue;
-    const k = pick(s, by), v = targets.find((p) => p.name === (f.turn === 'a' ? f.bName : f.aName)) || pick(s, targets);
+    const side = f.turn;
+    const k = ties.avenger(s, f, side, by) || pick(s, by), v = targets.find((p) => p.name === (f.turn === 'a' ? f.bName : f.aName)) || pick(s, targets);
     f.n++;
     f.last = s.tick;
     f.turn = f.turn === 'a' ? 'b' : 'a';
-    log(s, `${k.name} killed ${v.name} at ${stOf(s, v).name} in the feud between the families of ${f.aName} and ${f.bName}.${f.n >= 4 ? ' The feud has taken ' + f.n + ' lives.' : ''}`, 'war');
-    die(s, v, `was killed by ${k.name} in a blood feud`);
+    const gone = ties.slim(v), at = stOf(s, v).name;
+    die(s, v, `was killed by ${k.name} in a blood feud`, true);
+    const avenged = ties.avenged(s, f, side, k, gone);
+    log(s, `${k.name} killed ${v.name} at ${at}${avenged}${avenged ? ',' : ''} in the feud between the families of ${f.aName} and ${f.bName}.${f.n >= 4 ? ' The feud has taken ' + f.n + ' lives.' : ''}`, 'war');
   }
 }
 
@@ -9467,6 +9477,7 @@ function economyDay(s) {
       if (nobles.has(p.id)) t += 6;
       if (p.alms > s.tick - DAY) t -= 6; // living partly on charity
       if (p.bond) t -= 10; // working off a debt that can never be paid
+      t += ties.mood(s, p); // friends, a good or a cold marriage, enemies, grief
       t = Math.max(0, Math.min(100, t));
       p.content = p.content == null ? t : p.content + (t - p.content) * 0.3;
       sum += p.content;
@@ -10608,6 +10619,8 @@ function decide(s, p) {
   if (timeOfDay(s) >= DUSK && !reaping && !(p.job === 'herder' && summerOn(s, st)) && Math.hypot(st.x - p.x, st.y - p.y) < DUSK_REACH) {
     const ev = eveningSpot(s, p, st);
     if (p.hunger < SUPPER && st.food >= 1) return { type: 'eat', tx: ev.x, ty: ev.y, supper: true };
+    const tryst = p.sweetOn && ties.walkOut(s, p, st, st.pop >= TOWN_HEARTH ? ringOf(st) : 1.1 + Math.sqrt(st.pop) * 0.22);
+    if (tryst) return { type: 'socialize', tx: tryst.x, ty: tryst.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), court: true };
     return { type: 'socialize', tx: ev.x, ty: ev.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), hearth: true };
   }
   if (age < 13 && age >= 8 && reaping && rnd(s) < 0.7) {
@@ -12711,14 +12724,17 @@ function dailyEvents(s) {
     const gather = kp(s, p).gatherAt > s.tick; // midsummer at the stones
     if (p.partner || rnd(s) > 0.08 * (reboundAt(s, p) ? 1.8 : 1) * marryOdds(s, p) * (gather ? 1.6 : 1)) continue;
     if (royal.has(p.id) && ageYears(s, p) < 24 && rnd(s) < 0.85) continue;
-    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && ageFits(s, p, q) && !(s.feuds && s.feuds.length && feudBetween(s, lineOf(p), lineOf(q)));
+    const ok = (q) => q !== p && !q.partner && q.sex !== p.sex && !kin(s, p, q) && ageFits(s, p, q) && !(s.feuds && s.feuds.length && feudBetween(s, lineOf(p), lineOf(q))) && !ties.promised(s, q, p);
     // farming folk mostly married out of their own village: a match is sought in the places nearby
     // first (among a neighbouring people too, if they are at peace), and the bride goes to her
     // husband's village. Kin ties grow between the places, and between the peoples
     const here = p.settle && stOf(s, p);
     const settled = here && !here.nomad && !here.steppe;
-    const out = settled && kp(s, p).techs.farming && rnd(s) < (gather ? 0.65 : 0.4);
-    let match = out ? null : single.find((q) => ok(q) && q.settle === p.settle);
+    // those in love marry each other, if they can; the rest take the match that is found for them
+    const love = ties.choice(s, p);
+    if (love && love.wait) continue;
+    const out = !love && settled && kp(s, p).techs.farming && rnd(s) < (gather ? 0.75 : 0.55);
+    let match = love ? love.q : out ? null : single.find((q) => ok(q) && q.settle === p.settle);
     if (!match && settled && (out || rnd(s) < 0.5)) {
       const near = (q, other) => {
         if (!ok(q) || !q.settle || q.settle === p.settle) return false;
@@ -12757,7 +12773,9 @@ function dailyEvents(s) {
     if (match) {
       p.partner = match.id;
       match.partner = p.id;
-      if (p.sex === 'f') weddingGifts(s, p, match);
+      ties.wed(s, p, match, love);
+      if (love && love.how === 'eloped') ; // no gifts pass at a wedding nobody blessed
+      else if (p.sex === 'f') weddingGifts(s, p, match);
       else weddingGifts(s, match, p);
       // a new couple needs its own hut unless one of them already owns one
       const owned = s.buildings.find((b) => b.built && (b.owner === p.id || b.owner === match.id));
@@ -12899,6 +12917,7 @@ function dailyEvents(s) {
     }
     else h *= fxOf(kx).death; // the young are covered above: medicine did little for small children
     if (a < 14 && p.foster === 0) h *= 1.4; // nobody's child
+    if (a >= 50 && p.grief && p.grief.wed) h *= 1.3; // the old often follow a husband or wife within the year
     h *= Math.pow(0.85, mlvl(s, kx, 'health'));
     // a big place's fouled water and dirt kill more of everyone, the young above all, until it has
     // wells and aqueducts (its crowd diseases are counted on their own)
@@ -14442,6 +14461,7 @@ function step(s) {
     foodMiss.clear();
     todoCache.clear();
     routeCache.clear();
+    graves.clear();
   }
   s.tick++;
   earnS = s;
@@ -14452,6 +14472,7 @@ function step(s) {
     dailyEvents(s);
     histDay(s);
     milesDay(s);
+    ties.day(s);
     lifeDay(s);
   }
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
@@ -14704,6 +14725,14 @@ function newPair(s) {
   return true;
 }
 
+// two people are married by their families, outside the usual matchmaking
+function pairUp(s, a, b) {
+  a.partner = b.id;
+  b.partner = a.id;
+  const owned = s.buildings.find((h) => h.built && (h.owner === a.id || h.owner === b.id));
+  a.home = b.home = owned ? owned.id : null;
+}
+
 // ---- a life told ----
 // Anyone can be followed from birth to grave. Each person keeps a short story of their own life: born
 // where and to whom, married, the children who came and the ones who died, wounds, sicknesses lived
@@ -14713,7 +14742,7 @@ function newPair(s) {
 // where they happen. Nothing here touches the dice, so a world runs the same with or without it.
 // p.life is a list of [tick, kind, text]; the dead are kept a while (graves) so a followed life
 // can be read to its end and handed on to a child.
-const LIFE_MAX = 48;
+const LIFE_MAX = 48, LIFE_DULL = new Set(['job', 'sick', 'move']);
 const lifeSeen = new WeakMap(); // person -> how they were yesterday (not saved: a loaded world starts afresh)
 const graves = new Map(); // id -> the dead (or departed) person, for a while
 const GRAVES_MAX = 400;
@@ -14722,10 +14751,25 @@ function lifeAdd(s, p, kind, text) {
   if (!lifeOn || !p) return;
   const L = p.life || (p.life = []);
   L.push([s.tick, kind, text]);
-  if (L.length > LIFE_MAX) L.splice(3, 1); // keep the start of the story
+  if (L.length > LIFE_MAX) {
+    // keep the start of the story; the everyday parts are forgotten first
+    const i = L.findIndex((e, k) => k >= 3 && LIFE_DULL.has(e[1]));
+    L.splice(i > 0 ? i : 3, 1);
+  }
 }
 const heShe = (p) => (p.sex === 'f' ? 'she' : 'he');
 const hisHer = (p) => (p.sex === 'f' ? 'her' : 'his');
+// friendship, love, marriages and bad blood between people: see ties.js
+const ties = new Ties({
+  DAY, YEAR, hash, byId, stOf, kp, ageYears, seasonOf, kin, ageFits, lineOf, fullName, jobName, customOf, familyWealth, unwed, pairUp, log, cap1,
+  graves, lifeAdd, hisHer, heShe,
+  mine: (s, p) => !s.peopled || isMine(kp(s, p)),
+  feudOf: (s, p, q) => { const a = lineOf(p), b = lineOf(q); return (s.feuds || []).find((f) => (f.a === a && f.b === b) || (f.a === b && f.b === a)) || null; },
+  atFeud: (s, p, q) => !!(s.feuds && s.feuds.length) && feudBetween(s, lineOf(p), lineOf(q)),
+  hurt: (s, p, k) => wound(s, p, k, 0.5, 0.05),
+  sameLand: (s, a, b) => regionAt(s, a.x, a.y) === regionAt(s, b.x, b.y),
+  openGround: (s, st, x, y) => { const i = Math.floor(x), j = Math.floor(y); return inMap(i, j) && s.tiles[idx(i, j)] === T.GRASS && regionAt(s, i, j) === regionAt(s, st.x, st.y); },
+});
 const kidWord = (p) => (p.sex === 'f' ? 'daughter' : 'son');
 function rankOf(s, p, c) {
   if (c.ruler === p.id && c.techs.chiefdom) return `${c.rulerTitle || 'Chief'} of the ${c.name}`;
@@ -14749,7 +14793,7 @@ function lifeDeath(s, p, cause, a, gone) {
   if (!lifeOn) return;
   const L = s.legends && s.legends.length && s.legends[s.legends.length - 1];
   if (L && L.id === p.id && L.tick === s.tick) lifeAdd(s, p, 'legend', `Remembered as ${L.name} ${L.ep}, and a stone was raised over the grave.`);
-  lifeAdd(s, p, gone ? 'left' : 'died', gone ? gone : `${deathText(cause)}, aged ${a}.`);
+  lifeAdd(s, p, gone ? 'left' : 'died', gone ? gone : `${deathText(cause)}, aged ${a}${p.grief && p.grief.wed && a >= 50 && !/^was /.test(cause) ? `, less than a year after ${p.grief.who}` : ''}.`);
   // those left behind
   const short = /^was /.test(cause) ? cause.replace(/^was /, '') : cause;
   const q = byId(s, p.partner);
@@ -14810,7 +14854,7 @@ function lifeDay(s) {
     if (now.master && !was.master && p.job) lifeAdd(s, p, 'job', `Known now as a master ${jobName(p.job, c).toLowerCase()}.`);
     if (p.partner && p.partner !== was.partner) {
       const q = byId(s, p.partner);
-      if (q) lifeAdd(s, p, 'wed', `Married ${fullName(s, q)}${q.settle !== p.settle || stOf(s, q).name !== stOf(s, p).name ? '' : ` in ${stOf(s, p).name}`}.`);
+      if (q) lifeAdd(s, p, 'wed', ties.wedText(s, p, q));
     }
     if (p.settle !== was.settle) {
       const st = stOf(s, p);
@@ -14832,7 +14876,9 @@ function lifeDay(s) {
     if (now.reads && !was.reads) lifeAdd(s, p, 'read', 'Learned to read and write.');
     if (now.feud && now.feud !== was.feud) {
       const f = feudLines.get(lineOf(p));
-      lifeAdd(s, p, 'feud', `${cap1(hisHer(p))} family was drawn into a blood feud after ${f.a === lineOf(p) ? f.aName : f.bName} was killed.`);
+      const told = ties.feudText(s, p, f);
+      if (told) lifeAdd(s, p, 'feud', told);
+      else if (!f.dead) lifeAdd(s, p, 'feud', `${cap1(hisHer(p))} family was drawn into a blood feud after ${f.a === lineOf(p) ? f.aName : f.bName} was killed.`);
     }
   }
 }
@@ -15085,7 +15131,7 @@ function pickLife(s, after) {
   const score = (p) => {
     const c = kp(s, p), a = ageYears(s, p);
     if (a < 14) return -1;
-    return (c.ruler === p.id ? 40 : 0) + (c.regent === p.id ? 25 : 0) + ((c.nobles || []).includes(p.id) ? 8 : 0) + (p.deeds || 0) * 2 + (p.life ? p.life.length : 0) + (p.partner ? 2 : 0) + Math.min(10, p.children || 0) + (p.prophet ? 20 : 0) + (p.outlaw ? 6 : 0);
+    return (c.ruler === p.id ? 40 : 0) + (c.regent === p.id ? 25 : 0) + ((c.nobles || []).includes(p.id) ? 8 : 0) + (p.deeds || 0) * 2 + (p.life ? p.life.length : 0) + (p.partner ? 2 : 0) + Math.min(10, p.children || 0) + (p.prophet ? 20 : 0) + (p.outlaw ? 6 : 0) + ties.drama(s, p);
   };
   const ranked = pool.map((p) => [p, score(p)]).filter(([, v]) => v >= 0).sort((a, b) => b[1] - a[1] || a[0].id - b[0].id).slice(0, 12).map(([p]) => p.id);
   if (!ranked.length) return null;
@@ -15097,7 +15143,7 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.court ? 'Walking out at dusk with a sweetheart' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
@@ -15125,7 +15171,7 @@ function personView(s, p) {
       return null;
     })(),
     piety: p.piety == null ? null : p.piety >= 70 ? 'devout' : p.piety >= 45 ? 'faithful' : p.piety >= 25 ? 'lukewarm' : 'doubting',
-    life: lifeView(s, p),
+    life: lifeView(s, p), ties: ties.view(s, p),
   };
 }
 
@@ -15298,7 +15344,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.court ? 'court' : p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
@@ -15404,6 +15450,8 @@ const api = {
   _hasAccess: (s, b) => hasAccess(s, b),
   _streetTiles: (s, st) => (planOf(s, st) ? streetSet(st, planOf(s, st)).size : 0),
   _onRoad: (s, x, y) => onRoad(s, x, y),
+  _ties: ties,
+  _feudDay: (s) => feudDay(s),
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
   _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),

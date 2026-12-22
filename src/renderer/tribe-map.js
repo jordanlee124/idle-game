@@ -34,6 +34,7 @@ const TribeMap = (() => {
   let land = null; // land value overlay
   let follow = null; // person id the camera follows
   let selected = null;
+  let bonds = new Map(); // the people in the chosen person's life: id -> mate, sweet, lost, friend or foe
   let onSelect = null;
   let drag = null;
   let lastDraw = 0;
@@ -2053,6 +2054,15 @@ const TribeMap = (() => {
     })));
   }
   const dirOf = (x, y, n) => (Math.round((Math.atan2(y, x) / (Math.PI * 2)) * n) + n) % n;
+  const BOND_COL = { mate: '#f08aa8', sweet: '#f08aa8', lost: '#b79ad6', friend: '#9ccf7a', foe: '#e8705a' };
+  function heartAt(x, y, r, col) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(x, y + r);
+    ctx.bezierCurveTo(x - r * 1.6, y - r * 0.1, x - r * 0.7, y - r * 1.1, x, y - r * 0.35);
+    ctx.bezierCurveTo(x + r * 0.7, y - r * 1.1, x + r * 1.6, y - r * 0.1, x, y + r);
+    ctx.fill();
+  }
   function drawPerson(pr, x, y, s, t, gt) {
     const [id, , , sex, age, carry, task, asleep, name, boat0, job, sick, rank, starving, fled] = pr;
     const war = task === 'raid' || task === 'defend', foe = war ? foeDir(pr, x, y) : null, up = war ? storm.get(id) : null, boat = up && up.slot ? 0 : boat0;
@@ -2108,7 +2118,7 @@ const TribeMap = (() => {
     if (foe && foe.B[2] === 1 && foe.B[4] < 3) [fx, fy] = [foe.dx, foe.dy]; // in the line he faces the enemy
     else if (up && up.slot && mv < 0.3) [fx, fy] = up.face; // or the wall he is to climb
     const lx = -fy, ly = fx; // facing, and to the left of it
-    const work = task && task !== 'socialize' && task !== 'hearth' ? Math.sin(t * 10 + id) * r * 0.08 : 0;
+    const work = task && task !== 'socialize' && task !== 'hearth' && task !== 'court' ? Math.sin(t * 10 + id) * r * 0.08 : 0;
     const bob = mv > 0.05 ? -Math.abs(Math.cos(gt.ph * Math.PI * 2)) * r * 0.09 * mv : work * (1 - mv);
     const swayX = lx * sw * r * 0.07 * mv;
     if (war && MOUNTED.has(pr[15])) {
@@ -2155,7 +2165,7 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
+      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
       if (limbs) {
         // arms swing against the legs; the right hand holds the tool still, or works it
@@ -2281,7 +2291,25 @@ const TribeMap = (() => {
       ctx.arc(bx, py, r * 1.6, 0, Math.PI * 2);
       ctx.stroke();
     }
-    if ((s >= 26 && snap.people.length <= 12) || (s >= 40 && !war) || selected === id) {
+    // two who are courting, out at dusk
+    if (task === 'court' && s >= 14 && mv < 0.3) {
+      const k = (t * 0.35 + h(id, 31)) % 1;
+      ctx.globalAlpha = Math.sin(k * Math.PI) * 0.75;
+      heartAt(bx, py - r * (1.9 + k * 1.2), r * 0.5, '#f08aa8');
+      ctx.globalAlpha = 1;
+    }
+    // the people in the chosen one's life
+    const bond = selected !== null && selected !== id && bonds.get(id);
+    if (bond) {
+      ctx.strokeStyle = BOND_COL[bond];
+      ctx.lineWidth = 1.6;
+      if (bond === 'foe') ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(bx, py, Math.max(4, r * 1.5), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if ((s >= 26 && snap.people.length <= 12) || (s >= 40 && !war) || selected === id || (bond && s >= 14)) {
       ctx.font = `${selected === id ? '600 ' : ''}11px Segoe UI, sans-serif`;
       ctx.textAlign = 'center';
       // a name that would sit on another's is left out (the chosen person's always shows)
@@ -2290,7 +2318,7 @@ const TribeMap = (() => {
       nameBoxes.push(box);
       ctx.fillStyle = 'rgba(0,0,0,0.5)';
       ctx.fillText(name, bx + 1, py - r * 1.5 + 1);
-      ctx.fillStyle = selected === id ? '#ffd27a' : 'rgba(255,255,255,0.85)';
+      ctx.fillStyle = selected === id ? '#ffd27a' : bond ? BOND_COL[bond] : 'rgba(255,255,255,0.85)';
       ctx.fillText(name, bx, py - r * 1.5);
     }
   }
@@ -10693,6 +10721,9 @@ const TribeMap = (() => {
         follow = null;
         onSelect && onSelect(null, 'gone');
       }
+    },
+    setTies(list) {
+      bonds = new Map(list.map((q) => [q.id, q.kind]));
     },
     follow(id, fly) {
       follow = id;
