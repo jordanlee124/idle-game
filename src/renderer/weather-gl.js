@@ -75,9 +75,9 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
     col *= 1.0 - wet * dry * mix(0.1, 0.08 * m.r + 0.24 * m.g + 0.2 * m.b, low);
     if (close > 0.0) {
       vec2 hp = mat2(0.8, 0.6, -0.6, 0.8) * world;
-      hp += (vec2(noise(world * 1.3), noise(world * 1.3 + 17.0)) - 0.5) * 0.9; // warped, so no puddle lies square to the map
-      float hollow = noise(hp * 1.15 + 3.1) * 0.62 + noise(mat2(0.6, -0.8, 0.8, 0.6) * hp * 2.6 + 7.7) * 0.38;
-      float edge = mix(0.88, 0.63, wet);
+      hp += (vec2(noise(world * 1.3), noise(world * 1.3 + 17.0)) - 0.5) * 0.4; // warped, so no puddle lies square to the map
+      float hollow = noise(hp * 1.9 + 3.1) * 0.66 + noise(mat2(0.6, -0.8, 0.8, 0.6) * hp * 0.7 + 7.7) * 0.34; // small ones, in clusters
+      float edge = mix(0.9, 0.68, wet);
       float pud = smoothstep(edge, edge + 0.035, hollow) * smoothstep(0.3, 0.6, m.g) * (1.0 - 0.9 * land.b) * low * dry * close;
       if (pud > 0.0) {
         vec3 sky = mix(vec3(0.5, 0.56, 0.62), vec3(0.09, 0.11, 0.18), dark) * (0.85 + 0.3 * noise(world * 0.8 + uFront.w * 0.15)) + lamp * vec3(0.55, 0.4, 0.25);
