@@ -6698,7 +6698,7 @@ const TribeMap = (() => {
   // across fords and bridges), and take to the water in boats where the way runs over it. The routes
   // are worked out here, only for the map: the simulation never sees them.
   const DAYT = 480; // ticks a day, as in the simulation
-  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30' };
+  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30', silver: '#dfe3e8' };
   let gtPrev = 0; // the game tick of the snapshot before this one, to move things smoothly between them
   const gameNow = (a) => (snap ? gtPrev + (snap.tick - gtPrev) * a : 0);
   let techSets = null, techSnap = null;
@@ -7078,6 +7078,8 @@ const TribeMap = (() => {
     }
   }
   let seenTrains = [];
+  // goods sent on trust have nothing coming back for them yet
+  const tradeWord = (ga, gb) => (ga === 'favours' ? `${gb} on trust` : gb === 'favours' ? `${ga} on trust` : `${ga} ⇄ ${gb}`);
   // the caravans themselves: each trade sends one train each way, setting out when the deal was struck
   function drawCaravans(s, t, a) {
     if (!snap.trades || !snap.trades.length) return;
@@ -7097,6 +7099,7 @@ const TribeMap = (() => {
       const dur = Math.min(DAYT * 1.6, Math.max(DAYT * 0.3, r.len / 0.16));
       for (let dir = 0; dir < 2; dir++) {
         const from = dir ? B : A, good = dir ? gb : ga;
+        if (good === 'favours') continue;
         const n = 1 + (from.pop >= 80 ? 1 : 0) + (from.pop >= 250 ? 1 : 0);
         for (let k = 0; k < n; k++) {
           const u = (now - t0) / dur - (k * 2.4) / r.len;
@@ -7267,7 +7270,7 @@ const TribeMap = (() => {
         }
         ctx.setLineDash([]);
         const [lx, ly] = onRoute(r, r.len / 2);
-        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([`${ga} ⇄ ${gb}`, sx(lx), sy(ly), alpha]);
+        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([tradeWord(ga, gb), sx(lx), sy(ly), alpha]);
         continue;
       }
       const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
@@ -7300,7 +7303,7 @@ const TribeMap = (() => {
       // what goes each way: written after the place names, and only where it has room (see drawTradeLabels)
       if (len > 90) {
         const [lx, ly] = at(0.5);
-        tradeLabels.push([`${ga} ⇄ ${gb}`, lx, ly, alpha]);
+        tradeLabels.push([tradeWord(ga, gb), lx, ly, alpha]);
       }
     }
     ctx.restore();

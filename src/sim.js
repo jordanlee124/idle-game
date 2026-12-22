@@ -10376,10 +10376,11 @@ function canMake(c, st, g) {
 }
 // the goods worth sending from X to Y, the most profitable first: [{ g, n, u, gain }], u = the price agreed for one
 function cargo(s, a, b, X, Y, far, asks) {
-  const out = [], way = haulLoss(s, a, X, Y).loss;
+  const out = [], way = haulLoss(s, a, X, Y).loss, f = a.flow && a.flow[b.id];
   for (const g of GOODS) {
     if (far && !FAR_GOODS.has(g)) continue;
     if (!tradeWants(b, Y, g)) continue;
+    if (f && (f.in[g] || 0) > (f.out[g] || 0)) continue; // nobody sells back what they have just been buying from them
     const spare = (X[g] || 0) - keepOf(X, g) * 1.3;
     const keep = keepOf(Y, g), lack = keep - (Y[g] || 0);
     const from = priceOf(X, g) + way * LOAD[g], to = priceOf(Y, g);
