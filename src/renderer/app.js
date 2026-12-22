@@ -260,6 +260,8 @@ async function refreshPerson() {
   if (p.pulled) fam.push(`Has seen ${p.pulled} ${p.pulled === 1 ? 'person' : 'people'} through a bad sickness`);
   if (p.dowry) fam.push(p.dowry);
   if (p.feud) fam.push(p.feud);
+  if (p.record) fam.push(p.record);
+  if (p.exile) fam.push(p.exile);
   if (p.children) fam.push(`Children: ${p.children}`);
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
   fam.push(`Lives in ${p.settlement} · ${p.clan}`);

@@ -479,6 +479,77 @@ test('people already ill in an older save get through it', () => {
   assert.ok(!q.sick && Number.isFinite(q.health) && t.people.includes(q));
 });
 
+// a small farming village with a market, a chief and written laws, for the courts
+function lawVillage(seed, code) {
+  const s = S.newTribe(T0, seed), st = s.settlements[0], c = s.clans[0];
+  st.nomad = false;
+  for (const p of s.people.filter((q) => q.settle !== st.id).slice(0, 24)) Object.assign(p, { settle: st.id, partner: null });
+  for (const p of s.people) if (p.settle === st.id) Object.assign(p, { born: s.tick - 30 * S.YEAR, wealth: 10, x: st.x, y: st.y, hunger: 80, health: 100, task: null });
+  st.pop = s.people.filter((p) => p.settle === st.id).length;
+  Object.assign(c.techs, { barter: true, farming: true, writing: true, chiefdom: true, law: true });
+  const folk = s.people.filter((p) => p.settle === st.id);
+  c.ruler = folk[0].id;
+  c.rulerTitle = 'Chief';
+  c.rulerTrait = 'wise';
+  c.code = { k: code, by: folk[0].name, at: s.tick };
+  return { s, st, c, folk };
+}
+
+test('a thief who can pay gives back what was taken, and one who will not learn is hanged only under a law of blood', () => {
+  let paid = 0;
+  for (let i = 1; i <= 12; i++) {
+    const { s, st, folk } = lawVillage(i, 'silver');
+    const thief = folk[1], victim = folk[2];
+    thief.wealth = 30;
+    victim.wealth = 5;
+    S._trial(s, st, thief, { kind: 'goods', what: 'stole a sheep', victim, n: 5 }, 'want');
+    if (s.crimeStat.paid) {
+      paid++;
+      assert.ok(victim.wealth >= 10 && thief.wealth < 25, 'the victim is made whole');
+      assert.strictEqual(thief.crime.n, 1);
+    }
+  }
+  assert.ok(paid >= 8);
+  for (const code of ['blood', 'mercy']) {
+    let hanged = 0;
+    for (let i = 1; i <= 12; i++) {
+      const { s, st, folk } = lawVillage(i, code);
+      folk[1].crime = { n: 4, last: 0, k: 'goods' };
+      S._trial(s, st, folk[1], { kind: 'goods', what: 'stole a sheep', victim: folk[2], n: 5 }, 'greed');
+      if (!s.people.includes(folk[1])) hanged++;
+    }
+    if (code === 'blood') assert.ok(hanged >= 8);
+    else assert.strictEqual(hanged, 0);
+  }
+});
+
+test('someone banished lives among another people and comes home when the years are up', () => {
+  const { s, st, folk } = lawVillage(5, 'silver');
+  const other = s.settlements.find((t) => t.clan !== st.clan);
+  Object.assign(other, { nomad: false, pop: 20, x: st.x + 6, y: st.y });
+  const p = folk[3], q = folk[4];
+  p.partner = q.id;
+  q.partner = p.id;
+  assert.strictEqual(S._banish(s, p, st, 3), other.name);
+  assert.strictEqual(p.settle, other.id);
+  s.tick += 3 * S.YEAR + 1;
+  S._justiceDay(s);
+  assert.strictEqual(p.settle, st.id);
+  assert.ok(!p.exile);
+});
+
+test('the courts still sit on the morning a ruler lies dead and no heir is named', () => {
+  for (let i = 1; i <= 25; i++) {
+    const { s, st, c, folk } = lawVillage(i, 'silver');
+    delete c.techs.law;
+    c.ruler = 999999; // someone no longer among the living
+    S._trial(s, st, folk[1], { kind: 'goods', what: 'stole a sheep', victim: folk[2], n: 5 }, 'want');
+    S._judgeKilling(s, folk[3], folk[4], st);
+    S._justiceDay(s);
+    S.economyView(s, c.id);
+  }
+});
+
 // a small realm of three villages under a chief with a grown son and a brother
 function realm(seed) {
   const s = S.newTribe(0, seed);
