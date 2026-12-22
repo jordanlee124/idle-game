@@ -281,12 +281,12 @@ vec3 litScene(vec4 sc, vec2 uv, float clouds) {
     vec3 L = texture(uLight, uv).rgb;
     float moon = 1.0;
     if (uMoon.z > 0.0) {
-      vec2 wuv = world / uView.zw, e = 0.8 / uView.zw;
+      vec2 wuv = world / uView.zw, e = 1.5 / uView.zw; // a wide step: the lie of the land, not every bump
       float hl = texture(uLand, wuv - vec2(e.x, 0.0)).r, hr = texture(uLand, wuv + vec2(e.x, 0.0)).r;
       float hu = texture(uLand, wuv - vec2(0.0, e.y)).r, hd = texture(uLand, wuv + vec2(0.0, e.y)).r;
       vec3 n = normalize(vec3((hl - hr) * 1.6, (hu - hd) * 1.6, 1.0));
       vec3 Lm = normalize(vec3(uMoon.xy, 0.5));
-      moon = mix(1.0, clamp(dot(n, Lm) / Lm.z, 0.55, 1.5), uMoon.z) * (1.0 + dot(d, uMoon.xy) * 0.16 * uMoon.z);
+      moon = mix(1.0, clamp(dot(n, Lm) / Lm.z, 0.92, 1.08), uMoon.z) * (1.0 + dot(d, uMoon.xy) * 0.16 * uMoon.z);
       // what the fire doesn't reach loses some of its colour in the moonlight
       float unlit = 1.0 - clamp(dot(L, vec3(0.33)) * 3.0, 0.0, 1.0);
       float g = dot(col, vec3(0.299, 0.587, 0.114));
@@ -371,7 +371,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, shadowPC = null, objSprite = null, trees = [];
+  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -521,6 +521,23 @@ void main() {
   // Everything built and alive, from the 2D objects picture, with the sun on it: shadows cast from the height
   // mask (how tall what stands there is) away from the sun, long in the morning and evening and short at noon,
   // falling on the ground and on anything lower; and the edges facing the sun a little lit, those away shaded.
+  // the tree crowns, laid over everything standing under them: where something stands beneath (the height mask),
+  // the canopy thins so it can still be seen, as if through the leaves
+  const canopyFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture; // the crowns (premultiplied)
+uniform sampler2D uMask;    // alpha: something stands here
+uniform vec4 uView;
+void main() {
+  vec4 c = texture(uTexture, vUV);
+  if (c.a <= 0.0) { finalColor = vec4(0.0); return; }
+  vec2 px = vec2(2.5 / uView.x, 0.0), py = vec2(0.0, 2.5 / uView.y);
+  float m = texture(uMask, vUV).a * 2.0 + texture(uMask, vUV + px).a + texture(uMask, vUV - px).a + texture(uMask, vUV + py).a + texture(uMask, vUV - py).a;
+  float under = smoothstep(0.03, 0.35, m / 6.0);
+  finalColor = c * (1.0 - 0.62 * under);
+}`;
   const objFrag = `#version 300 es
 precision highp float;
 in vec2 vUV;
@@ -562,6 +579,213 @@ void main() {
   vec3 rgb = o.rgb * lit * (1.0 - sh * 0.5);
   finalColor = vec4(rgb, o.a + sh * 0.5 * (1.0 - o.a));
 }`;
+  // ---- the ground, built on the graphics card (no picture of the whole screen sent each frame) ----
+  // The baked terrain (12 px a tile) is held in 1024 px pieces and sent again only where it changes; the close-up
+  // squares are sent once each when painted; the season tints of the far map (drought, autumn, bare woods, snow)
+  // are laid over the terrain in one pass, the way the 2D map lays them ('color' blend for autumn and bare).
+  const seasonFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture; // the terrain, premultiplied
+uniform sampler2D uDry;
+uniform sampler2D uAutumn;
+uniform sampler2D uBare;
+uniform sampler2D uSnowO;
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uSeason; // how much: drought, autumn, bare woods, snow
+float lumOf(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+  float l = lumOf(c), n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
+  if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-5);
+  if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(x - l, 1e-5);
+  return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lumOf(c))); }
+// lay one tint (premultiplied, alpha scaled by amt) over what is there: normal, or the 'color' blend
+vec4 lay(vec4 dst, vec4 src, float amt, bool color) {
+  float as = src.a * amt;
+  if (as <= 0.0) return dst;
+  vec3 cs = src.rgb / max(src.a, 1e-5), cb = dst.rgb / max(dst.a, 1e-5);
+  vec3 mixed = color ? (1.0 - dst.a) * cs + dst.a * setLum(cs, lumOf(cb)) : cs;
+  return vec4(as * mixed + (1.0 - as) * dst.rgb, as + dst.a * (1.0 - as));
+}
+void main() {
+  vec4 c = texture(uTexture, vUV);
+  if (dot(uSeason, vec4(1.0)) > 0.0) {
+    vec2 world = uCam.xy + (vUV * uView.xy - uView.xy * 0.5) / uCam.z;
+    vec2 ouv = world / uView.zw;
+    if (ouv.x >= 0.0 && ouv.y >= 0.0 && ouv.x <= 1.0 && ouv.y <= 1.0) {
+      c = lay(c, texture(uDry, ouv), uSeason.x, false);
+      c = lay(c, texture(uAutumn, ouv), uSeason.y, true);
+      c = lay(c, texture(uBare, ouv), uSeason.z, true);
+      c = lay(c, texture(uSnowO, ouv), uSeason.w, false);
+    }
+  }
+  finalColor = c;
+}`;
+  let terrRT = null, groundRT = null, terrBox = null, detailBox = null, seasonMesh = null, seasonU = null, Pref = null;
+  let terrSrc = null, terrChunks = [], terrVerSeen = -1, overVerSeen = -1, overTex = {}, gpuGroundOn = false;
+  const detailSprites = new Map();
+  let detailFrameN = 0;
+  const CHUNK = 1024;
+  function buildChunks(o) {
+    const P = Pref, c = o.terrain;
+    for (const ch of terrChunks) {
+      ch.sprite.destroy();
+      ch.tex.destroy(true);
+    }
+    terrChunks = [];
+    for (let y = 0; y < c.height; y += CHUNK)
+      for (let x = 0; x < c.width; x += CHUNK) {
+        const cv = document.createElement('canvas');
+        cv.width = Math.min(CHUNK, c.width - x);
+        cv.height = Math.min(CHUNK, c.height - y);
+        cv.getContext('2d').drawImage(c, x, y, cv.width, cv.height, 0, 0, cv.width, cv.height);
+        const tex = P.Texture.from(cv), sprite = new P.Sprite(tex);
+        sprite.position.set(x / o.tpx, y / o.tpx);
+        sprite.width = cv.width / o.tpx;
+        sprite.height = cv.height / o.tpx;
+        terrBox.addChild(sprite);
+        terrChunks.push({ x, y, cv, tex, sprite });
+      }
+    terrSrc = c;
+  }
+  function groundOnGPU(o, g) {
+    const P = Pref;
+    if (g.terrain !== terrSrc || g.terrVer !== terrVerSeen) {
+      buildChunks({ terrain: g.terrain, tpx: g.tpx });
+      terrVerSeen = g.terrVer;
+    } else if (g.dirty && g.dirty.length) {
+      // pieces where the land changed: copy them again from the baked terrain and send only those
+      for (const [x0, y0, x1, y1] of g.dirty)
+        for (const ch of terrChunks) {
+          if (x1 < ch.x || y1 < ch.y || x0 >= ch.x + ch.cv.width || y0 >= ch.y + ch.cv.height) continue;
+          if (ch.stamp === detailFrameN) continue;
+          ch.stamp = detailFrameN;
+          const cx = ch.cv.getContext('2d');
+          cx.clearRect(0, 0, ch.cv.width, ch.cv.height);
+          cx.drawImage(g.terrain, ch.x, ch.y, ch.cv.width, ch.cv.height, 0, 0, ch.cv.width, ch.cv.height);
+          ch.tex.source.update();
+        }
+    }
+    if (g.over && g.overVer !== overVerSeen) {
+      overVerSeen = g.overVer;
+      for (const [k, u] of [['dry', 'uDry'], ['autumn', 'uAutumn'], ['bare', 'uBare'], ['snow', 'uSnowO']]) {
+        const cv = g.over[k].c;
+        if (!overTex[k] || overTex[k].cv !== cv) {
+          if (overTex[k]) overTex[k].tex.destroy(true);
+          overTex[k] = { cv, tex: P.Texture.from(cv) };
+          seasonMesh.shader.resources[u] = overTex[k].tex.source;
+        } else overTex[k].tex.source.update();
+      }
+    }
+    const su = seasonU.uniforms.uSeason, a = g.season || [0, 0, 0, 0];
+    for (let k = 0; k < 4; k++) su[k] = g.over ? a[k] : 0;
+    seasonU.update();
+    // the close-up squares, each sent to the card once when painted
+    detailFrameN++;
+    for (const [key, cv, ver, x, y, w, hh] of g.detail || []) {
+      let e = detailSprites.get(key);
+      if (e && e.cv !== cv) {
+        e.sprite.destroy();
+        e.tex.destroy(true);
+        detailSprites.delete(key);
+        e = null;
+      }
+      if (!e) {
+        const tex = P.Texture.from(cv);
+        e = { cv, tex, sprite: new P.Sprite(tex), ver };
+        detailBox.addChild(e.sprite);
+        detailSprites.set(key, e);
+      } else if (e.ver !== ver) {
+        e.ver = ver;
+        e.tex.source.update();
+      }
+      e.seen = detailFrameN;
+      e.sprite.visible = true;
+      e.sprite.position.set(x, y);
+      e.sprite.width = w;
+      e.sprite.height = hh;
+    }
+    for (const [key, e] of detailSprites) {
+      if (e.seen === detailFrameN) continue;
+      e.sprite.visible = false;
+      if (detailFrameN - e.seen > 240) {
+        e.sprite.destroy();
+        e.tex.destroy(true);
+        detailSprites.delete(key);
+      }
+    }
+    const s = o.s, ox = o.W / 2 - o.camX * s, oy = o.H / 2 - o.camY * s;
+    terrBox.position.set(ox, oy);
+    terrBox.scale.set(s);
+    detailBox.position.set(ox, oy);
+    detailBox.scale.set(s);
+    seasonMesh.scale.set(o.W, o.H);
+    app.renderer.render({ container: terrBox, target: terrRT, clear: true });
+    app.renderer.render({ container: seasonMesh, target: groundRT, clear: true });
+    app.renderer.render({ container: detailBox, target: groundRT, clear: false });
+  }
+  // the cached pictures of buildings, each sent to the card once (and again only when painted again),
+  // stamped as sprites between the kept ground marks and the objects picture into objRT, which the objects pass then shades and lights
+  let objRT = null, objCopy = null, picBox = null, underTex = null, underCopy = null, picsOn = false, picFrameN = 0;
+  const picTex = new Map(), picPool = [];
+  function picsOnGPU(o) {
+    const P = Pref;
+    picFrameN++;
+    const list = o.pics || [];
+    let n = 0;
+    for (const [cv, ver, x, y, w, h] of list) {
+      let e = picTex.get(cv);
+      if (!e) {
+        e = { tex: new P.Texture({ source: new P.CanvasSource({ resource: cv }) }), ver, w: cv.width, h: cv.height };
+        picTex.set(cv, e);
+      } else if (e.ver !== ver) {
+        e.ver = ver;
+        if (e.w !== cv.width || e.h !== cv.height) {
+          e.w = cv.width;
+          e.h = cv.height;
+          e.tex.source.resize(cv.width, cv.height);
+        }
+        e.tex.source.update();
+      }
+      e.seen = picFrameN;
+      let sp = picPool[n];
+      if (!sp) {
+        sp = new P.Sprite(e.tex);
+        picPool.push(sp);
+        picBox.addChild(sp);
+      } else if (sp.texture !== e.tex) sp.texture = e.tex;
+      sp.visible = true;
+      sp.position.set(x, y);
+      sp.width = w;
+      sp.height = h;
+      n++;
+    }
+    for (let k = n; k < picPool.length; k++) picPool[k].visible = false;
+    if (picFrameN % 60 === 0)
+      for (const [cv, e] of picTex)
+        if (picFrameN - e.seen > 240) {
+          e.tex.destroy(true);
+          picTex.delete(cv);
+        }
+    const uc = o.under.canvas;
+    if (!underTex || underTex.source.resource !== uc) {
+      if (underTex) underTex.destroy(true);
+      underTex = new P.Texture({ source: new P.CanvasSource({ resource: uc }) });
+      underCopy.texture = underTex;
+    } else if (o.under.fresh) {
+      underTex.source.resize(uc.width, uc.height);
+      underTex.source.update();
+    }
+    underCopy.width = objCopy.width = o.W;
+    underCopy.height = objCopy.height = o.H;
+    app.renderer.render({ container: underCopy, target: objRT, clear: true });
+    app.renderer.render({ container: picBox, target: objRT, clear: false });
+    app.renderer.render({ container: objCopy, target: objRT, clear: false });
+  }
   async function init(glCanvas, groundCanvas, objCanvas, lightCanvas, maskCanvas) {
     if (ok || failed) return ok;
     try {
@@ -612,11 +836,25 @@ void main() {
       // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
       groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, mood } });
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
+      Pref = P;
+      terrRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      groundRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      terrBox = new P.Container();
+      detailBox = new P.Container();
+      seasonU = new P.UniformGroup({ uSeason: { value: new Float32Array(4), type: 'vec4<f32>' } });
+      const blankTex = P.Texture.from(blank());
+      seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, mood, seasonU } }) });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
       objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
+      objRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      objCopy = new P.Sprite(objTex);
+      underCopy = new P.Sprite(P.Texture.EMPTY);
+      picBox = new P.Container();
       scene = new P.Container();
-      scene.addChild(groundMesh, shadowPC, crownPC, objSprite);
+      canopyRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
+      canopyMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: canopyFrag }, resources: { uTexture: canopyRT.source, uMask: maskTex.source, mood } }) });
+      scene.addChild(groundMesh, shadowPC, objSprite, canopyMesh);
       initFx(P);
       scene.addChild(smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
       sceneRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
@@ -1067,6 +1305,10 @@ void main() {
       if (o.W !== lastW || o.H !== lastH || r !== lastR) {
         app.renderer.resize(o.W, o.H, r);
         sceneRT.resize(o.W, o.H, r);
+        terrRT.resize(o.W, o.H, r);
+        groundRT.resize(o.W, o.H, r);
+        objRT.resize(o.W, o.H, r);
+        canopyRT.resize(o.W, o.H, r);
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
         bloomRT[0].resize(qw, qh, 1);
@@ -1088,7 +1330,17 @@ void main() {
         lastR = r;
       }
       // the ground picture is sent only when it was drawn again (or the canvas changed size)
-      if (!o.groundSame || groundW !== o.groundCanvas.width || groundH !== o.groundCanvas.height) {
+      if (o.gpuGround) {
+        if (!gpuGroundOn) {
+          groundShader.resources.uTexture = groundRT.source;
+          gpuGroundOn = true;
+        }
+      } else if (gpuGroundOn) {
+        groundShader.resources.uTexture = worldTex.source;
+        gpuGroundOn = false;
+        groundW = 0;
+      }
+      if (!o.gpuGround && (!o.groundSame || groundW !== o.groundCanvas.width || groundH !== o.groundCanvas.height)) {
         groundW = o.groundCanvas.width;
         groundH = o.groundCanvas.height;
         worldTex.source.resize(o.groundCanvas.width, o.groundCanvas.height);
@@ -1110,7 +1362,8 @@ void main() {
       // the trees: each crown sways a little in the wind; its shadow falls away from the sun
       const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s, t = o.time;
       const on = o.trees && trees.length;
-      crownPC.visible = shadowPC.visible = !!on;
+      crownPC.visible = shadowPC.visible = canopyMesh.visible = !!on;
+      canopyMesh.scale.set(o.W, o.H);
       if (on) {
         const cell = o.treeCell, k = 1 / o.treeR; // the crown's radius in the cell, in cell pixels
         const [sdx, sdy] = o.sun, slen = Math.hypot(sdx, sdy), sang = Math.atan2(sdy, sdx);
@@ -1162,6 +1415,13 @@ void main() {
       u.uMoon[1] = -0.5;
       u.uMoon[2] = o.dark;
       u.uMoon[3] = (0.16 * (1 - o.dark) + 0.6 * o.dark) * (1 - 0.55 * (o.winter || 0)) + 0.18 * o.warm;
+      if (!!o.under !== picsOn) {
+        picsOn = !!o.under;
+        objSprite.shader.resources.uTexture = picsOn ? objRT.source : objTex.source;
+      }
+      if (picsOn) picsOnGPU(o);
+      if (canopyMesh.visible) app.renderer.render({ container: crownPC, target: canopyRT, clear: true });
+      if (o.gpuGround) groundOnGPU(o, o.gpuGround); // after the uniforms, so the season pass sees this frame's camera
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
       app.renderer.render({ container: bloomMesh[0], target: bloomRT[1], clear: true });

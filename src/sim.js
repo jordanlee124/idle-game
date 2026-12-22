@@ -3741,30 +3741,46 @@ function lineUp(ids, kinds, cx, cy, fx, fy) {
   });
   return out;
 }
-function startBattle(s, r, x, y) {
+// field: a battle in open country against the defenders' own army (see raiseHost), not at the town:
+// { men, x, y, ang, hold: 'd' the host chose the ground / 'a' the besiegers hold their camp / null, host, relief }
+function startBattle(s, r, x, y, field) {
   const to = s.settlements[r.to - 1], from = s.settlements[r.from - 1];
   const ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
-  const atk = r.party.map((id) => byId(s, id)).filter(Boolean);
-  const def = fighters(s, to);
+  const atk = r.party.map((id) => byId(s, id)).filter((p) => p && (!field || (p.task && p.task.raid === r.id)));
+  const def = field ? field.men : fighters(s, to);
+  const host = field && (s.raids || []).find((q) => q.id === field.host);
   r.kinds = r.kinds || makeup(s, ca, atk, !!r.army);
-  Object.assign(r.kinds, makeup(s, cb, def, !!r.army || isState(cb)));
+  Object.assign(r.kinds, host && host.kinds ? host.kinds : makeup(s, cb, def, !!r.army || isState(cb)));
   const ids = atk.map((p) => p.id), dids = def.map((p) => p.id);
   const am = mixOf(r.kinds, ids), dm = mixOf(r.kinds, dids);
   // the defenders march out to good ground on the enemy's road
-  const f = pickField(s, to, x, y, am.horse + am.knight + am.hbow, dm.horse + dm.knight + dm.hbow);
+  const f = field ? { x: field.x, y: field.y, ang: field.ang } : pickField(s, to, x, y, am.horse + am.knight + am.hbow, dm.horse + dm.knight + dm.hbow);
   const fx = Math.cos(f.ang), fy = Math.sin(f.ang); // from the defenders toward the enemy
   const ax = f.x + fx * 2.4, ay = f.y + fy * 2.4;
   const g = groundAt(s, f.x, f.y, ax, ay);
-  // who wins, as before: numbers, arms, walls and allies, now with makeup and ground
-  const wall = wallNowOf(to), help = allyHelp(s, cb, to, ca);
-  const sa = atk.length * arms(ca) * armedMul(s, ca, atk) * heroBoost(s, ca) * mixMul(am, dm, g, false);
-  const sd = (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * heroBoost(s, cb) + help.str) * 1.2 * (1 + wall * 0.9) * holdOf(s, to, cb) * mixMul(dm, am, g, true);
-  const won = rnd(s) < sa / (sa + sd);
+  // who wins, as before: numbers, arms, walls and allies, now with makeup and ground. In the field there
+  // are no walls: the side that chose its ground (the host on its hill, the besiegers in their camp) holds it
+  const wall = field ? 0 : wallNowOf(to), help = field ? { n: 0, str: 0, names: [] } : allyHelp(s, cb, to, ca);
+  const holdA = !!field && field.hold === 'a', holdD = !field || field.hold === 'd';
+  // who leads each side: the army's captain; for a town, its ruler or the man it looks to
+  const leadOf = (list, c) => {
+    const ru = list.find((p) => p.id === c.ruler);
+    if (ru) return ru;
+    let best = null;
+    for (const p of list) if (!best || (p.deeds || 0) * 10 + (p.wealth || 0) > (best.deeds || 0) * 10 + (best.wealth || 0)) best = p;
+    return best;
+  };
+  const cmdA = r.army ? atk.find((p) => p.id === r.cmd) || leadOf(atk, ca) : null, cmdD = r.army ? (host && def.find((p) => p.id === host.cmd)) || leadOf(def, cb) : null;
+  const sa = atk.length * arms(ca) * armedMul(s, ca, atk) * heroBoost(s, ca) * mixMul(am, dm, g, holdA) * (holdA ? 1.2 : 1) * genSkill(s, cmdA);
+  const sd = genSkill(s, cmdD) * (Math.max(0.5, def.length) * arms(cb) * armedMul(s, cb, def) * heroBoost(s, cb) + help.str) * (holdD ? 1.2 : 1) * (1 + wall * 0.9) * (field ? 1 : holdOf(s, to, cb)) * mixMul(dm, am, g, holdD);
+  // an army's battle is fought out round by round (see liveStep): nobody knows the winner when the lines form
+  const live = !!r.army && def.length > 0 && LIVE_BATTLES;
+  const won = live ? null : rnd(s) < sa / (sa + sd);
   // a close fight lasts longer; a raid is a short scuffle
   const close = 1 - Math.abs(sa - sd) / (sa + sd);
   const rounds = def.length ? (r.army ? 3 + Math.round(5 * close) : 1 + Math.round(3 * close)) : 0;
   const t0 = s.tick, volley = def.length && (am.bow + am.xbow + am.hbow > 0 || dm.bow + dm.xbow > 0) ? BATTLE_VOLLEY : 0;
-  const meleeAt = t0 + BATTLE_FORM + volley, breakAt = meleeAt + rounds * BATTLE_ROUND;
+  const meleeAt = t0 + BATTLE_FORM + volley, breakAt = live ? t0 + 1e9 : meleeAt + rounds * BATTLE_ROUND;
   // who falls, and when: arrows in the volleys, blows in the press, and the slowest of the side that broke
   const [aW, aL, dW, dL] = r.army ? RAID_DEAD.army : RAID_DEAD.raid;
   const doom = [];
@@ -3780,15 +3796,31 @@ function startBattle(s, r, x, y) {
       doom.push([p.id, at, side, how]);
     }
   };
-  fate(atk, won ? aW : aL, dm.bow + dm.xbow, !won, 0);
-  fate(def, won ? dL : dW, am.bow + am.xbow + am.hbow, won, 1);
-  doom.sort((a, b) => a[1] - b[1]);
+  if (!live) {
+    fate(atk, won ? aW : aL, dm.bow + dm.xbow, !won, 0);
+    fate(def, won ? dL : dW, am.bow + am.xbow + am.hbow, won, 1);
+    doom.sort((a, b) => a[1] - b[1]);
+  }
   r.battle = {
     x: +f.x.toFixed(1), y: +f.y.toFixed(1), ax: +ax.toFixed(1), ay: +ay.toFixed(1), at: t0, meleeAt, breakAt, until: breakAt + BATTLE_ROUT,
     won, sa: +sa.toFixed(2), sd: +sd.toFixed(2), g, doom, lostA: 0, lostD: 0, n0: [atk.length, def.length], def: dids, help: help.n ? { n: help.n, names: help.names } : null,
   };
+  if (live) {
+    const horse = (m) => m.horse + m.knight + m.hbow, wallOf = (m) => m.spear + m.heavy + m.xbow > 0.55;
+    const heart = (c, list, mine, cmd) => Math.min(0.95, 0.68 + (mine ? 0.08 : 0) + (list.some((p) => p.id === c.ruler) ? 0.05 : 0) + (heroBoost(s, c) - 1) * 1.5 + (c.beatenAt > s.tick - YEAR * 3 ? -0.06 : 0) + genNerve(s, cmd));
+    r.battle.live = {
+      m: [heart(ca, atk, holdA, cmdA), heart(cb, def, !field || field.hold !== 'a', cmdD)], per: [sa / Math.max(1, atk.length), sd / Math.max(1, def.length)],
+      next: volley ? t0 + BATTLE_FORM : meleeAt, round: 0, out: [], lead: [cmdA ? cmdA.id : 0, cmdD ? cmdD.id : 0], flank: [0, 0], rally: [0, 0],
+      horse: [horse(am), horse(dm)], bows: [am.bow + am.xbow * 1.4 + am.hbow, dm.bow + dm.xbow * 1.4], wall: [wallOf(am), wallOf(dm)], news: '',
+    };
+  }
+  if (cmdD) r.battle.cmdD = cmdD.id;
+  if (field) {
+    const near = nearPlace(s, f.x, f.y) || to;
+    r.battle.field = { host: field.host, relief: !!field.relief, near: near.name, where: fieldWord(g, near) };
+  }
   // everyone to his place in the line
-  const aPos = lineUp(ids, r.kinds, ax, ay, -fx, -fy), dPos = lineUp(dids.filter((id) => { const p = byId(s, id); return p && Math.hypot(p.x - to.x, p.y - to.y) <= 25; }), r.kinds, f.x, f.y, fx, fy);
+  const aPos = lineUp(ids, r.kinds, ax, ay, -fx, -fy), dPos = lineUp(dids.filter((id) => { const p = byId(s, id); return p && (field ? Math.hypot(p.x - f.x, p.y - f.y) <= 14 : Math.hypot(p.x - to.x, p.y - to.y) <= 25); }), r.kinds, f.x, f.y, fx, fy);
   for (const p of atk) if (p.task && p.task.raid === r.id && aPos[p.id]) [p.task.tx, p.task.ty] = aPos[p.id];
   for (const p of def) {
     if (!dPos[p.id]) continue; // too far afield to hear the alarm
@@ -3798,7 +3830,12 @@ function startBattle(s, r, x, y) {
     p.path = null;
   }
   const word = groundWord(g);
-  if (r.army && def.length >= 4) {
+  if (field) {
+    const mix = (m) => andList(Object.keys(m).filter((k) => m[k] >= 0.12).sort((a, b) => m[b] - m[a]).map((k) => KIND_NAME[KIND[k]]));
+    const bf = r.battle.field;
+    if (field.relief) log(s, `The host of the ${cb.name} came to relieve ${to.name} and fell on the siege camp of the ${ca.name} ${bf.where}: ${def.length} ${mix(dm) || 'men'} against ${atk.length} ${mix(am) || 'men'}.`, 'war');
+    else log(s, `The host of the ${cb.name} ${field.hold === 'd' ? 'stood' : 'was caught on the march'} ${bf.where}, across the road of the army of the ${ca.name}${field.hold === 'd' && word ? `, drawn up ${word}` : ''}: ${def.length} ${mix(dm) || 'men'} against ${atk.length} ${mix(am) || 'men'}.`, 'war');
+  } else if (r.army && def.length >= 4) {
     const mix = (m) => andList(Object.keys(m).filter((k) => m[k] >= 0.12).sort((a, b) => m[b] - m[a]).map((k) => KIND_NAME[KIND[k]]));
     log(s, `The men of ${to.name} marched out to meet the army of the ${ca.name}${word ? ` and drew up ${word}` : ''}: ${def.length} ${mix(dm) || 'men'} against ${atk.length} ${mix(am) || 'men'}.`, 'war');
   }
@@ -3811,10 +3848,15 @@ function battlesTick(s) {
     const b = r.battle;
     if (!b || r.done || b.meleeAt == null) continue;
     const to = s.settlements[r.to - 1];
+    if (b.live && b.won == null && s.tick >= b.live.next) liveStep(s, r, b);
     while (b.doom.length && b.doom[0][1] <= s.tick) {
       const [id, , side, how] = b.doom.shift();
       const p = byId(s, id);
       if (!p) continue;
+      if (how === 'wound') {
+        wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15);
+        continue;
+      }
       if (how === 'yield') {
         yieldTo(s, p, side === 0 ? clanOfSt(s, to) : s.clans[r.clan - 1], to.name);
         if (side === 0) b.yA = (b.yA || 0) + 1;
@@ -3856,8 +3898,216 @@ function battlesTick(s) {
         }
       }
     }
-    if (s.tick >= b.until && !b.doom.length) resolveRaid(s, r);
+    if (s.tick >= b.until && !b.doom.length) {
+      if (b.field) resolveField(s, r);
+      else resolveRaid(s, r);
+    }
   }
+}
+// ---- generals and famous battles ----
+// Every army has a man at its head. A ruler in his fighting years may lead it himself (a bold one
+// mostly does); otherwise the captain is the man the levy trusts most: the one with the most deeds, a
+// lord before a commoner. His temper shows: a bold captain will not turn back and his men stand longer,
+// a cautious one turns back from a bigger army, a wise one picks his moment. Men follow a captain who has
+// won before, and doubt one who has lost. Battles are remembered by name (the Battle of Selmoor Ford),
+// the field is pointed out for generations, and a captain who keeps winning takes the name of his victory.
+const GEN_RULER = +(process.env.GEN_RULER || 0.35);
+const tempOf = (s, p) => {
+  const c = p && kp(s, p);
+  return !p ? null : c && c.ruler === p.id ? c.rulerTrait : traitOf(s, p);
+};
+const genName = (s, p) => {
+  if (!p) return '';
+  const c = kp(s, p);
+  const nm = p.epithet ? `${p.name} ${p.epithet}` : p.name;
+  return c && c.ruler === p.id && c.techs.chiefdom ? `${c.rulerTitle || 'Chief'} ${nm}` : nm;
+};
+// how much the men trust their captain: his temper and his record
+function genNerve(s, p) {
+  if (!p) return 0;
+  const t = tempOf(s, p), g = p.warRec || { w: 0, l: 0 };
+  return (t === 'bold' ? 0.05 : t === 'wise' ? 0.03 : 0) + 0.03 * Math.min(4, g.w) - 0.03 * Math.min(3, g.l);
+}
+const genSkill = (s, p) => (p && tempOf(s, p) === 'wise' ? 1.08 : 1) * (p && p.warRec ? 1 + 0.02 * Math.min(4, p.warRec.w) : 1);
+// choose who leads: the ruler himself, or the best captain of the levy (who joins it if he is not in it)
+function pickCommander(s, c, party, to) {
+  const ru = rulerOf(s, c);
+  const fit = (p) => p && p.sex === 'm' && ageYears(s, p) >= 18 && ageYears(s, p) <= 55 && !hurtNow(s, p) && !p.unfree;
+  if (fit(ru) && !c.regent && Math.hypot(ru.x - to.x, ru.y - to.y) < 110 && (c.rulerTrait === 'bold' || rnd(s) < GEN_RULER)) {
+    if (!party.includes(ru)) party.push(ru);
+    return ru;
+  }
+  let best = null, bs = -1;
+  const nobles = new Set(c.nobles || []);
+  for (const p of party) {
+    const sc = (p.deeds || 0) + (p.warRec ? p.warRec.w * 4 - p.warRec.l : 0) + (nobles.has(p.id) ? 6 : 0) + Math.min(10, (p.wealth || 0) / 20) + ageYears(s, p) / 20;
+    if (sc > bs) [best, bs] = [p, sc];
+  }
+  return best;
+}
+// a name for the battle: the place it was fought near, and what the ground was
+function battleName(s, near, g, field) {
+  const base = field ? `${near}${g.river ? ' Ford' : g.rough > 0.55 ? ' Hill' : g.wood > 0.35 ? ' Wood' : ' Field'}` : near;
+  s.battleNames = s.battleNames || {};
+  const k = (s.battleNames[base] = (s.battleNames[base] || 0) + 1);
+  return { full: `the ${k > 1 ? ['', '', 'Second ', 'Third ', 'Fourth ', 'Fifth '][Math.min(5, k)] || `${k}th ` : ''}Battle of ${base}`, base };
+}
+// a battle between armies is over: the captains' records, the name it is remembered by, the field
+function battleDone(s, r, b, near, field, ca, cb) {
+  const n0 = b.live && b.live.n0 ? b.live.n0 : b.n0;
+  if (!r.army || Math.min(n0[0], n0[1]) < 2) return; // marching into an undefended place is no battle
+  const ga = r.cmd ? byId(s, r.cmd) : null, gd = b.cmdD ? byId(s, b.cmdD) : null;
+  const nm = battleName(s, near, b.g, field);
+  const [W, Lc, gw, gl] = b.won ? [ca, cb, ga, gd] : [cb, ca, gd, ga];
+  for (const [p, won] of [[gw, true], [gl, false]]) {
+    if (!p) continue;
+    p.warRec = p.warRec || { b: 0, w: 0, l: 0 };
+    p.warRec.b++;
+    if (won) p.warRec.w++;
+    else p.warRec.l++;
+  }
+  if (gw) {
+    credit(s, gw, 4, 'general', nm.full);
+    if (!gw.epithet && gw.warRec.w >= 2) {
+      gw.epithet = `of ${nm.base}`;
+      log(s, `Men now call ${gw.name} of the ${W.name} "${gw.name} of ${nm.base}", for the battle he won there.`, 'legend');
+    }
+  }
+  const dead = b.lostA + b.lostD, taken = (b.yA || 0) + (b.yD || 0);
+  log(s, `So ended ${nm.full}: the ${W.name}${gw ? ` under ${genName(s, gw)}` : ''} beat the ${Lc.name}${gl ? ` under ${genName(s, gl)}${byId(s, gl.id) === gl ? '' : ', who fell there'}` : ''}. ${dead} ${dead === 1 ? 'man' : 'men'} died${taken ? ` and ${taken} ${taken === 1 ? 'was' : 'were'} taken` : ''}.`, 'war');
+  histMark(s, 'war', nm.full.charAt(0).toUpperCase() + nm.full.slice(1));
+  s.famous = (s.famous || []).concat([{ name: nm.full.charAt(0).toUpperCase() + nm.full.slice(1), x: b.x, y: b.y, tick: s.tick, w: W.id, l: Lc.id, dead, gw: gw ? genName(s, gw) : null }]).slice(-60);
+}
+// ---- a battle fought out round by round ----
+// Nobody knows how a battle will go when the lines form. Each side has its numbers, its arms and its
+// ground (the strength worked out in startBattle), and its nerve. The archers loose first; then the lines
+// meet, and every round men fall on both sides, more on the side that is pressed. Losses and being pushed
+// back wear down a side's nerve. Riders may get round a flank where the ground is open and no hedge of
+// spears faces them; a captain may fall, and his men waver; or he may rally a wavering line. When one
+// side's nerve goes it breaks and runs, and the winners cut down the slowest; if neither breaks by
+// nightfall, the side worse off draws off in fair order. So a smaller army with its blood up, holding a
+// hill, can beat a bigger one, and a battle that looked won can turn.
+const LIVE_BATTLES = process.env.LIVE_BATTLES !== '0';
+const LIVE_K = +(process.env.LIVE_K || 0.025), LIVE_TIRE = +(process.env.LIVE_TIRE || 0.07), LIVE_SMALL = +(process.env.LIVE_SMALL || 10), LIVE_ARROW = +(process.env.LIVE_ARROW || 0.05), LIVE_ROUNDS = 9, LIVE_BREAK = 0.2, LIVE_ROUT = +(process.env.LIVE_ROUT || 0.12), LIVE_DIE = 0.65;
+const sideMen = (s, r, b, side) => {
+  const out = new Set(b.live.out);
+  return (side === 0 ? r.party : b.def).map((id) => byId(s, id)).filter((p) => p && !out.has(p.id) && p.task && p.task.raid === r.id && (side === 0 ? p.task.type === 'raid' : p.task.type === 'defend'));
+};
+function liveStep(s, r, b) {
+  const L = b.live, to = s.settlements[r.to - 1];
+  const ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+  const names = [ca.name, cb.name];
+  const men = [sideMen(s, r, b, 0), sideMen(s, r, b, 1)];
+  const n = [men[0].length, men[1].length];
+  if (!L.n0) {
+    // the men actually in the lines (some of a town's men were too far off to hear the alarm): the side's
+    // strength is theirs
+    L.n0 = n.slice();
+    L.per = [b.sa / Math.max(1, n[0]), b.sd / Math.max(1, n[1])];
+  }
+  const nerveN = (side) => Math.max(LIVE_SMALL, L.n0[side]); // one man down in a handful does not break a war band at once
+  const news = (text) => {
+    L.news = text;
+    log(s, text, 'war');
+  };
+  // men fall over the coming round; most die, some are carried off wounded
+  const strike = (side, k, how, span) => {
+    const list = men[side].filter((p) => !L.out.includes(p.id));
+    let hit = 0;
+    for (let j = 0; j < k && list.length; j++) {
+      const p = list.splice(Math.floor(rnd(s) * list.length), 1)[0];
+      L.out.push(p.id);
+      b.doom.push([p.id, s.tick + Math.floor(rnd(s) * span), side, how === 'arrow' || rnd(s) < LIVE_DIE ? how : 'wound']);
+      hit++;
+    }
+    return hit;
+  };
+  const leaderOf = (side) => (L.lead[side] && men[side].some((p) => p.id === L.lead[side]) ? byId(s, L.lead[side]) : null);
+  const title = (side, p) => genName(s, p);
+  if (s.tick < b.meleeAt) {
+    // the volleys: each side's archers loose at the other line
+    const g = b.g;
+    for (const side of [0, 1]) {
+      const shots = n[side] * L.bows[side] * (1 - g.wood * 0.8);
+      if (shots < 0.5) continue;
+      const k = Math.floor(shots * LIVE_ARROW + rnd(s));
+      const hit = strike(1 - side, k, 'arrow', b.meleeAt - s.tick);
+      L.m[1 - side] -= (2 * hit) / nerveN(1 - side) + 0.03;
+    }
+    L.next = b.meleeAt;
+    return;
+  }
+  L.round++;
+  const pow = [n[0] * L.per[0] * Math.max(0.3, L.m[0] + 0.3), n[1] * L.per[1] * Math.max(0.3, L.m[1] + 0.3)], tot = pow[0] + pow[1] || 1;
+  const press = Math.min(n[0], n[1]) * LIVE_K * 2;
+  const lost = [0, 0];
+  for (const side of [0, 1]) {
+    const k = Math.floor(press * (pow[1 - side] / tot) * (0.6 + rnd(s) * 0.8) + rnd(s));
+    lost[side] = strike(side, k, 'blow', BATTLE_ROUND);
+  }
+  for (const side of [0, 1]) L.m[side] -= (2.2 * lost[side]) / nerveN(side) + LIVE_TIRE + 0.12 * (pow[1 - side] - pow[side]) / tot;
+  // riders round a flank
+  for (const side of [0, 1]) {
+    // a hedge of spears holds riders off, until the line behind it starts to waver
+    if (L.flank[side] || L.round < 2 || L.horse[side] < 0.1 || b.g.open < 0.5 || (L.wall[1 - side] && L.m[1 - side] > 0.45) || rnd(s) > 0.3) continue;
+    L.flank[side] = 1;
+    L.m[1 - side] -= 0.15 + 0.5 * L.horse[side];
+    strike(1 - side, Math.max(1, Math.round(n[1 - side] * 0.05)), 'blow', BATTLE_ROUND);
+    const kn = men[side].some((p) => (r.kinds || {})[p.id] === KIND.knight), at = b.field ? b.field.where : `before ${to.name}`;
+    news(`${at[0].toUpperCase() + at.slice(1)}, the ${kn ? 'knights' : 'horsemen'} of the ${names[side]} rode round the flank of the ${names[1 - side]} and fell on them from the side.`);
+  }
+  // a captain falls, or rallies his men
+  for (const side of [0, 1]) {
+    const lp = leaderOf(side);
+    if (!lp) continue;
+    if (rnd(s) < (L.m[side] < 0.4 ? 0.06 : 0.03)) {
+      L.out.push(lp.id);
+      b.doom.push([lp.id, s.tick + 1, side, 'blow']);
+      L.m[side] -= 0.2;
+      news(`${title(side, lp)}, who led the ${names[side]}, was cut down in the press, and his men wavered.`);
+    } else if (!L.rally[side] && L.m[side] < 0.35 && L.m[side] > LIVE_BREAK && rnd(s) < 0.35) {
+      L.rally[side] = 1;
+      L.m[side] += 0.18;
+      news(`The line of the ${names[side]} was giving way when ${title(side, lp)} rallied it, and they stood again.`);
+    }
+  }
+  b.doom.sort((x, y) => x[1] - y[1]);
+  // the line that is winning pushes the other back a little
+  const shove = Math.max(-0.5, Math.min(0.5, (L.m[0] - L.m[1]) * 0.6));
+  if (Math.abs(shove) > 0.05) {
+    const fx = b.ax - b.x, fy = b.ay - b.y, l = Math.hypot(fx, fy) || 1, dx = (-fx / l) * shove, dy = (-fy / l) * shove;
+    b.x = +(b.x + dx).toFixed(2);
+    b.y = +(b.y + dy).toFixed(2);
+    b.ax = +(b.ax + dx).toFixed(2);
+    b.ay = +(b.ay + dy).toFixed(2);
+    for (const side of [0, 1]) for (const p of men[side]) if (p.task) {
+      p.task.tx += dx;
+      p.task.ty += dy;
+    }
+  }
+  // one side breaks; or the day ends and the side worse off draws off
+  const left = [n[0] - lost[0], n[1] - lost[1]];
+  const broke = [0, 1].filter((side) => L.m[side] <= LIVE_BREAK || left[side] < L.n0[side] * 0.35 || left[side] <= 0);
+  const over = L.round >= LIVE_ROUNDS;
+  if (!broke.length && !over) {
+    L.next = s.tick + BATTLE_ROUND;
+    return;
+  }
+  const loser = broke.length === 2 || !broke.length ? (L.m[0] <= L.m[1] ? 0 : 1) : broke[0];
+  b.won = loser === 1;
+  b.breakAt = s.tick + BATTLE_ROUND;
+  b.until = b.breakAt + BATTLE_ROUT;
+  const flight = broke.length ? LIVE_ROUT : LIVE_ROUT / 3;
+  const q = quarterOf([ca, cb][1 - loser]);
+  for (const p of men[loser]) {
+    if (L.out.includes(p.id) || rnd(s) >= flight) continue;
+    L.out.push(p.id);
+    b.doom.push([p.id, b.breakAt + Math.floor(rnd(s) * BATTLE_ROUT * 0.8), loser, rnd(s) < q ? 'yield' : 'rout']);
+  }
+  b.doom.sort((x, y) => x[1] - y[1]);
+  const upset = (loser === 0 ? b.sa > b.sd * 1.25 : b.sd > b.sa * 1.25);
+  if (broke.length) news(`After ${L.round} round${L.round > 1 ? 's' : ''} of fighting the ${names[loser]} broke and ran${upset ? `, though they had the stronger army` : ''}.`);
+  else news(`Neither side broke; as the day ended the ${names[loser]} drew off, worse off of the two.`);
 }
 // the dead of a battle lie where they fell for a day
 const FALLEN_MAX = 400;
@@ -5046,13 +5296,16 @@ function resolveRaid(s, r) {
   const { won, sa, sd, lostA, lostD } = b;
   const yielded = sparedWord(won ? b.yD || 0 : b.yA || 0);
   r.won = won;
+  if (global.__battle && r.army) global.__battle(s, r, b);
   if (b.help && r.army) log(s, `The ${b.help.names.join(' and the ')}, allies of the ${cb.name}, sent ${b.help.n} men to help defend ${to.name}.`, 'war');
   // for every man killed about two came home wounded, some of them maimed for life
   // (A raid was mostly a rush, a scuffle and flight: few died in one; a pitched battle cost far more.)
   const [aW, aL, dW, dL] = r.army ? RAID_DEAD.army : RAID_DEAD.raid;
   const hurt = (list, share) => { for (const p of list) if (rnd(s) < share * 2) wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15); };
-  hurt(atk, won ? aW : aL);
-  hurt(def.filter((p) => b.def.includes(p.id)), won ? dL : dW);
+  if (!b.live) {
+    hurt(atk, won ? aW : aL);
+    hurt(def.filter((p) => b.def.includes(p.id)), won ? dL : dW);
+  }
   if (!atk.length) {
     if (r.army && !won) { ca.beatenAt = s.tick; log(s, `The army of the ${ca.name} was destroyed before ${to.name}. None of them came home.`, 'war'); }
     return;
@@ -5074,6 +5327,7 @@ function resolveRaid(s, r) {
       log(s, `The army of the ${ca.name} was beaten before ${to.name} and fled home, leaving ${lostA} dead.${yielded}`, 'war');
       histMark(s, 'war', `The ${ca.name} were beaten at ${to.name}`);
     }
+    battleDone(s, r, b, to.name, false, ca, cb);
     return;
   }
   if (won) {
@@ -5572,6 +5826,7 @@ const EPITHET = {
   warrior: ['the Bold', 'Strong-arm', 'Red-axe', 'Shield-breaker', 'the Fearless', 'Iron-hand', 'Wolf-heart'],
   defender: ['the Steadfast', 'the Wall', 'Gate-keeper', 'the Unbowed', 'Stand-fast'],
   conqueror: ['the Great', 'the Conqueror', 'the Hammer', 'Town-taker'],
+  general: ['the Victorious', 'Battle-winner', 'the Unbroken', 'War-leader'],
   ruler: { bold: 'the Bold', cautious: 'the Wary', wise: 'the Wise', greedy: 'the Grasping', pious: 'the Pious', just: 'the Just' },
   old: ['the Old', 'Grey-head', 'the Long-lived', 'Many-winters'],
 };
@@ -5579,6 +5834,7 @@ const TALL_TALE = {
   warrior: (L) => `slew a hundred men at ${L.at} and walked home with not a scratch on ${L.him}`,
   defender: (L) => `held the gate of ${L.at} alone for three days and three nights`,
   conqueror: (L) => `took ${L.at} in a single night, and that the walls fell at the sound of ${L.his} horn`,
+  general: (L) => `won ${L.at} with a handful of men against an army ten times greater`,
   ruler: (L) => `reigned for a hundred years and was never once beaten`,
   old: (L) => `lived to see a hundred and twenty winters and spoke with the first fathers`,
 };
@@ -5609,7 +5865,7 @@ function maybeLegend(s, p, c, a, home) {
   const reign = c.ruler === p.id && c.techs.chiefdom && !c.regent ? (s.tick - (c.rulerSince || s.tick)) / YEAR : 0;
   if (reign >= 30) {
     fame += reign / 2;
-    if (!kind || kind === 'warrior' || kind === 'defender') kind = kind === 'conqueror' ? kind : 'ruler';
+    if (!kind || kind === 'warrior' || kind === 'defender' || kind === 'general') kind = 'ruler';
   }
   if (a >= 92) {
     fame += 18;
@@ -5640,6 +5896,7 @@ function maybeLegend(s, p, c, a, home) {
     warrior: `${he} went out with the war bands more times than anyone could count, and was first into the fight at ${at}.`,
     defender: `When the raiders came to ${at}, ${he.toLowerCase()} stood in the gap and would not give way.`,
     conqueror: `${he} led the ${c.name} to take ${at}${(p.deeds || 0) >= 12 ? ' and more besides' : ''}.`,
+    general: `${he} led the ${c.name} to victory in ${at}${p.warRec && p.warRec.w >= 3 ? `, one of ${p.warRec.w} battles ${he.toLowerCase()} won` : ''}.`,
     ruler: `${he} ruled the ${c.name} for ${Math.round(reign)} years.`,
     old: `${he} lived to ${a}, older than anyone the ${c.name} had known, and remembered things nobody else alive had seen.`,
   }[kind];
@@ -6831,15 +7088,33 @@ function warsDay(s) {
     // the aim is won
     const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : t && t.clan === a.id;
     if (won) { makePeace(s, w, a, b, 'won'); end(); continue; }
-    if (!t || !t.pop) { makePeace(s, w, a, b, 'gone'); end(); continue; }
+    if (a.lord === b.id) { makePeace(s, w, a, b, 'beaten'); end(); continue; } // the tables turned: the attackers now pay the defenders
+    if (!t || !t.pop || t.clan === a.id) { makePeace(s, w, a, b, 'gone'); end(); continue; }
     const out = (s.raids || []).some((r) => !r.done && r.war === w.id);
     // beaten twice over, worn out by the years, or the men gone: they make peace
     const bled = w.men0 && w.lost > w.men0 * 0.35;
     if (!out && (w.score <= -4 || years >= WAR_YEARS || bled)) { makePeace(s, w, a, b, w.score <= -4 ? 'beaten' : 'tired'); end(); continue; }
     // winning in the field without the aim yet: the other side asks for terms and gives it up
     if (!out && w.score >= 4 && rnd(s) < 0.25) { makePeace(s, w, a, b, 'terms'); end(); continue; }
+    // the defenders, having beaten the invaders in the field, carry the war into their land
+    if (!out && w.score <= -2 && isState(b) && campaignSeason(s, b) && s.tick - Math.max(w.lastCamp, w.lastCounter || 0) >= YEAR * 0.5 && rnd(s) < 0.35) {
+      const theirs = s.settlements.filter((o) => o.clan === a.id && o.pop && !o.nomad), mine = s.settlements.filter((o) => o.clan === b.id && o.pop && !o.nomad);
+      let best = null, bd = 1e9;
+      for (const o of theirs) for (const m of mine) {
+        const d = Math.hypot(o.x - m.x, o.y - m.y) + (o === seatOf(s, a) ? 15 : 0);
+        if (d < bd && (b.techs.canoes || regionAt(s, o.x, o.y) === regionAt(s, m.x, m.y))) [best, bd] = [[m, o], d];
+      }
+      if (best && bd < 90) {
+        w.lastCounter = s.tick;
+        const n0 = s.raids.length;
+        launchWar(s, b, best[0], best[1], rel, w);
+        const nr = s.raids.slice(n0).find((q) => q.clan === b.id && q.army);
+        if (nr) log(s, `Having beaten the ${a.name} in the field, the ${b.name} carried the war into their land.`, 'war');
+        continue;
+      }
+    }
     // the next campaign: in the season for it, half a year after the last one came home
-    if (out || !campaignSeason(s, a) || s.tick - w.lastCamp < YEAR * 0.5 || rnd(s) > 0.5) continue;
+    if (out || !campaignSeason(s, a) || s.tick - Math.max(w.lastCamp, w.lastCounter || 0) < YEAR * 0.5 || rnd(s) > 0.5) continue;
     const mine = s.settlements.filter((o) => o.clan === a.id && o.pop && !o.nomad);
     if (!mine.length) continue;
     const from = mine.reduce((x, y) => (Math.hypot(x.x - t.x, x.y - t.y) <= Math.hypot(y.x - t.x, y.y - t.y) ? x : y));
@@ -6890,8 +7165,12 @@ function makePeace(s, w, a, b, how) {
 function warScore(s, r, n, dead) {
   const w = r.war && (s.wars || []).find((q) => q.id === r.war);
   if (!w) return;
-  w.score += n;
-  w.lost += dead || 0;
+  // the score is the attackers' (a counter-campaign of the defenders counts the other way)
+  if (r.clan === w.b) w.score -= n;
+  else {
+    w.score += n;
+    w.lost += dead || 0;
+  }
 }
 
 // ---- armies, sieges and tribute ----
@@ -6906,7 +7185,7 @@ function warScore(s, r, n, dead) {
 // beaten, the subject peoples may stop paying and go their own way.
 // a people under a chief can raise a war band and fight for land and tribute; bronze only arms it better
 const isState = (c) => !!(c.techs.chiefdom && c.ruler);
-const LEVY = 0.25, SIEGE_DAYS = 6;
+const LEVY = 0.25, WAR_LEVY = +(process.env.WAR_LEVY || 0.4), SIEGE_DAYS = 6;
 const SIEGE_TERMS = +(process.env.SIEGE_TERMS || 0.6), SIEGE_HOPELESS = +(process.env.SIEGE_HOPELESS || 0.25); // a hopeless town asking for terms instead of waiting for the storm (state armies)
 // The campaigning season. Farmers called up to fight have to be home for the harvest, so a levy
 // marches after the spring sowing and goes home in autumn, siege or no siege; winter in a siege
@@ -6982,6 +7261,7 @@ function launchWar(s, c, from, to, rel, war) {
   const cb = clanOfSt(s, to), seat = seatOf(s, cb);
   const reachable = (t) => t && t.pop && Math.hypot(t.x - from.x, t.y - from.y) < 90 && (c.techs.canoes || regionAt(s, t.x, t.y) === regionAt(s, from.x, from.y));
   // a people short of tin marches on the enemy's tin; otherwise on its seat
+  if (cb === c) return; // the place is theirs already
   const tin = c.techs.bronze && !c.techs.iron && !c.tinOk ? s.settlements.find((t) => t.clan === cb.id && t.lodes && t.lodes.tin && reachable(t)) : null;
   if (war && reachable(to)) {} // the war's own aim
   else if (tin) to = tin;
@@ -6991,7 +7271,9 @@ function launchWar(s, c, from, to, rel, war) {
   for (const t of s.settlements) {
     if (t.clan !== c.id || !t.pop || t.nomad || t.defiant || Math.hypot(t.x - to.x, t.y - to.y) > 100) continue; // a defiant lord sends nobody
     const men = fighters(s, t).sort((p, q) => (q.health || 0) - (p.health || 0));
-    const n = Math.min(men.length - 1, Math.floor(men.length * (t.holder && !t.freeLord ? 0.3 : LEVY))); // a lord brings his men
+    // a lord brings his men; for a declared war the ruler calls up more than for a quick foray (a war band was
+    // smaller than a raiding party before, which made a king's war a skirmish)
+    const n = war ? Math.min(men.length - 1, Math.round(men.length * (t.holder && !t.freeLord ? WAR_LEVY + 0.05 : WAR_LEVY))) : Math.min(men.length - 1, Math.floor(men.length * (t.holder && !t.freeLord ? 0.3 : LEVY)));
     if (n < 1) continue;
     places++;
     party.push(...men.slice(0, n));
@@ -7010,6 +7292,7 @@ function launchWar(s, c, from, to, rel, war) {
   }
   party.splice(80);
   if (party.length < (war ? 3 : 8)) return launchRaid(s, c, from, to, rel, war); // too few for an army: a war band (a people at war calls up what men it has)
+  const cmd = pickCommander(s, c, party, to);
   const id = (s.nextRaid = (s.nextRaid || 0) + 1);
   for (const p of party) {
     cancel(p);
@@ -7019,14 +7302,254 @@ function launchWar(s, c, from, to, rel, war) {
   }
   // with coinage and silver in the treasury, the soldiers are paid and can stay in the field
   const seat0 = seatOf(s, c), paid = !!(c.techs.coinage && seat0 && (seat0.chest || 0) > party.length * payOfSoldier(seat0) * 2);
-  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid, kinds: makeup(s, c, party, true), war: war ? war.id : 0 });
+  s.raids.push({ id, from: from.id, to: to.id, clan: c.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, paid, kinds: makeup(s, c, party, true), war: war ? war.id : 0, cmd: cmd ? cmd.id : 0 });
   rel.truce = s.tick + DAY * 3;
   c.warAt = s.tick;
   const r = c.regent ? regentOf(s, c) : rulerOf(s, c);
-  log(s, `${r ? `${c.regent ? 'The regent' : c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}.`, 'war');
+  log(s, `${r ? `${c.regent ? 'The regent' : c.rulerTitle || 'Chief'} ${r.name} of the ${c.name}` : `The ${c.name}`} called up ${party.length} men from ${places} place${places > 1 ? 's' : ''}, who left their fields and marched on ${to.name}${tin ? ' for its tin' : ''}${cmd ? (cmd === r ? `, himself at their head` : `, led by ${genName(s, cmd)}${cmd.warRec && cmd.warRec.w ? `, who has won ${cmd.warRec.w === 1 ? 'a battle' : `${cmd.warRec.w} battles`} before` : ''}`) : ''}.`, 'war');
   marchForage(s, c, from, to, party.length);
   histMark(s, 'war', `The ${c.name} marched on ${to.name}`);
   histCount(s, 'raids');
+  if (war) raiseHost(s, s.raids[s.raids.length - 1], false); // the threatened people calls up its own host
+}
+// ---- the defenders' army: two armies meet ----
+// A kingdom that hears an army is coming does not wait behind its fences. Its ruler calls up a host from
+// every place near the threatened town and marches out to bar the road: at a ford, on a hillside, at a
+// wood's edge, the best ground a few hours' walk out. The invaders must fight their way past it or turn
+// back. A host too weak for the field stays home: a walled town shuts its gates (and is besieged), an open
+// one fights at its doors as before. When a town is besieged, its people's other places raise a host to
+// relieve it and fall on the siege camp. And a people that has beaten the invaders in the field carries
+// the war into their land (see warsDay).
+const HOST_MIN = 6, HOST_CAP = 80, HOST_REACH = 60, HOST_SALLY = +(process.env.HOST_SALLY || 0.55), HOST_SALLY_WALLED = 1, HOST_RELIEF = 0.7, TURN_BACK = +(process.env.TURN_BACK || 1.7);
+const nearPlace = (s, x, y) => {
+  let best = null, bd = 1e9;
+  for (const t of s.settlements) {
+    if (!t.pop) continue;
+    const d = Math.hypot(t.x - x, t.y - y);
+    if (d < bd) [best, bd] = [t, d];
+  }
+  return best;
+};
+const fieldWord = (g, near) => `${g.river ? 'at the ford' : g.rough > 0.55 ? 'on the hill' : g.wood > 0.35 ? 'at the wood' : 'in the fields'} near ${near.name}`;
+const liveHost = (s, r) => (r.hostId ? (s.raids || []).find((q) => q.id === r.hostId && !q.done) || null : null);
+// the middle of a body of men still on their errand
+function bodyAt(s, r) {
+  let x = 0, y = 0, n = 0;
+  for (const id of r.party) {
+    const p = byId(s, id);
+    if (!p || !p.task || p.task.raid !== r.id) continue;
+    x += p.x;
+    y += p.y;
+    n++;
+  }
+  return n ? { x: x / n, y: y / n, n } : null;
+}
+// where the host waits: the best ground on the enemy's road out from the town
+function holdGround(s, to, from, theirHorse) {
+  const L = Math.hypot(from.x - to.x, from.y - to.y) || 1, ux = (from.x - to.x) / L, uy = (from.y - to.y) / L;
+  let best = null;
+  for (let d = 5; d <= Math.min(20, L * 0.6); d += 1.5)
+    for (const off of [-2, 0, 2]) {
+      const x = to.x + ux * d - uy * off, y = to.y + uy * d + ux * off;
+      if (!inMap(Math.floor(x), Math.floor(y)) || s.tiles[idx(Math.floor(x), Math.floor(y))] === T.WATER || regionAt(s, x, y) !== regionAt(s, to.x, to.y)) continue;
+      const g = groundAt(s, x, y, x + ux * 2.6, y + uy * 2.6);
+      const sc = g.rough * 1.2 + (g.river ? 1.5 : 0) + (theirHorse ? g.wood * 0.8 : 0) - d * 0.03 - Math.abs(off) * 0.05;
+      if (!best || sc > best.sc) best = { x, y, sc };
+    }
+  return best;
+}
+function raiseHost(s, r, relief) {
+  const to = s.settlements[r.to - 1], from = s.settlements[r.from - 1], ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+  if (!to.pop || cb === ca || !isState(cb) || cb.steppe || to.nomad || to.steppe || liveHost(s, r)) return null;
+  const party = [], places = new Set();
+  for (const t of s.settlements) {
+    if (t.clan !== cb.id || !t.pop || t.nomad || t.defiant || Math.hypot(t.x - to.x, t.y - to.y) > HOST_REACH) continue;
+    if (relief && t === to) continue; // the town itself is shut in
+    const men = fighters(s, t).filter((p) => !p.task || p.task.type !== 'defend').sort((p, q) => (q.health || 0) - (p.health || 0) || p.id - q.id);
+    const n = Math.min(men.length - 1, Math.round(men.length * (t === to ? 0.6 : t.holder && !t.freeLord ? 0.45 : 0.4)));
+    if (n < 1) continue;
+    places.add(t.id);
+    party.push(...men.slice(0, n));
+  }
+  party.splice(HOST_CAP);
+  if (party.length < HOST_MIN && relief) return null;
+  const atk = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id);
+  const sa = atk.length * arms(ca) * armedMul(s, ca, atk) * heroBoost(s, ca), sd = party.length * arms(cb) * armedMul(s, cb, party) * heroBoost(s, cb);
+  const ratio = sd / Math.max(0.1, sa);
+  if (party.length < HOST_MIN || ratio < (relief ? HOST_RELIEF : walled(to) ? HOST_SALLY_WALLED : HOST_SALLY)) {
+    if (!relief && !r.hostNo) {
+      r.hostNo = true;
+      log(s, `The ${cb.name} were too few to meet the army of the ${ca.name} in the field${walled(to) ? `, and shut themselves in behind the walls of ${to.name}` : `; the men of ${to.name} will fight at their own doors`}.`, 'war');
+    }
+    return null;
+  }
+  let hold;
+  if (relief) {
+    const c = party.reduce((a, p) => [a[0] + p.x / party.length, a[1] + p.y / party.length], [0, 0]);
+    const L = Math.hypot(c[0] - to.x, c[1] - to.y) || 1, d = ringOf(to) + 4;
+    hold = { x: to.x + ((c[0] - to.x) / L) * d, y: to.y + ((c[1] - to.y) / L) * d };
+  } else {
+    const am = mixOf(r.kinds || {}, atk.map((p) => p.id));
+    const at = bodyAt(s, r) || from;
+    hold = holdGround(s, to, at, am.horse + am.knight + am.hbow > 0.15) || { x: to.x, y: to.y };
+  }
+  const cmd = pickCommander(s, cb, party, to);
+  const id = (s.nextRaid = (s.nextRaid || 0) + 1);
+  for (const p of party) {
+    cancel(p);
+    p.carry = null;
+    p.task = { type: 'raid', raid: id, tx: hold.x + (rnd(s) - 0.5) * 3, ty: hold.y + (rnd(s) - 0.5) * 3 };
+    p.path = null;
+  }
+  const h = { id, host: true, vs: r.id, from: to.id, to: to.id, clan: cb.id, party: party.map((p) => p.id), at: s.tick, done: false, army: true, size: party.length, kinds: makeup(s, cb, party, true), war: 0, hold: [+hold.x.toFixed(1), +hold.y.toFixed(1)], relief: !!relief, cmd: cmd ? cmd.id : 0 };
+  s.raids.push(h);
+  r.hostId = id;
+  const ru = cb.regent ? regentOf(s, cb) : rulerOf(s, cb), near = nearPlace(s, hold.x, hold.y) || to;
+  const who = `${ru ? `${cb.regent ? 'The regent' : cb.rulerTitle || 'Chief'} ${ru.name} of the ${cb.name}` : `The ${cb.name}`} called up ${party.length} men from ${places.size} place${places.size > 1 ? 's' : ''}${cmd && cmd !== ru ? `, led by ${genName(s, cmd)},` : ''}`;
+  if (relief) log(s, `${who} and marched to relieve ${to.name}.`, 'war');
+  else log(s, `${who} and marched out to bar the road of the army of the ${ca.name}, taking their stand ${fieldWord(groundAt(s, hold.x, hold.y, from.x, from.y), near)}.`, 'war');
+  histMark(s, 'war', relief ? `The ${cb.name} marched to relieve ${to.name}` : `The ${cb.name} marched out to meet the ${ca.name}`);
+  return h;
+}
+// the two armies come together: a battle where the host stands, or where it is caught
+function meetHost(s, r, h) {
+  if (r.battle || r.done || h.done) return;
+  const men = h.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === h.id);
+  const H = bodyAt(s, h), A = bodyAt(s, r);
+  if (!men.length || !H || !A) {
+    disbandHost(s, h);
+    return;
+  }
+  if (!r.sawHost && turnBack(s, r, h, A)) return;
+  const formed = !h.relief && Math.hypot(H.x - h.hold[0], H.y - h.hold[1]) < 4;
+  const x = formed ? h.hold[0] : H.x, y = formed ? h.hold[1] : H.y;
+  if (r.siege && r.siege.assault) r.siege.assault.until = s.tick; // the camp turns from the walls to face them
+  startBattle(s, r, A.x, A.y, { men, x, y, ang: Math.atan2(A.y - y, A.x - x), hold: h.relief ? 'a' : formed ? 'd' : null, host: h.id, relief: h.relief });
+}
+function disbandHost(s, h) {
+  h.done = true;
+  for (const id of h.party) {
+    const p = byId(s, id);
+    if (!p || !p.task || (p.task.raid !== h.id && p.task.raid !== h.vs) || (p.task.type !== 'raid' && p.task.type !== 'defend')) continue;
+    const home = stOf(s, p);
+    p.task = { type: 'homeward', tx: home.x + (rnd(s) - 0.5) * 2, ty: home.y + (rnd(s) - 0.5) * 2 };
+    p.path = null;
+  }
+}
+// every few ticks: hosts whose enemy has gone home go home too; invaders who see a far bigger host
+// drawn up across their road may turn back; a relief host that reaches the camp attacks it
+function hostsTick(s) {
+  if (s.tick % 4 || !s.raids || !s.raids.length) return;
+  for (const h of s.raids) {
+    if (!h.host || h.done) continue;
+    const r = s.raids.find((q) => q.id === h.vs);
+    if (!r || r.done || r.hostId !== h.id) {
+      disbandHost(s, h);
+      continue;
+    }
+    if (r.battle) continue;
+    const H = bodyAt(s, h), A = bodyAt(s, r);
+    if (!H || !A) {
+      disbandHost(s, h);
+      continue;
+    }
+    const to = s.settlements[r.to - 1];
+    if (h.relief) {
+      if (Math.hypot(H.x - to.x, H.y - to.y) < ringOf(to) + 7) meetHost(s, r, h);
+      continue;
+    }
+    const d = Math.hypot(A.x - h.hold[0], A.y - h.hold[1]);
+    if (!r.sawHost && d < 14 && turnBack(s, r, h, A)) continue;
+    // they meet at the host's ground, or the invaders have slipped past it toward the town and it falls on them
+    if (d < 5 || Math.hypot(A.x - to.x, A.y - to.y) < Math.hypot(h.hold[0] - to.x, h.hold[1] - to.y) - 1 || Math.hypot(A.x - H.x, A.y - H.y) < 4) meetHost(s, r, h);
+  }
+}
+// the invaders' scouts see the host drawn up across the road: against far greater numbers, all but a
+// bold captain turn for home
+function turnBack(s, r, h, A) {
+  r.sawHost = true;
+  const to = s.settlements[r.to - 1];
+  const ca = s.clans[r.clan - 1], cb = s.clans[h.clan - 1];
+  const am = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id), hm = h.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === h.id);
+  const sa = am.length * arms(ca) * armedMul(s, ca, am), sd = hm.length * arms(cb) * armedMul(s, cb, hm) * 1.2;
+  const t = tempOf(s, r.cmd ? byId(s, r.cmd) : null) || trait(s, ca), nerve = t === 'bold' ? 0.25 : t === 'cautious' ? 0.9 : t === 'wise' ? 0.75 : 0.6;
+  if (sd > sa * TURN_BACK && rnd(s) < nerve) {
+    r.done = true;
+    r.won = false;
+    r.turned = true;
+    const home = s.settlements[r.from - 1];
+    for (const p of am) {
+      p.task = { type: 'homeward', tx: home.x + (rnd(s) - 0.5) * 2, ty: home.y + (rnd(s) - 0.5) * 2 };
+      p.path = null;
+    }
+    disbandHost(s, h);
+    warScore(s, r, -1, 0);
+    const near = nearPlace(s, h.hold[0], h.hold[1]) || to;
+    if (h.relief) {
+      if (r.siege) campFlux(s, r, to);
+      log(s, `The ${ca.name} saw the host of the ${cb.name}, ${hm.length} strong, coming to relieve ${to.name}, and lifted the siege without a fight.`, 'war');
+    } else log(s, `The army of the ${ca.name} came on the host of the ${cb.name}, ${hm.length} strong, drawn up ${fieldWord(groundAt(s, h.hold[0], h.hold[1], A.x, A.y), near)}, and turned back without a fight.`, 'war');
+    histMark(s, 'war', `The ${ca.name} turned back before the ${cb.name}`);
+    return true;
+  }
+  return false;
+}
+// the battle in the field is over
+function resolveField(s, r) {
+  const b = r.battle, bf = b.field;
+  if (global.__battle) global.__battle(s, r, b);
+  const to = s.settlements[r.to - 1], ca = s.clans[r.clan - 1], cb = clanOfSt(s, to);
+  const h = (s.raids || []).find((q) => q.id === bf.host);
+  const rel = (s.rel[relKey(ca, cb)] = s.rel[relKey(ca, cb)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  const { won, lostA, lostD } = b, yA = b.yA || 0, yD = b.yD || 0;
+  const atk = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id);
+  const def = b.def.map((id) => byId(s, id)).filter(Boolean);
+  const [aW, aL, dW, dL] = RAID_DEAD.army;
+  const hurt = (list, share) => { for (const p of list) if (rnd(s) < share * 2) wound(s, p, 'wounded in the fighting', 0.5 + rnd(s) * 1.5, 0.15); };
+  if (!b.live) {
+    hurt(atk, won ? aW : aL);
+    hurt(def, won ? dL : dW);
+  }
+  if (won) creditFight(s, atk, 2, 'warrior', bf.near);
+  else creditFight(s, def, 2, 'defender', bf.near);
+  addGrudge(s, won ? cb : ca, won ? ca : cb, 0.15 + (won ? lostD + yD : lostA + yA) / 40);
+  warScore(s, r, won ? 2 : -2, lostA + yA);
+  if (h) disbandHost(s, h);
+  for (const p of def) if (p.task && p.task.type === 'defend' && p.task.raid === r.id) {
+    const home = stOf(s, p);
+    p.task = { type: 'homeward', tx: home.x + (rnd(s) - 0.5) * 2, ty: home.y + (rnd(s) - 0.5) * 2 };
+    p.path = null;
+  }
+  const spared = sparedWord(won ? yD : yA);
+  if (!won) {
+    r.done = true;
+    r.won = false;
+    ca.beatenAt = s.tick;
+    rel.t = Math.max(0, rel.t - 0.3);
+    rel.truce = s.tick + DAY * 6;
+    if (r.siege) campFlux(s, r, to);
+    log(s, bf.relief
+      ? `The host of the ${cb.name} broke the siege camp of the ${ca.name} before ${to.name}. ${lostA} of the besiegers died, ${lostD} of the ${cb.name}; the rest fled home.${spared}`
+      : `The army of the ${ca.name} was beaten ${bf.where} by the host of the ${cb.name} and fled home, leaving ${lostA} dead; ${lostD} of the ${cb.name} fell.${spared}`, 'war');
+    if (bf.relief) histMark(s, 'war', `The siege of ${to.name} was relieved`);
+    battleDone(s, r, b, bf.near, true, ca, cb);
+    return;
+  }
+  // the host is broken: the invaders march on to the town, or the siege goes on
+  cb.beatenAt = s.tick;
+  delete r.battle;
+  r.fought = (r.fought || 0) + 1;
+  for (const p of atk) {
+    p.task.tx = to.x + (rnd(s) - 0.5) * 4;
+    p.task.ty = to.y + (rnd(s) - 0.5) * 4;
+    p.task.camp = false;
+    p.task.storm = false;
+    p.path = null;
+  }
+  log(s, bf.relief
+    ? `The army of the ${ca.name} beat off the host that came to relieve ${to.name}: ${lostD} of the ${cb.name} fell, ${lostA} of the besiegers. The siege goes on.${spared}`
+    : `The host of the ${cb.name} was broken ${bf.where}: ${lostD} of them fell, ${lostA} of the ${ca.name}. The army of the ${ca.name} marches on to ${to.name}.${spared}`, 'war');
+  battleDone(s, r, b, bf.near, true, ca, cb);
 }
 function startSiege(s, r) {
   const to = s.settlements[r.to - 1];
@@ -7063,7 +7586,7 @@ function warWon(s, r, from, to, ca, cb, how) {
   const others = s.settlements.filter((t) => t.clan === cb.id && t.pop && t !== to).length;
   if (ca.claims && ca.claims[to.id]) delete ca.claims[to.id]; // won back
   const war = r.war && (s.wars || []).find((q) => q.id === r.war);
-  if (war && war.goal === 'throne' && to === seat) {
+  if (war && war.goal === 'throne' && r.clan === war.a && to === seat) {
     // the claimant by marriage is crowned: the two peoples are one realm
     war.crowned = true;
     const king = rulerOf(s, ca);
@@ -7110,6 +7633,10 @@ function siegeDay(s) {
       continue;
     }
     r.siege.day++;
+    if (r.war && r.siege.day === 2 && !r.reliefTried) {
+      r.reliefTried = true;
+      raiseHost(s, r, true);
+    }
     const atk = r.party.map((id) => byId(s, id)).filter((p) => p && p.task && p.task.raid === r.id);
     const sn = seasonOf(s);
     // a paid army draws its pay from the treasury at home; when the silver runs out, so do the soldiers
@@ -10941,7 +11468,20 @@ function act(s, p, task) {
         walk(s, p, task.tx, task.ty);
         return false;
       }
+      // a man of a host: to the ground where it makes its stand, and wait there for the enemy
+      if (r.host) {
+        walk(s, p, task.tx, task.ty);
+        if (p.hunger < 45) p.hunger = 75; // the host is fed from the stores of the places it was called from
+        return false;
+      }
       const to = s.settlements[r.to - 1];
+      // a host bars the road: the invaders cannot fall on the town until they have fought it (see hostsTick)
+      const hh = r.hostId && !r.siege ? liveHost(s, r) : null;
+      if (hh) {
+        if (Math.hypot(p.x - to.x, p.y - to.y) < 8 || Math.hypot(p.x - hh.hold[0], p.y - hh.hold[1]) < 4) meetHost(s, r, hh);
+        if (!r.battle) walk(s, p, task.tx, task.ty);
+        return false;
+      }
       // a little short of the place the party waits for its stragglers, then they go in together
       if (!task.camp && !(r.army && (r.siege || walled(to))) && Math.hypot(p.x - to.x, p.y - to.y) < 7) {
         r.gather = r.gather || s.tick;
@@ -13935,6 +14475,7 @@ function step(s) {
   robTick(s);
   seaTick(s);
   battlesTick(s);
+  hostsTick(s);
   claimed.clear();
   for (const p of s.people) if (p.task && p.task.i !== undefined) claimed.add(p.task.i);
 
@@ -14230,7 +14771,7 @@ function lifeDeed(s, p, n, kind, at) {
     if (!/bravely/.test(L[2])) L[2] += ` Men spoke of how bravely ${heShe(p)} fought.`;
     return;
   }
-  const t = kind === 'conqueror' ? `Led the ${kp(s, p).name} to take ${at}.` : kind === 'defender' ? `Stood with those who held ${at} against raiders.` : n >= 2 ? `Fought in the war and came home from ${at}.` : `Came home from a raid on ${at}.`;
+  const t = kind === 'general' ? `Led the ${kp(s, p).name} to victory in ${at}.` : kind === 'conqueror' ? `Led the ${kp(s, p).name} to take ${at}.` : kind === 'defender' ? `Stood with those who held ${at} against raiders.` : n >= 2 ? `Fought in the war and came home from ${at}.` : `Came home from a raid on ${at}.`;
   lifeAdd(s, p, 'deed', t);
 }
 // once a day: what changed in each life since yesterday
@@ -14702,13 +15243,15 @@ function snapshot(s) {
           y += p.y;
           n++;
         }
-        return [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0, n ? +(x / n).toFixed(1) : null, n ? +(y / n).toFixed(1) : null, n, r.clan];
+        return [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0, n ? +(x / n).toFixed(1) : null, n ? +(y / n).toFixed(1) : null, n, r.clan, r.host ? r.hold : null];
       });
     })(),
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1], as = r.siege.assault; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day, as && s.tick < as.until ? as.a : null, as && s.tick < as.until && as.rams ? 1 : 0, +Math.min(1, t.food / Math.max(1, t.pop * 12)).toFixed(2), t.name, r.clan, ringOf(t)]; }),
     // wars going on: attackers, defenders, aim, target place id, its name, x, y, years, how it stands, the attackers' seat x, y
     wars: (s.wars || []).map((w) => { const tg = s.settlements[w.target - 1], st = seatOf(s, s.clans[w.a - 1]) || tg; return [w.a, w.b, w.goal, w.target, tg.name, tg.x, tg.y, +((s.tick - w.at) / YEAR).toFixed(1), w.score, st.x, st.y]; }),
+    // fields of famous battles, pointed out for generations: x, y, name, years ago, the winners
+    fields: (s.famous || []).filter((f) => s.tick - f.tick < YEAR * 80).map((f) => [f.x, f.y, f.name, +((s.tick - f.tick) / YEAR).toFixed(1), f.w]),
     fallen: (s.fallen || []).map((f) => [f[0], f[1], f[2], f[3], +((s.tick - f[4]) / DAY).toFixed(2), f[5]]),
     alert: s.hist && s.hist.marks.length ? s.hist.marks[s.hist.marks.length - 1] : null, // the corner widget flashes for these
     // battles: x, y, state (1 fighting, 2 the attackers won, 3 they lost), id, stage (0 forming, 1 volleys, 2 the lines meet, 3 rout),
@@ -14716,7 +15259,7 @@ function snapshot(s) {
     battles: (s.raids || []).filter((r) => r.battle && r.battle.meleeAt != null && (!r.done || s.tick - r.battle.until < 60)).map((r) => {
       const b = r.battle, t = s.settlements[r.to - 1];
       const stage = s.tick >= b.breakAt ? 3 : s.tick >= b.meleeAt ? 2 : s.tick >= b.at + BATTLE_FORM ? 1 : 0;
-      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA - (b.yA || 0), b.n0[1] - b.lostD - (b.yD || 0), t.name, groundWord(b.g), b.won ? 1 : 0];
+      return [b.x, b.y, r.done ? (r.won ? 2 : 3) : 1, r.id, stage, b.ax, b.ay, r.clan, t.clan, b.n0[0] - b.lostA - (b.yA || 0), b.n0[1] - b.lostD - (b.yD || 0), b.field ? b.field.near : t.name, groundWord(b.g), b.won ? 1 : 0, b.live ? [+Math.max(0, b.live.m[0]).toFixed(2), +Math.max(0, b.live.m[1]).toFixed(2)] : null, b.live ? b.live.news : ''];
     }).concat((s.fleets || []).filter((f) => f.battle).map((f) => [f.battle.x, f.battle.y, f.stage === 'fight' ? 1 : f.won ? 2 : 3])),
     // long ships off a beach: where they lie, how many men, and how far along the landing, the fight and the leaving are
     fleets: (s.fleets || []).map((f) => {
@@ -14865,6 +15408,7 @@ const api = {
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
   _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _warsDay: (s) => warsDay(s),
+  _warOf: (s, w, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 }), w),
   _war: (s, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _collapse: (s, c) => { const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad); return collapse(s, c, mine, seatOf(s, c), ["climate", "hunger", "unrest"]); },
   _captives: (s, to, home, c, n) => takeCaptives(s, to, home, c, n),

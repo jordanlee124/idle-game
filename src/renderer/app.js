@@ -122,7 +122,7 @@ let warKey = '';
 const STAGE_WORD = ['drawing up', 'the archers loose', 'the lines meet', 'one side breaks'];
 function renderWarBar(snap) {
   const list = [];
-  for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `⚔ Battle at ${b[11]}: ${b[9]} against ${b[10]}, ${STAGE_WORD[b[4]]}. Watch` });
+  for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `⚔ Battle at ${b[11]}: ${b[9]} against ${b[10]}${b[15] && b[4] >= 2 ? `. ${b[15].replace(/\.$/, '')}` : `, ${STAGE_WORD[b[4]]}`}. Watch` });
   for (const g of snap.sieges || []) if (g[7]) list.push({ x: g[0], y: g[1], text: `⚔ Siege of ${g[7]}, day ${g[3]}${g[4] != null ? ': they storm the walls' : `, stores ${Math.round(g[6] * 100)}%`}. Watch` });
   const AIM = { tin: (n) => `for the tin of ${n}`, land: (n) => `for the land of ${n}`, back: (n) => `to win back ${n}`, tribute: () => 'for tribute', throne: (n) => `for the throne at ${n}`, border: (n) => `over ${n}` };
   const clanName = (id) => ((snap.clans || [])[id - 1] || {}).name || '?';

@@ -18,7 +18,7 @@ const TribeMap = (() => {
   // the GPU layer (map-gl.js): when it is on, the world is drawn into the hidden 2D canvas and finished on the
   // graphics card; labels, clouds and weather go into uiCanvas above it
   // the height mask: the view's size in css pixels; alpha 1 is MASK_H tiles tall
-  let maskCanvas = null, mctx = null;
+  let maskCanvas = null, mctx = null, gpuGround = false;
   const MK = 1, MASK_H = 1.4;
   function maskStamp(fn, height) {
     if (!glOn || !mctx) return;
@@ -670,6 +670,8 @@ const TribeMap = (() => {
     y1 = Math.min(world.H - 1, y1);
     tctx.putImageData(groundImage(tctx, x0, y0, x1, y1), x0 * TPX, y0 * TPX);
     paintObjects(tctx, x0, y0, x1, y1, TPX);
+    if (terrDirty.length < 64) terrDirty.push([x0 * TPX, y0 * TPX, (x1 + 1) * TPX, (y1 + 1) * TPX]);
+    else terrVer++; // so much changed: send it all again
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
@@ -684,6 +686,8 @@ const TribeMap = (() => {
     terrain.height = world.H * TPX;
     tctx = terrain.getContext('2d');
     for (let y = 0; y < world.H; y += 30) paintRegion(0, y, world.W - 1, y + 29);
+    terrVer++;
+    terrDirty = [];
     detail.clear();
   }
 
@@ -699,6 +703,60 @@ const TribeMap = (() => {
   // camera has not moved and nothing on the ground changed, the last picture is still right: it is neither
   // drawn nor sent again. groundVer counts changes to what lies on the ground; groundBusy marks a frame
   // that painted something new (a square, the season overlays), so the next frame draws again.
+  // the ground on the GPU: what changed in the baked terrain since the last frame, its version, the close-up
+  // squares to show this frame, and the version of the season tints
+  let terrVer = 0, terrDirty = [], overVer = 0, detailCollect = null;
+  const glDetail = [];
+  // with the graphics card on, cached building pictures go to it as sprites: [canvas, version, x, y, w, h] in css px
+  const glPics = [];
+  let gpuPics = false, stillMode = 0, stillKey = '', stillAt = 0, underCanvas = null, uctx2 = null;
+  // When the view stands still, the marks on the ground (roads, plans, crofts, worn earth...) are drawn into
+  // their own picture once and kept on the graphics card, sent again only each second or when the view moves;
+  // the buildings go to the card as sprites over them, and everything alive is drawn over those each frame.
+  // While the view moves everything is drawn as before, in one picture. 0 moving, 1 still (draw the marks
+  // again), 2 still (keep them).
+  function stillOf(s, now) {
+    if (!glOn || window.__noStill) return 0;
+    const k = [cam.x, cam.y, s, W, H, dpr, Math.round(snowNow * 12), detailSK, snap.season, world.W].join('|');
+    if (k !== stillKey) {
+      stillKey = k;
+      return 0;
+    }
+    if (stillMode === 0 || now - stillAt >= 1000) {
+      stillAt = now;
+      return 1;
+    }
+    return 2;
+  }
+  // the small things on the ground when the GPU puts the ground together: flowers, grain, ore, worn patches, dearths
+  function groundMarks(s) {
+    ctx.imageSmoothingEnabled = true;
+    drawBloom(s);
+    drawDearths(s);
+    drawErosion(s);
+    drawGrain(s);
+    drawLodes(s);
+  }
+  function toUnder() {
+    if (!underCanvas) {
+      underCanvas = document.createElement('canvas');
+      uctx2 = underCanvas.getContext('2d');
+    }
+    if (underCanvas.width !== objCanvas.width || underCanvas.height !== objCanvas.height) {
+      underCanvas.width = objCanvas.width;
+      underCanvas.height = objCanvas.height;
+    } else {
+      uctx2.setTransform(1, 0, 0, 1, 0, 0);
+      uctx2.clearRect(0, 0, underCanvas.width, underCanvas.height);
+    }
+    ctx = uctx2;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+  }
+  function stampPic(e, x, y, w, h) {
+    if (gpuPics) glPics.push([e.c, e.ver, x, y, w, h]);
+    else ctx.drawImage(e.c, x, y, w, h);
+  }
   let groundVer = 0, groundBusy = false, groundKey = '', groundAt = 0, groundSame = false, grainKey = '';
   const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
   const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
@@ -797,6 +855,7 @@ const TribeMap = (() => {
       if ((!e || e.dirty || e.sk !== detailSK) && spent < 8) {
         const a = performance.now();
         e = paintDetail(cx, cy, P, e);
+        if (e) e.ver = (e.ver || 0) + 1;
         spent += performance.now() - a;
         groundBusy = true;
         detail.set(k, e);
@@ -804,7 +863,8 @@ const TribeMap = (() => {
       if (!e) continue;
       e.used = detailFrame;
       // a hair of overlap hides the seams between squares
-      ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
+      if (detailCollect) detailCollect.push([k, e.c, e.ver, cx * CH - 0.25 / s, cy * CH - 0.25 / s, e.nw + 0.5 / s, e.nh + 0.5 / s]);
+      else ctx.drawImage(e.c, sx(cx * CH) - 0.25, sy(cy * CH) - 0.25, e.nw * s + 0.5, e.nh * s + 0.5);
     }
     ctx.restore();
     let bytes = 0;
@@ -885,6 +945,7 @@ const TribeMap = (() => {
     over.autumn.g.putImageData(autumn, x0 * SPX, y0 * SPX);
     over.bare.g.putImageData(bare, x0 * SPX, y0 * SPX);
     over.dry.g.putImageData(dry, x0 * SPX, y0 * SPX);
+    overVer++;
   }
   // after tiles change (trees felled, fields cleared), repaint only the places that changed
   function refreshOver() {
@@ -913,6 +974,19 @@ const TribeMap = (() => {
       bloom: se === 0 ? Math.sin(Math.PI * p) : 0,
       dry: snap.weather === 'drought' ? 1 : 0,
     };
+  }
+  // the season tints for the GPU's ground pass: kept up to date like drawSeason, drawn there instead of here
+  let glSeason = null;
+  function seasonForGPU(s) {
+    glSeason = null;
+    if (snap.season === undefined || detailCovers(s)) return;
+    if (!over) buildOverlays();
+    else if (overDirty && performance.now() - overAt > 4000) {
+      overDirty = false;
+      refreshOver();
+    }
+    const a = seasonAmounts();
+    glSeason = [Math.min(1, a.dry), Math.min(1, a.autumn), Math.min(1, a.snow * 1.25), Math.min(1, a.snow)].map((v) => (v > 0.01 ? v : 0));
   }
   function drawSeason(s) {
     if (snap.season === undefined) return;
@@ -4128,7 +4202,7 @@ const TribeMap = (() => {
   // they meet, arrows arcing over in the volleys, banners behind each line with the men still standing,
   // and the beaten side scattering. Far out, each side is a block that shrinks as its men fall.
   function drawBattle(B, s, t, close) {
-    const [x, y, state, bid, stage, ax, ay, ac, dc, an, dn, name, ground, aWon] = B;
+    const [x, y, state, bid, stage, ax, ay, ac, dc, an, dn, name, ground, aWon, nerve] = B;
     const L = Math.hypot(ax - x, ay - y) || 1, fx = (ax - x) / L, fy = (ay - y) / L, nx = -fy, ny = fx; // defenders toward attackers, and along the front
     const mx = (x + ax) / 2, my = (y + ay) / 2;
     const wide = (n) => (Math.min(16, Math.max(6, Math.ceil(Math.sqrt(Math.max(1, n) * 3)))) * 0.6) / 2;
@@ -4200,6 +4274,17 @@ const TribeMap = (() => {
         ctx.fillText(lbl, px + 1, ly + 1);
         ctx.fillStyle = '#ffe0c0';
         ctx.fillText(lbl, px, ly);
+        if (nerve && stage < 3) {
+          // how each side's nerve holds: a bar in each side's colour, attackers on the left
+          const bw = Math.max(60, ctx.measureText(lbl).width), by = ly + 5;
+          ctx.fillStyle = 'rgba(0,0,0,0.55)';
+          ctx.fillRect(px - bw / 2 - 1, by - 1, bw + 2, 7);
+          const half = bw / 2 - 2;
+          ctx.fillStyle = clanColor(ac);
+          ctx.fillRect(px - 2 - half * Math.min(1, nerve[0] / 0.9), by, half * Math.min(1, nerve[0] / 0.9), 5);
+          ctx.fillStyle = clanColor(dc);
+          ctx.fillRect(px + 2, by, half * Math.min(1, nerve[1] / 0.9), 5);
+        }
       }
       return;
     }
@@ -4304,7 +4389,33 @@ const TribeMap = (() => {
       ctx.fillText(lbl, lx, ly);
     }
   }
+  // the fields of famous battles: crossed swords and the battle's name, fading over the generations
+  function drawFields(s) {
+    if (!snap.fields || !snap.fields.length || s < 1.2) return;
+    ctx.save();
+    ctx.textAlign = 'center';
+    for (const [x, y, name, ago, w] of snap.fields) {
+      const px = sx(x), py = sy(y);
+      if (px < -100 || py < -40 || px > W + 100 || py > H + 40) continue;
+      const a = Math.max(0.25, 1 - ago / 80);
+      ctx.globalAlpha = a;
+      ctx.font = `700 ${Math.round(Math.max(11, Math.min(16, s * 0.9)))}px Segoe UI, sans-serif`;
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillText('⚔', px + 1, py + 1);
+      ctx.fillStyle = clanColor(w);
+      ctx.fillText('⚔', px, py);
+      if (s >= 2.2) {
+        ctx.font = 'italic 600 10px Segoe UI, sans-serif';
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillText(name, px + 1, py + 13);
+        ctx.fillStyle = '#f0dcc0';
+        ctx.fillText(name, px, py + 12);
+      }
+    }
+    ctx.restore();
+  }
   function drawWar(s, t, close) {
+    if (!close) drawFields(s);
     if (snap.sieges && snap.sieges.length) {
       ctx.save();
       drawSieges(s, t, close);
@@ -4315,16 +4426,16 @@ const TribeMap = (() => {
     const byId = new Map(snap.settlements.map((st) => [st.id, st]));
     ctx.save();
     if (!close) {
-      for (const [a, b, , kind, cx, cy] of snap.raids || []) {
-        const A = byId.get(a), B = byId.get(b);
-        if (!A || !B) continue;
+      for (const [a, b0, , kind, cx, cy, , , hold] of snap.raids || []) {
+        const A = byId.get(a), B = hold ? { x: hold[0], y: hold[1] } : byId.get(b0), b = b0;
+        if (!A || !B) continue; // a host marches to the ground where it will stand
         // from where the men are now (drawn marching, see drawColumns) to where they are going
         const w = cx != null && kind !== 2 ? raidWas.get(`${a}|${b}`) : null, rx = w ? w.x : A.x, ry = w ? w.y : A.y;
         if (w && w.ang != null && Math.cos(w.ang - Math.atan2(B.y - ry, B.x - rx)) < 0) continue; // going home: no arrow
         const x1 = sx(rx), y1 = sy(ry), x2 = sx(B.x), y2 = sy(B.y), l = Math.hypot(x2 - x1, y2 - y1) || 1;
         if (l < 40) continue;
         const ux = (x2 - x1) / l, uy = (y2 - y1) / l, ex = x2 - ux * 18, ey = y2 - uy * 18;
-        ctx.strokeStyle = 'rgba(220,50,40,0.9)';
+        ctx.strokeStyle = hold ? 'rgba(235,225,200,0.9)' : 'rgba(220,50,40,0.9)';
         ctx.lineWidth = 3;
         ctx.setLineDash([10, 6]);
         ctx.lineDashOffset = -t * 20;
@@ -4333,7 +4444,7 @@ const TribeMap = (() => {
         ctx.lineTo(ex, ey);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = 'rgba(220,50,40,0.95)';
+        ctx.fillStyle = hold ? 'rgba(235,225,200,0.95)' : 'rgba(220,50,40,0.95)';
         ctx.beginPath();
         ctx.moveTo(ex + ux * 10, ey + uy * 10);
         ctx.lineTo(ex - uy * 7, ey + ux * 7);
@@ -4424,7 +4535,7 @@ const TribeMap = (() => {
         noBaked = false;
         painting = false;
       }
-      e = { key, c, sq, R: n / 2 / sq };
+      e = { key, c, sq, R: n / 2 / sq, ver: (e ? e.ver : 0) + 1 };
       homePics.set(b.id, e);
       homePicBytes += n * n * 4;
     }
@@ -4464,7 +4575,7 @@ const TribeMap = (() => {
         painting = false;
         civPart = 0;
       }
-      e = { key, c, sq, R: n / 2 / sq };
+      e = { key, c, sq, R: n / 2 / sq, ver: (e ? e.ver : 0) + 1 };
       homePics.set(b.id, e);
       homePicBytes += n * n * 4;
     }
@@ -4543,7 +4654,8 @@ const TribeMap = (() => {
     }
     if ((f.town || b.kind === 'hut') && !window.__noHomePics) {
       const e = homePic(b, f, s), r = e.R * s * f.k;
-      ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2);
+      if (b.fire) ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2); // under its flames, which are drawn later
+      else stampPic(e, cx - r, cy - r, r * 2, r * 2);
       maskStamp((m) => m.drawImage(e.c, cx - r, cy - r, r * 2, r * 2), f.town ? (b.w === 2 ? 0.75 : 0.6) : b.style === 'hide' ? 0.4 : 0.5);
       return;
     }
@@ -4570,7 +4682,9 @@ const TribeMap = (() => {
       if (pic) {
         // the still parts from the cached picture, the moving parts live on top
         const e = civicPic(b, s), r = e.R * s;
-        ctx.drawImage(e.c, -r, -r, r * 2, r * 2);
+        // kinds with no moving parts go to the card as sprites; the rest keep their picture under the live parts
+        if (gpuPics && !b.fire && !CIVIC_LIVE.has(b.kind)) stampPic(e, cx - r * f.k, cy - r * f.k, r * 2 * f.k, r * 2 * f.k);
+        else ctx.drawImage(e.c, -r, -r, r * 2, r * 2);
         civPart = 2;
       }
       noBaked = glOn;
@@ -4950,6 +5064,7 @@ const TribeMap = (() => {
   }
   // from here on the frame draws into the objects layer (over the ground, the water and the GPU's trees)
   function toObjects() {
+    glPics.length = 0;
     if (!glOn) return;
     ctx = octx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5153,7 +5268,7 @@ const TribeMap = (() => {
     if (dark > 0) paintLights(frameS, dark);
     const t0 = performance.now();
     const on = MapGL.present({
-      groundCanvas: canvas, groundSame, objCanvas, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
+      groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, pics: stillMode ? glPics : null, under: stillMode ? { canvas: underCanvas, fresh: stillMode === 1 } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
       sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
       cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
@@ -8339,6 +8454,7 @@ const TribeMap = (() => {
     }
     const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
     circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
+    if (glOn) maskStamp((m) => { m.beginPath(); m.ellipse(x, y, r * 1.3, r * 0.8, 0, 0, Math.PI * 2); m.fill(); }, 0.35); // so the canopy thins over it
     const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
     // legs
     ctx.strokeStyle = dark;
@@ -8655,6 +8771,18 @@ const TribeMap = (() => {
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     seasonForDetail();
+    gpuGround = glOn && !window.__noGpuGround;
+    if (gpuGround) {
+      // the ground is put together on the graphics card: here only the squares to show and the season tints;
+      // the small things on the ground (flowers, grain, ore, worn patches, dearth marks) go on the objects layer
+      groundSame = true;
+      glDetail.length = 0;
+      detailCollect = glDetail;
+      drawDetail(s);
+      detailCollect = null;
+      seasonForGPU(s);
+      toObjects();
+    } else {
     // the ground as it was last frame is still right when the view and the ground are unchanged (GPU layer only)
     const gk = glOn && !window.__noGroundSkip ? [cam.x, cam.y, s, W, H, dpr, groundVer, detailSK, snap.season, Math.round((snap.seasonP || 0) * 40), snap.weather, (snap.dearths || []).length, world.W].join('|') : '';
     groundSame = !!gk && gk === groundKey && !groundBusy && now - groundAt < 2000;
@@ -8683,29 +8811,56 @@ const TribeMap = (() => {
       drawLodes(s);
     }
     toObjects();
-    drawClamps(s, t);
-    drawBands(s, t);
+    }
     snowNow = snap.season === undefined ? 0 : seasonAmounts().snow;
 
     const close = Math.min(1, Math.max(0, (s - CLOSE * 0.75) / (CLOSE * 0.25))); // 1 when fully in people view
     const M = midAt(), far = Math.min(1, Math.max(0, (M * 1.3 - s) / (M * 0.5))); // 1 when fully in world view
     const mid = 1 - close;
 
-    if (mid > 0) drawTerritories(s, mid);
-    drawWorldEdge(s);
-    if (s >= CLOSE * 0.6) ensureFit();
-    drawRoads(s, 1);
-    drawBridges(s);
-    drawTrails(s);
-    drawFlocks(s, t, far);
-    drawWildLand(s, t, a, far);
-    drawYurts(s);
-    if (s >= CLOSE * 0.6) drawGround(s);
-    drawLanes(s, 1 - far * 0.6);
-    if (far < 1) drawPlans(s, 1 - far);
+    stillMode = stillOf(s, now);
+    gpuPics = stillMode > 0 && !window.__noGpuPics;
+    if (!stillMode) {
+      // moving: the old order, all in one picture
+      if (gpuGround) groundMarks(s);
+      drawClamps(s, t);
+      drawBands(s, t);
+    }
+    if (stillMode === 1) toUnder();
+    if (stillMode !== 2) {
+      if (stillMode && gpuGround) groundMarks(s);
+      if (mid > 0) drawTerritories(s, mid);
+      drawWorldEdge(s);
+      if (s >= CLOSE * 0.6) ensureFit();
+      drawRoads(s, 1);
+      drawBridges(s);
+      drawTrails(s);
+      if (!stillMode) {
+        drawFlocks(s, t, far);
+        drawWildLand(s, t, a, far);
+      }
+      drawYurts(s);
+      if (s >= CLOSE * 0.6) drawGround(s);
+      drawLanes(s, 1 - far * 0.6);
+      if (far < 1) drawPlans(s, 1 - far);
+      if (s >= CLOSE * 0.6) {
+        ensureFit();
+        drawCrofts(s);
+      }
+    }
+    if (stillMode === 1) {
+      ctx = octx;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    if (stillMode) {
+      // still: what moves is drawn over the kept marks
+      drawClamps(s, t);
+      drawBands(s, t);
+      drawFlocks(s, t, far);
+      drawWildLand(s, t, a, far);
+    }
     if (s >= CLOSE * 0.6) {
       ensureFit();
-      drawCrofts(s);
       for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
       trimHomePics();
