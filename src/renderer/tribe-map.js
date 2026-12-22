@@ -1993,7 +1993,7 @@ const TribeMap = (() => {
       for (const [x, y, c] of [[0.08, 0.02, '#c83a3a'], [0.24, 0.14, '#8a2a4a'], [0.1, 0.2, '#c83a3a']]) ell(g, x, y, 0.08, 0.08, c);
     }
   }
-  const TASK_TOOL = { chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
+  const TASK_TOOL = { chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
   const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1 };
   // the pictures for one person's look, found again only when it changes
@@ -2089,6 +2089,28 @@ const TribeMap = (() => {
     const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
     if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
+    if (asleep === 3) {
+      // sick in bed: a straw pallet by the door, a blanket drawn up, and a bowl of water beside it
+      const breath = Math.sin(t * 2.2 + id) * r * 0.05;
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillRect(px - r * 1.45, py - r * 0.55, r * 3.1, r * 1.45);
+      ctx.fillStyle = '#c8ac66';
+      ctx.fillRect(px - r * 1.6, py - r * 0.75, r * 3.1, r * 1.45);
+      ctx.fillStyle = '#e6dcc2';
+      ctx.fillRect(px - r * 1.5, py - r * 0.5, r * 0.8, r * 0.95);
+      circle(px - r * 0.95, py, r * 0.45, skin);
+      ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
+      ctx.beginPath();
+      ctx.arc(px - r * 1.05, py, r * 0.43, Math.PI * 0.6, Math.PI * 1.4);
+      ctx.fill();
+      ctx.fillStyle = cloth;
+      ctx.beginPath();
+      ctx.ellipse(px + r * 0.4, py, r * 1.05, r * 0.6 + breath, 0, 0, Math.PI * 2);
+      ctx.fill();
+      circle(px - r * 1.1, py + r * 1.15, r * 0.28, '#7a4a2e');
+      circle(px - r * 1.1, py + r * 1.12, r * 0.18, '#9fc4d8');
+      return;
+    }
     if (asleep) {
       ctx.fillStyle = cloth;
       ctx.beginPath();
@@ -9340,10 +9362,8 @@ const TribeMap = (() => {
     }
   }
   function drawSickDoors(s, t) {
-    const sick = new Set(snap.settlements.filter((st) => st.sick).map((st) => st.id));
-    if (!sick.size) return;
     for (const b of snap.buildings) {
-      if (!b.built || b.kind !== 'hut' || !sick.has(b.settle) || h(b.id, 143) > 0.45) continue;
+      if (!b.built || !b.ill || b.kind !== 'hut') continue; // a yellow rag on a pole by each house with someone sick in bed
       const f = fit.at.get(b.id);
       const x = sx(f ? f.x : b.x + 0.5), y = sy(f ? f.y : b.y + 0.5), wave = Math.sin(t * 3 + b.id) * s * 0.04;
       ctx.strokeStyle = '#4a3a26';

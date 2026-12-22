@@ -95,6 +95,35 @@ const Economy = (() => {
     return table(head, rows);
   }
 
+  // outbreaks running now, the healers and what they know, and the sicknesses that have passed
+  function sickness(S) {
+    const s = section('Sickness and healers', S.now.length ? `${S.now.length} place${S.now.length > 1 ? 's' : ''} with sickness now` : 'nothing going round now');
+    const cap = (t) => t[0].toUpperCase() + t.slice(1);
+    for (const o of S.now) {
+      const p = el('p', 'small-text');
+      p.appendChild(el('b', 'e-short', `${cap(o.name)} in ${o.place}. `));
+      p.appendChild(document.createTextNode([
+        o.from ? `It came from ${o.from}.` : o.first ? `${o.first} was the first to fall ill.` : '',
+        `${o.cases} ${o.cases === 1 ? 'person has' : 'people have'} caught it, ${o.ill} ${o.ill === 1 ? 'is' : 'are'} ill now, and ${o.dead} died.`,
+        o.abed ? `${o.abed} lie${o.abed === 1 ? 's' : ''} in bed: ${o.alone ? `${o.alone} with nobody to nurse them` : 'all with someone beside them'}, ${o.seen} seen by a healer.` : '',
+      ].filter(Boolean).join(' ')));
+      s.appendChild(p);
+    }
+    const g = el('div', 'e-facts');
+    const fact = (k, val) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', '', val));
+      g.appendChild(d);
+    };
+    fact('Healers', `${S.healers || 'none'}`);
+    for (const h of S.best) if (h.pulled) fact(`${h.name}, ${h.place}`, `${h.pulled} seen through`);
+    s.appendChild(g);
+    if (S.cures.length) s.appendChild(table(['Remedy', 'Given for', 'Does it help?', 'Learned'], S.cures.map((c) => [cap(c.name), c.for.join(', '), c.harm ? 'No, it does harm' : c.works ? 'Yes' : 'No, but they swear by it', c.who ? `by ${c.who} of ${c.st}` : c.from ? `from the ${c.from}` : ''])));
+    else s.appendChild(el('p', 'muted small-text', 'Their healers know herbs, but no sure remedy yet.'));
+    if (S.past.length) s.appendChild(table(['Passed', 'Place', 'Fell ill', 'Died', 'Badly ill', 'Well nursed', 'Seen by a healer'], S.past.map((o) => [`${cap(o.name)}, ${o.ago < 1 ? 'this year' : o.ago === 1 ? 'a year ago' : `${o.ago} years ago`}`, o.place, o.cases, o.dead, o.abed, o.nursed, o.seen])));
+    s.appendChild(el('p', 'muted small-text', `Most cases are light. The badly ill take to their beds, and there it matters most that someone sits with them: a wife or husband, a mother, a grown child, or a neighbour if there is no kin. Whoever nurses them may catch it too. Healers go round the worst cases first. They learn remedies from the sick they see, and ${S.written ? 'what they learn is written down.' : 'until these are written down they can die with the last healer.'}`));
+    return s;
+  }
   function people(v, box) {
     const p = v.people;
     const s1 = section('How people live', `${p.n} adults`);
@@ -197,6 +226,7 @@ const Economy = (() => {
       sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child. Some sicknesses live only by passing from person to person: they die out in a small place once everyone has had them, but never leave a city, where they become sicknesses of childhood. A people that has never met one of them suffers worst when travellers bring it, all falling ill at once.'));
       box.appendChild(sl);
     }
+    if (L && L.sickness) box.appendChild(sickness(L.sickness));
     const s2 = section('Trades', p.market ? 'what each trade earns a day, its savings and mood' : 'average savings and mood');
     s2.appendChild(table(['Trade', 'People', 'Women', 'Earns/day', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.women == null ? '' : `${j.women}%`, j.income ?? '', j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
     s2.appendChild(el('p', 'muted small-text', 'Work is split by sex, as it was almost everywhere: men hunt, mine, fell timber, build, work metal and travel to trade; women gather, pot, spin and weave, and are the midwives and herb healers. New ways move work between them: the plough takes men into the fields, the wheel makes potting a man\'s trade, and physicians and temple priests are mostly men. A mother with a baby stays near home. Children help from six, more each year (berries, kindling, and boys mind the flocks); from thirteen they work beside a parent at the parent\'s trade; the old work on into their sixties, and a grandmother nearby means more small children live.'));
@@ -299,7 +329,7 @@ const Economy = (() => {
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));
       if (t.short.length) top.appendChild(el('span', 'e-short', 'short of ' + t.short.join(', ')));
       if (t.left) top.appendChild(el('span', 'e-short', `${t.left} moved away`));
-      if (t.outbreak) top.appendChild(el('span', 'e-short', `⚠ ${t.outbreak.name}: ${t.outbreak.ill} ill, ${t.outbreak.dead} dead`));
+      if (t.outbreak) top.appendChild(el('span', 'e-short', `⚠ ${t.outbreak.name}: ${t.outbreak.ill} ill, ${t.outbreak.dead} dead${t.outbreak.abed ? ` · ${t.outbreak.abed} in bed${t.outbreak.alone ? `, ${t.outbreak.alone} with nobody to nurse them` : ', all nursed'}` : ''}`));
       if (t.endemic && t.endemic.length) top.appendChild(el('span', 'muted', `never free of ${t.endemic.map((e) => e.name).join(' and ')}${t.endemic.some((e) => e.dead) ? ` · ${t.endemic.reduce((n, e) => n + e.dead, 0)} died of it` : ''}`));
       row.appendChild(top);
       if (openTown === t.id) row.appendChild(goodsTable(t, t));

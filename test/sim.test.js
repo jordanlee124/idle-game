@@ -312,3 +312,68 @@ test('milestones are reached and dated, and the summary of a time away compares 
   assert.ok(Object.values(old.miles).every((t) => t === -1));
   assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
 });
+
+// a grown-up village for the sickness tests: a young world run until its people have settled
+let sickWorld = null;
+function villageWorld() {
+  if (!sickWorld) {
+    const s = S.newTribe(T0, 3);
+    run(s, S.DAY * 60);
+    sickWorld = JSON.stringify(s);
+  }
+  return JSON.parse(sickWorld);
+}
+const biggest = (s) => s.settlements.filter((t) => t.pop && !t.nomad).sort((a, b) => b.pop - a.pop)[0];
+
+test('the badly ill are nursed by their own kin, and nursing decides who lives', () => {
+  let nursed = 0, kin = 0, inBed = 0;
+  const s = villageWorld();
+  for (const st of s.settlements) if (st.pop >= 6 && !st.outbreak) S._outbreak(s, st, 'pox');
+  for (let i = 0; i < S.DAY * 3; i++) {
+    S.step(s);
+    if (i % 40) continue;
+    for (const p of s.people) if (p.sick && p.sick.abed) {
+      inBed++;
+      if (p.sick.nursed > 0) nursed++;
+      if (p.sick.by && p.sick.word !== 'neighbour') kin++;
+    }
+  }
+  assert.ok(inBed > 0, 'someone took to their bed');
+  assert.ok(nursed > 0 && kin > 0, `nursed ${nursed}, by kin ${kin}`);
+  // the same sickness, with and without someone at the bedside
+  const deaths = (share) => {
+    let n = 0;
+    const w = villageWorld(), p = w.people.find((q) => S.ageYears(w, q) > 20);
+    for (let k = 0; k < 2000; k++) {
+      p.sick = { k: 'pox', at: w.tick - 100, turn: w.tick, until: w.tick + 100, len: 200, risk: 0.4, abed: true, nursed: share * 100, eff: 0, fatal: false };
+      S._turnSick(w, p);
+      if (p.sick.fatal) n++;
+    }
+    return n / 2000;
+  };
+  assert.ok(deaths(1) < deaths(0) * 0.6, 'far fewer die with someone beside them');
+});
+
+test('remedies die with the last healer unless they are written down', () => {
+  for (const written of [false, true]) {
+    const s = villageWorld(), c = s.clans[biggest(s).clan - 1];
+    c.cures = { willow: { at: s.tick } };
+    if (written) c.techs.writing = true;
+    else delete c.techs.writing;
+    for (let d = 0; d < 6; d++) {
+      for (const p of s.people) if (p.job === 'healer') p.job = null;
+      S._careDay(s);
+      s.tick += S.DAY;
+    }
+    assert.equal(!!(c.cures && c.cures.willow), written);
+  }
+});
+
+test('people already ill in an older save get through it', () => {
+  const s = villageWorld(), p = s.people.find((q) => S.ageYears(s, q) > 20);
+  p.sick = { k: 'cough', until: s.tick + 200, len: 200, fatal: false };
+  const t = S.restore(JSON.parse(JSON.stringify(S.serialize(s))), T0);
+  const q = t.people.find((x) => x.id === p.id);
+  run(t, 260);
+  assert.ok(!q.sick && Number.isFinite(q.health) && t.people.includes(q));
+});
