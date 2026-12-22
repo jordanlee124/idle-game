@@ -168,6 +168,16 @@ const Economy = (() => {
       if (R.estates) fact('Great lords', `${R.estates.n} hold estates and bring their men to war${R.estates.defiant.length ? ` · defiant in ${R.estates.defiant.join(', ')}` : ''}${R.estates.free ? ` · ${R.estates.free} keep their own dues` : ''}`);
       if (R.tolls) fact('Tolls on the roads', `about ${R.tolls.toLocaleString()} a year in goods from passing caravans`);
       if (R.horses) fact('Their army', 'has riders on horses bought from the steppe');
+      if (R.justice) {
+        const J = R.justice;
+        fact('Judged by', J.court);
+        if (J.code) fact('Their laws', `the laws of ${J.code.by}, year ${J.code.year}: ${J.code.line}`);
+        const ends = [[J.paid, 'paid it back'], [J.flogged, 'flogged'], [J.exiled, 'sent away'], [J.hanged, 'put to death'], [J.freed, 'let go']].filter(([n]) => n).map(([n, w]) => `${n} ${w}`);
+        fact('Thefts of late', `${J.thefts} · ${J.caught} found out${ends.length ? ` (${ends.join(', ')})` : ''}`);
+        fact('Trust in justice', J.word);
+        if (J.watch.length) fact('Night watch', `walks the streets of ${J.watch.join(', ')}`);
+        if (J.exiles) fact('Banished', `${J.exiles} living among other peoples until their years are up`);
+      }
       if (R.outlaws) fact('Outlaws', `${R.outlaws} in the woods, robbing travellers`);
       if (R.unrest) fact('Unrest', `${R.unrest.word} · worst in ${R.unrest.worst}${R.unrest.worstU >= 30 && R.unrest.why.length ? `, about ${R.unrest.why.join(' and ')}` : ''}${R.unrest.eased ? ' · dues eased' : ''}`);
       sr.appendChild(g);
@@ -272,6 +282,7 @@ const Economy = (() => {
       if (t.mines && t.mines.length) top.appendChild(el('span', 'muted', `mines ${t.mines.join(' and ')}`));
       if (t.bronze === false) top.appendChild(el('span', 'e-short', 'no tin: copper tools, not bronze'));
       if (t.fishLow) top.appendChild(el('span', 'e-short', 'fished out'));
+      if (t.justice && (t.justice.thefts || t.justice.watch)) top.appendChild(el('span', t.justice.low ? 'e-short' : 'muted', `${t.justice.thefts} theft${t.justice.thefts === 1 ? '' : 's'} of late, ${t.justice.caught} found out · justice: ${t.justice.word}${t.justice.watch ? ' · a night watch' : ''}`));
       for (const f of t.feuds || []) top.appendChild(el('span', 'e-short', `a blood feud between the families of ${f.a} and ${f.b}: ${f.n} dead`));
       if (t.readers != null) top.appendChild(el('span', 'muted', t.readers ? `${t.readers}% of its people over twelve can read` : 'nobody here can read'));
       if (t.custom) top.appendChild(el('span', 'muted', t.custom === 'dowry' ? 'brides bring a dowry' : 'grooms pay a bride price'));
