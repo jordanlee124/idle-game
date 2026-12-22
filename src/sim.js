@@ -2779,9 +2779,11 @@ function landsView(s, c) {
 // them. When a village next outgrows its land, its young families can go to the best place the scouts
 // told of, even a long way off.
 const SCOUT_P = +(process.env.SCOUT_P || 0.04); // a day, for a people with unknown land in reach and enough hands
+const SCOUT_POP = +(process.env.SCOUT_POP || 18); // a smaller village cannot spare two pairs of hands for a season
 const SCOUT_LOOK = 13; // how far off the path scouts see
 const SCOUT_LOSS = 0.05; // the whole party comes to grief
 const SITE_FAR = 100; // the farthest from home young families will follow a scout's tale
+const SITE_DREAD = +(process.env.SITE_DREAD || 0.3); // how much worse each step beyond a day's walk makes it look
 const SITE_KEEP = 30; // years the tale of a good place is remembered
 const ORE_WORD = { copper: 'copper ore in the rocks', tin: 'tin in a stream bed', iron: 'iron ore', salt: 'a salt spring', amber: 'amber on the shore', dye: 'plants that give a strong dye' };
 const ORE_TECH = { copper: 'copper', tin: 'bronze', iron: 'iron', salt: 'pottery', amber: 'barter', dye: 'weaving' };
@@ -2826,7 +2828,7 @@ function scoutsDay(s) {
   if (seasonOf(s) === 3) return;
   for (const c of livingClans(s)) {
     if (s.trips.some((T) => T.clan === c.id) || c.scoutRest > s.tick) continue;
-    const own = s.settlements.filter((t) => t.clan === c.id && t.pop >= 12 && !t.nomad && !t.steppe);
+    const own = s.settlements.filter((t) => t.clan === c.id && t.pop >= SCOUT_POP && !t.nomad && !t.steppe);
     if (!own.length) continue;
     const st = own[Math.floor(hash(c.id, s.tick, 4701) * own.length)], tr = c.techs.chiefdom ? trait(s, c) : null;
     const q = SCOUT_P * (crowdOf(s, st) > 0.8 ? 2 : 1) * (tr === 'bold' ? 1.6 : tr === 'cautious' ? 0.6 : 1) * (isleAt(s, st.x, st.y) ? 0.3 : 1);
@@ -16242,7 +16244,7 @@ function splitSettlements(s) {
     for (const q of kx.sites) {
       const r = Math.hypot(q.x - st.x, q.y - st.y), v = landValue(s, q.x, q.y, kx.techs);
       if (r > SITE_FAR || v <= 0 || (!canBoat(kx) && regions(s)[idx(q.x, q.y)] !== regionAt(s, st.x, st.y))) continue;
-      const sc = v * 1.1 - r * 0.08 - Math.max(0, r - 40) * 0.15; // somebody has stood there and can lead the way
+      const sc = v - r * 0.08 - Math.max(0, r - 40) * SITE_DREAD; // kin, trade and marriages are all back home: far land has to be a good deal better
       if (!best || sc > best.sc) best = { x: q.x, y: q.y, sc, site: q, r };
     }
     if (!best) continue;
