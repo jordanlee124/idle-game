@@ -536,7 +536,8 @@ void main() {
   vec2 px = vec2(2.5 / uView.x, 0.0), py = vec2(0.0, 2.5 / uView.y);
   float m = texture(uMask, vUV).a * 2.0 + texture(uMask, vUV + px).a + texture(uMask, vUV - px).a + texture(uMask, vUV + py).a + texture(uMask, vUV - py).a;
   float under = smoothstep(0.03, 0.35, m / 6.0);
-  finalColor = c * (1.0 - 0.62 * under);
+  float tall = smoothstep(0.53, 0.56, m / 6.0); // over walls, towers and the great halls hardly a leaf is left
+  finalColor = c * (1.0 - 0.62 * under) * (1.0 - 0.8 * tall);
 }`;
   const objFrag = `#version 300 es
 precision highp float;
