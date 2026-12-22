@@ -2744,7 +2744,7 @@ function respect(s, p) {
 // it rejoins them.
 function rejoinDay(s) {
   for (const c of livingClans(s)) {
-    if (!c.parent || s.tick - (c.founded || 0) < DAY * 3) continue;
+    if (!c.parent || c.rebelOf || s.tick - (c.founded || 0) < DAY * 3) continue;
     const mine = s.settlements.filter((t) => t.clan === c.id && t.pop);
     const pop = mine.reduce((n, t) => n + t.pop, 0);
     if (pop >= 12) continue;
@@ -2771,7 +2771,7 @@ function ruleReach(c) {
 function driftDay(s) {
   for (const c of livingClans(s)) {
     const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad);
-    if (mine.length < 4) continue;
+    if (mine.length < 4 || civilOf(s, c)) continue;
     const r = rulerOf(s, c);
     const seat = (r && stOf(s, r)) || mine.reduce((a, b) => (b.pop > a.pop ? b : a));
     const reach = ruleReach(c);
@@ -2804,7 +2804,8 @@ function pickRegent(s, c, child, prev) {
   const mother = child.mother !== prev ? byId(s, child.mother) : null, father = child.father !== prev ? byId(s, child.father) : null;
   if (grown(mother)) return [mother, 'mother'];
   if (grown(father)) return [father, 'father'];
-  const dead = byId(s, prev);
+  // the dead ruler's brothers and sisters (the ruler is gone from the people by now, so the parents are kept)
+  const dead = c.deadKin && c.deadKin.id === prev ? c.deadKin : byId(s, prev);
   const uncles = s.people.filter((p) => grown(p) && p.id !== prev && dead && ((dead.mother && p.mother === dead.mother) || (dead.father && p.father === dead.father))).sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born);
   if (uncles.length) return [uncles[0], uncles[0].sex === 'f' ? 'aunt' : 'uncle'];
   const adults = s.people.filter(grown);
@@ -2821,8 +2822,10 @@ function regency(s, c, child, prev) {
   c.regent = reg.id;
   c.regentName = reg.name;
   c.regentKin = kin;
+  c.came = `inherited as a child, with ${reg.name} as regent`;
   c.minorSince = s.tick;
   c.minors = (c.minors || 0) + 1;
+  if (!c.house) c.house = (c.deadKin && c.deadKin.name) || child.name;
   const age = Math.floor(ageYears(s, child)), title = c.rulerTitle.toLowerCase();
   log(s, `${child.name}, a child of ${age < 1 ? 'less than a year' : age}, succeeded as ${title} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. Until ${pronoun(child)} is grown, ${reg.name}${kin === 'lord' ? ', the greatest of the elders,' : `, ${pronoun(child) === 'she' ? 'her' : 'his'} ${kin},`} will rule as regent.`, 'rule');
   if (c.techs.law || age < 6) histMark(s, 'rule', `${child.name} became ${title} of the ${c.name} as a child, with ${reg.name} as regent`);
@@ -2841,8 +2844,9 @@ function regencyDay(s, c) {
       c.rulerTitle = titleOf(s, c, reg);
       log(s, `The young ${c.rulerTitle.toLowerCase()} of the ${c.name} is dead, and ${reg.name}, who ruled for ${child ? (child.sex === 'f' ? 'her' : 'him') : 'the child'}, now wears the crown. Not everyone believes the death was natural.`, 'rule');
       histMark(s, 'rule', `${reg.name} took the crown of the ${c.name} after the young heir died`);
-      c.ruler = reg.id;
       c.reign++;
+      c.came = 'regent, after the young heir died';
+      c.usurper = reg.id;
     } else {
       log(s, `The young ${(c.rulerTitle || 'chief').toLowerCase()} of the ${c.name} died before coming of age.`, 'rule');
       c.ruler = c.lastRuler;
@@ -2869,6 +2873,10 @@ function regencyDay(s, c) {
         log(s, `${child.name} came of age, but ${reg.name}, who had ruled for ${child.sex === 'f' ? 'her' : 'him'}, would not give up the crown. ${child.name} was shut away, and ${reg.name} rules the ${c.name} now.`, 'rule');
         c.ruler = reg.id;
         c.rulerTitle = titleOf(s, c, reg);
+        c.rulerSince = s.tick;
+        c.came = 'regent, who kept the crown';
+        c.fell = 'shut away by the regent';
+        c.usurper = reg.id;
         c.quarrelAt = s.tick;
         breakAway(s, c, reg);
         histMark(s, 'rule', `${reg.name} seized the crown of the ${c.name} from ${child.name}`);
@@ -2893,6 +2901,8 @@ function regencyDay(s, c) {
     c.ruler = reg.id;
     c.rulerSince = s.tick;
     c.rulerTitle = titleOf(s, c, reg);
+    c.came = 'regent, who took the crown';
+    c.usurper = reg.id;
     c.reign++;
     c.regent = null;
     c.minorSince = null;
@@ -2921,7 +2931,20 @@ function rulersDay(s) {
           // only a child: the child is crowned, and someone rules for them until they are grown
           const small = s.people.filter((p) => inClan(s, c, p) && !p.unfree && (p.father === prev || p.mother === prev) && ageYears(s, p) < 16).sort((a, b) => a.born - b.born);
           const child = small.find((p) => p.sex === 'm') || small[0];
-          if (child && regency(s, c, child, prev)) continue;
+          if (child && regency(s, c, child, prev)) {
+            c.hold = Math.max(5, 25 + gripOf(c) * 0.4);
+            disputeCrown(s, c, child, prev);
+            continue;
+          }
+        }
+      }
+      if (!heir && c.techs.chiefdom && c.deadKin && c.deadKin.id === prev) {
+        // no child at all: a brother of the dead ruler, or a sister if there is none
+        const k = c.deadKin, sib = adults.filter((p) => !p.unfree && !p.outlaw && ((k.father && p.father === k.father) || (k.mother && p.mother === k.mother))).sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born)[0];
+        if (sib) {
+          heir = sib;
+          how = 'inherit';
+          c.came = `${sib.sex === 'f' ? 'sister' : 'brother'} of the last ruler`;
         }
       }
       if (!heir && c.techs.chiefdom && prev) {
@@ -2935,7 +2958,7 @@ function rulersDay(s) {
           continue;
         }
         const h = desc.sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born)[0];
-        const seat = h && s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad).sort((a, b) => b.pop - a.pop)[0];
+        const seat = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad).sort((a, b) => b.pop - a.pop)[0];
         if (h && seat) {
           const from = other(h);
           for (const q of [h, byId(s, h.partner), ...s.people.filter((q) => (q.mother === h.id || q.father === h.id) && ageYears(s, q) < 16)]) {
@@ -2950,6 +2973,18 @@ function rulersDay(s) {
           heir = h;
           how = 'inherit';
         }
+        // or one who fled when he lost his claim, and is still of the ruling blood
+        const ex = !heir && seat && exilesOf(s, c).filter((p) => ageYears(s, p) >= 16 && !p.unfree).sort((a, b) => a.claim.at - b.claim.at || a.id - b.id)[0];
+        if (ex) {
+          const from = kp(s, ex), y = Math.max(1, Math.round((s.tick - ex.claim.at) / YEAR));
+          delete ex.claim;
+          moveCourt(s, ex, seat);
+          log(s, `With no heir at home, the ${c.name} sent to the ${from.name} for ${ex.name}, ${y === 1 ? 'a year' : `${y} years`} in exile there, to come back and rule them.`, 'rule');
+          lifeAdd(s, ex, 'claim', `Called home from exile to rule the ${c.name}.`);
+          heir = ex;
+          how = 'inherit';
+          c.came = 'called home from exile';
+        }
       }
       if (!heir) {
         heir = adults.reduce((a, b) => (respect(s, b) > respect(s, a) ? b : a));
@@ -2961,6 +2996,7 @@ function rulersDay(s) {
       const title = titleOf(s, c, heir);
       c.rulerTitle = title;
       if (c.techs.chiefdom) pardonOutlaws(s, c, heir);
+      if (how === 'inherit' && !c.house) c.house = (c.deadKin && c.deadKin.name) || heir.name;
       if (how === 'inherit') log(s, `${fullName(s, heir)} succeeded as ${title.toLowerCase()} of the ${c.name}, the ${ordinal(++c.reign)} of the house of ${c.house}. ${heir.sex === 'f' ? 'She' : 'He'} is known as ${c.rulerTrait}.`, 'rule');
       else {
         c.house = c.techs.chiefdom ? heir.name : null;
@@ -2970,6 +3006,12 @@ function rulersDay(s) {
           c.quarrelAt = s.tick;
           breakAway(s, c, heir);
         }
+      }
+      if (c.techs.chiefdom && prev) {
+        // part of the old ruler's standing passes on: more of it to a son than to whoever won a quarrel
+        c.hold = Math.max(5, Math.min(95, how === 'inherit' ? 22 + gripOf(c) * 0.55 : 38));
+        if (!c.came) c.came = how === 'inherit' ? 'inherited' : how === 'quarrel' ? 'won a quarrel over it' : 'chosen';
+        disputeCrown(s, c, heir, prev);
       }
     } else {
       // an elder's people grow into chiefdoms and kingdoms around them
@@ -2993,7 +3035,7 @@ function rulersDay(s) {
       const ruler = rulerOf(s, c);
       if (!ruler) continue;
       const house = s.people.filter((p) => inClan(s, c, p) && (p === ruler || p.id === ruler.partner || p.mother === ruler.id || p.father === ruler.id || (ruler.mother && p.mother === ruler.mother)));
-      const rate = (c.rulerTrait === 'greedy' ? 0.02 : 0.01) * (c.techs.law ? 0.8 : 1);
+      const rate = (c.rulerTrait === 'greedy' ? 0.02 : 0.01) * (c.techs.law ? 0.8 : 1) * (0.7 + gripOf(c) * 0.006); // a ruler with a weak hold collects less
       let take = 0;
       for (const p of s.people) {
         if (!inClan(s, c, p) || house.includes(p) || !(p.wealth > 0)) continue;
@@ -3006,6 +3048,14 @@ function rulersDay(s) {
       c.nobles = house.map((p) => p.id);
     } else c.nobles = [];
   }
+  for (const c of livingClans(s)) {
+    if (!c.techs.chiefdom || !c.ruler) continue;
+    const mine = s.settlements.filter((t) => t.clan === c.id && t.pop), r = rulerOf(s, c);
+    gripDay(s, c, mine, mine.reduce((n, t) => n + t.pop, 0));
+    lineDay(s, c);
+    if (r) c.deadKin = { id: r.id, name: r.name, mother: r.mother, father: r.father }; // who the ruler's brothers are, for when he is gone
+  }
+  exilesDay(s);
 }
 // two peoples under one crown: the heir of one already rules the other
 function unionCrowns(s, c, o, king, prev) {
@@ -3033,6 +3083,436 @@ function breakAway(s, c, ruler) {
   s.rel[relKey(c, n)] = { t: 0.5, truce: 0, raids: 0, taken: 0 };
   log(s, `${far.name} would not accept ${ruler.name} and broke away. Its people now call themselves the ${n.name}.`, 'rule');
   histMark(s, 'rule', `${far.name} broke away as the ${n.name}`);
+}
+
+// ---- the hold of a ruler on the realm ----
+// A crown is only as strong as the men who obey it. Victories, full barns and quiet years make a ruler's
+// word heavy; defeats, hunger, angry towns and a crown taken by force make it light. A firm hold passes in
+// part to the heir. A ruler whose hold is slipping collects less, is defied more readily by his lords, and
+// leaves a throne that others think they can take.
+const HOLD_WORD = (h) => (h >= 70 ? 'firm' : h >= 50 ? 'steady' : h >= 32 ? 'shaky' : 'slipping');
+const gripOf = (c) => (c.hold == null ? 50 : c.hold);
+function gripDay(s, c, mine, pop) {
+  const r = rulerOf(s, c);
+  if (!r) return;
+  const years = (s.tick - (c.rulerSince || s.tick)) / YEAR;
+  const unrest = mine.reduce((n, t) => n + (t.unrest || 0) * t.pop, 0) / Math.max(1, pop);
+  const hungry = mine.reduce((n, t) => n + (t.hungry ? t.pop : 0), 0) / Math.max(1, pop);
+  let to = 50 + { just: 8, wise: 6, pious: 4, bold: 2, cautious: 0, greedy: -8 }[c.rulerTrait || 'cautious'];
+  to += Math.min(14, years) - unrest * 0.5 - hungry * 20;
+  if (c.regent) to -= 15;
+  if (c.usurper === c.ruler) to -= 12;
+  if (c.triumphAt > s.tick - YEAR * 5) to += 14;
+  if (c.beatenAt > s.tick - YEAR * 3) to -= 14;
+  if (c.lord) to -= 6;
+  c.hold = +(gripOf(c) + (Math.max(5, Math.min(95, to)) - gripOf(c)) * 0.06).toFixed(2);
+}
+// ---- the line of rulers ----
+// Each people keeps the memory of who ruled it, how they came to it, and how they left it.
+const LINE_MAX = 40;
+const realmSize = (s, c) => s.settlements.reduce((n, t) => (t.clan === c.id && t.pop ? [n[0] + t.pop, n[1] + 1] : n), [0, 0]);
+function lineDay(s, c) {
+  const L = (c.kings = c.kings || []), cur = L[L.length - 1], open = cur && cur.to == null ? cur : null;
+  if (open && open.id === c.ruler) {
+    open.title = c.rulerTitle;
+    if (!c.regent) open.trait = c.rulerTrait;
+    return;
+  }
+  const [pop, places] = realmSize(s, c);
+  if (open) {
+    open.to = s.tick;
+    open.pop1 = pop;
+    open.places1 = places;
+    open.won = (c.fieldsWon || 0) - open.won0;
+    open.lost = (c.fieldsLost || 0) - open.lost0;
+    const p = byId(s, open.id);
+    open.end = c.fell || (p ? (inClan(s, c, p) ? 'lost the rule' : 'left for another people') : 'died');
+    const y = Math.round((open.to - open.from) / YEAR);
+    // a long reign is summed up when it ends
+    if (y >= 10 && isMine(c)) {
+      const size = pop > open.pop0 * 1.15 ? `grew from ${open.pop0} people to ${pop}` : pop < open.pop0 * 0.85 ? `shrank from ${open.pop0} people to ${pop}` : `stayed about as many, ${pop}`;
+      log(s, `${open.name} had led the ${c.name} for ${y} years, and was known as ${open.trait}. In that time they ${size}${open.won || open.lost ? `; ${open.won} ${open.won === 1 ? 'battle was' : 'battles were'} won and ${open.lost} lost` : ''}.`, 'rule');
+    }
+  }
+  c.fell = null;
+  const r = rulerOf(s, c);
+  if (r) L.push({ id: r.id, name: r.name, title: c.rulerTitle, trait: c.rulerTrait, house: c.house, from: L.length ? s.tick : c.rulerSince || s.tick, to: null, how: c.came || (L.length ? 'chosen' : c.reign > 1 ? 'inherited' : 'the first of the house'), pop0: pop, places0: places, won0: c.fieldsWon || 0, lost0: c.fieldsLost || 0 });
+  c.came = null;
+  if (L.length > LINE_MAX) L.splice(0, L.length - LINE_MAX);
+}
+// ---- claimants, civil wars and exiles ----
+// An heir did not always inherit in peace. Brothers of the dead ruler, younger sons and great lords had
+// claims or thought they had, and the weaker the heir and the hold of the crown, the likelier one of them
+// was to try. Most were bought off with land, or fled to a foreign court. One with places behind him might
+// raise his banner: the realm splits, its towns choose sides, and the two halves fight until one of the
+// two is beaten, or both are too tired and the realm stays divided. An exile waits at his host's court,
+// and a host who sees the throne at home grow weak may bring him back at the head of an army.
+const CLAIM_P = +(process.env.CLAIM_P || 0.3), CIVIL_YEARS = 5, EXILE_YEARS = 30;
+const civilOf = (s, c) => (s.wars || []).find((w) => w.civil && (w.a === c.id || w.b === c.id)) || null;
+const claimFit = (s, p) => p && p.sex === 'm' && !p.unfree && !p.outlaw && ageYears(s, p) >= 17 && ageYears(s, p) < 60;
+// how a man's claim looks to the great men: his blood, his age, his temper, his fights
+function claimPower(s, c, p) {
+  const a = ageYears(s, p), t = traitOf(s, p);
+  let w = { bold: 1.4, greedy: 1.25, wise: 1, just: 0.9, pious: 0.8, cautious: 0.6 }[t];
+  if (a < 22) w *= 0.8;
+  if (a > 48) w *= 0.7;
+  if (p.warRec) w *= 1 + Math.min(0.6, 0.25 * p.warRec.w);
+  if (p.estate) w *= 1.4;
+  return w;
+}
+function claimants(s, c, heir, prev) {
+  const dead = { id: prev, mother: c.deadKin && c.deadKin.id === prev ? c.deadKin.mother : null, father: c.deadKin && c.deadKin.id === prev ? c.deadKin.father : null };
+  const out = [];
+  for (const p of s.people) {
+    if (p === heir || p.id === c.regent || !claimFit(s, p) || !inClan(s, c, p)) continue;
+    const kin = p.father === prev || p.mother === prev ? 'son' : (dead.father && p.father === dead.father) || (dead.mother && p.mother === dead.mother) ? 'brother' : p.estate && s.settlements[p.estate - 1] && s.settlements[p.estate - 1].holder === p.id ? 'lord' : null;
+    if (kin) out.push({ p, kin, w: claimPower(s, c, p) * (kin === 'lord' ? 0.5 : 1) });
+  }
+  return out.sort((a, b) => b.w - a.w || a.p.id - b.p.id);
+}
+const KIN_SAY = { son: 'a younger son of the dead ruler', brother: 'brother of the dead ruler', lord: 'one of the great lords' };
+// after a succession: does anyone dispute it?
+function disputeCrown(s, c, heir, prev) {
+  if (!c.techs.chiefdom || civilOf(s, c)) return;
+  const best = claimants(s, c, heir, prev)[0];
+  if (!best) return;
+  const h = gripOf(c), age = ageYears(s, heir);
+  const weak = (c.regent ? 1.8 : age < 22 ? 1.3 : 1) * (h >= 70 ? 0.5 : h >= 50 ? 0.9 : h >= 32 ? 1.4 : 2) * (c.techs.law ? 0.75 : 1);
+  if (rnd(s) > Math.min(0.75, CLAIM_P * best.w * weak)) return;
+  const { p, kin } = best, title = (c.rulerTitle || 'Chief').toLowerCase();
+  if (raiseBanner(s, c, p, heir, KIN_SAY[kin])) return;
+  // no town behind him: a place of his own to keep him quiet, or the road
+  const seat = stOf(s, heir);
+  const land = s.settlements.find((t) => t.clan === c.id && t.pop >= 20 && t !== seat && !t.holder && !t.nomad && !t.steppe);
+  if (land && !p.estate && (c.rulerTrait === 'wise' || c.rulerTrait === 'just' || c.rulerTrait === 'cautious' || rnd(s) < 0.4)) {
+    moveCourt(s, p, land);
+    land.holder = p.id;
+    land.lordSince = s.tick;
+    land.pardonAt = s.tick; // content for now
+    p.estate = land.id;
+    log(s, `${p.name}, ${KIN_SAY[kin]}, said the rule of the ${c.name} should be his. ${c.regent ? 'The regent' : heir.name} bought him off with ${land.name} for an estate.`, 'rule');
+    lifeAdd(s, p, 'claim', `Claimed the rule of the ${c.name}, and was given ${land.name} to give it up.`);
+    c.hold = Math.max(5, gripOf(c) - 4);
+    return;
+  }
+  if (goExile(s, c, p, `${p.name}, ${KIN_SAY[kin]}, spoke against ${heir.name} becoming ${title} of the ${c.name} and found no town to stand with him.`)) c.hold = Math.min(95, gripOf(c) + 3);
+}
+// a household moves: the man, his wife and his small children
+function moveCourt(s, p, to) {
+  const from = p.settle, w = byId(s, p.partner);
+  const kids = s.people.filter((q) => (q.father === p.id || q.mother === p.id) && q.settle === from && ageYears(s, q) < 16);
+  for (const q of [p, w && w.settle === from ? w : null, ...kids]) {
+    if (!q || q.settle === to.id) continue;
+    if (q !== p && (q.unfree || q.outlaw)) continue;
+    cancel(q);
+    q.settle = to.id;
+    q.home = null;
+    q.task = { type: 'homeward', tx: to.x, ty: to.y };
+    q.path = null;
+  }
+}
+// The realm splits. Each place stands with the claimant or with the ruler: the near ones follow the
+// near lord, the angry ones follow whoever is against the crown.
+function raiseBanner(s, c, p, heir, who) {
+  const seat = stOf(s, heir), mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad && !t.steppe);
+  if (mine.length < 2 || !seat.pop || seat.nomad || seat.steppe) return false;
+  const pop = mine.reduce((n, t) => n + t.pop, 0), h = gripOf(c);
+  const lead = (t) => (t.id === p.estate ? 40 : 0) + (t.id === p.settle ? 25 : 0) + (t.unrest || 0) + (t.defiant ? 30 : 0) + Math.min(30, t.pop * 0.5);
+  const base = mine.filter((t) => t !== seat && t.pop >= 14).sort((a, b) => lead(b) - lead(a) || a.id - b.id)[0];
+  if (!base) return false;
+  const side = mine.filter((t) => {
+    if (t === base) return true;
+    if (t === seat) return false;
+    const db = Math.hypot(t.x - base.x, t.y - base.y), ds = Math.hypot(t.x - seat.x, t.y - seat.y);
+    const lord = t.holder && t.holder !== p.id ? (t.defiant ? 0.2 : -0.1) : 0;
+    return rnd(s) < 0.5 + (ds - db) / (ds + db + 1) * 0.6 + ((t.unrest || 0) - 15) / 120 + (45 - h) / 150 + lord;
+  });
+  const behind = side.reduce((n, t) => n + t.pop, 0);
+  if (behind < pop * 0.2 || behind < 25) return false;
+  const n = newClan(s, c.id);
+  n.freeName = n.name; // what they will call themselves if they are never brought back
+  n.name = `${c.name} of ${base.name}`;
+  n.god = c.god;
+  n.faith = c.faith;
+  for (const k of ['house', 'coinFine', 'horses', 'met', 'heard', 'bynames', 'marked']) if (c[k] != null) n[k] = typeof c[k] === 'object' ? { ...c[k] } : c[k];
+  moveCourt(s, p, base);
+  if (p.estate) {
+    const e = s.settlements[p.estate - 1];
+    if (e && e.holder === p.id) endEstate(s, e);
+  }
+  for (const t of side) {
+    t.clan = n.id;
+    t.defiant = false;
+  }
+  n.ruler = p.id;
+  n.rulerSince = s.tick;
+  n.rulerTrait = traitOf(s, p);
+  n.rulerTitle = titleOf(s, n, p);
+  n.reign = 1;
+  n.came = 'raised his banner';
+  n.hold = 45;
+  n.rebelOf = c.id;
+  c.hold = Math.max(5, h - 12);
+  s.rel = s.rel || {};
+  s.rel[relKey(c, n)] = { t: 0.8, truce: 0, raids: 0, taken: 0 };
+  s.wars = s.wars || [];
+  s.wars.push({ id: (s.nextWar = (s.nextWar || 0) + 1), a: n.id, b: c.id, goal: 'throne', civil: true, target: seat.id, claimant: p.id, at: s.tick, score: 0, camp: 0, lastCamp: 0, men0: menOf(s, n), lost: 0 });
+  const names = side.filter((t) => t !== base).map((t) => t.name);
+  log(s, `Civil war among the ${c.name}. ${p.name}, ${who}, would not have ${heir.name} for ${(c.rulerTitle || 'chief').toLowerCase()} and raised his banner at ${base.name}.${names.length ? ` ${andList(names)} ${names.length === 1 ? 'stands' : 'stand'} with him,` : ' It stands alone with him,'} ${behind} people against ${pop - behind}.`, 'rule');
+  histMark(s, 'war', `Civil war among the ${c.name}`);
+  lifeAdd(s, p, 'claim', `Raised his banner at ${base.name} and claimed the rule of the ${c.name}.`);
+  return true;
+}
+// a day of a civil war (called from warsDay): true when it is over
+function civilDay(s, w, a, b) {
+  const rebels = s.settlements.filter((t) => t.clan === a.id && t.pop), loyal = s.settlements.filter((t) => t.clan === b.id && t.pop);
+  const p = byId(s, w.claimant), r = rulerOf(s, b);
+  if (w.crowned) return endCivil(s, w, a, b, w.crowned);
+  if (!rebels.length) return endCivil(s, w, a, b, 'crown');
+  if (!loyal.length) return endCivil(s, w, a, b, 'claimant');
+  if (!p || !inClan(s, a, p)) {
+    // the claimant is dead: his cause dies with him, unless a grown son takes it up
+    const son = s.people.filter((q) => q.father === w.claimant && claimFit(s, q) && inClan(s, a, q)).sort((x, y) => x.born - y.born)[0];
+    if (!son) return endCivil(s, w, a, b, 'crown', 'dead');
+    w.claimant = son.id;
+    a.ruler = son.id;
+    a.rulerSince = s.tick;
+    a.rulerTrait = traitOf(s, son);
+    a.rulerTitle = titleOf(s, a, son);
+    a.regent = a.minorSince = null;
+    a.came = 'took up his father\'s claim';
+    log(s, `The claimant of the ${b.name} is dead, but his son ${son.name} has taken up the claim and fights on.`, 'rule');
+    return false;
+  }
+  // the ruler is dead without a child to follow: there is nobody left to fight for
+  if (!r && !s.people.some((q) => (q.father === b.ruler || q.mother === b.ruler) && inClan(s, b, q))) return endCivil(s, w, a, b, 'claimant', 'dead');
+  if ((s.raids || []).some((q) => !q.done && q.war === w.id)) return false;
+  if (w.score <= -5) return endCivil(s, w, a, b, 'crown');
+  if (w.score >= 5) return endCivil(s, w, a, b, 'claimant');
+  if ((s.tick - w.at) / YEAR >= CIVIL_YEARS || (w.men0 && w.lost > w.men0 * 0.45)) return endCivil(s, w, a, b, Math.abs(w.score) < 2 ? 'split' : w.score > 0 ? 'claimant' : 'crown');
+  // towns go over to the side that is winning
+  if (Math.abs(w.score) >= 2 && rnd(s) < 0.06) {
+    const [from, to, list, oth] = w.score > 0 ? [b, a, loyal, rebels] : [a, b, rebels, loyal];
+    const seat = seatOf(s, from);
+    const t = list.filter((x) => x !== seat && !x.nomad).sort((x, y) => Math.min(...oth.map((o) => Math.hypot(o.x - x.x, o.y - x.y))) - Math.min(...oth.map((o) => Math.hypot(o.x - y.x, o.y - y.y))))[0];
+    if (t) {
+      t.clan = to.id;
+      log(s, `${t.name} opened its gates to ${(rulerOf(s, to) || {}).name || `the ${to.name}`}: it no longer believes the ${from.name} can win.`, 'war');
+    }
+  }
+  return false;
+}
+// the end of a civil war: one side wins the whole realm, or it stays split
+function endCivil(s, w, a, b, how, dead) {
+  const p = byId(s, w.claimant), old = rulerOf(s, b), years = Math.round((s.tick - w.at) / YEAR);
+  const ran = `after ${years < 1 ? 'a few months' : years === 1 ? 'a year' : `${years} years`} of war`;
+  for (const r of s.raids || []) if (r.war === w.id && !r.done && how !== 'split') {
+    r.done = true;
+    for (const id of r.party) {
+      const q = byId(s, id);
+      if (!q || !q.task || q.task.raid !== r.id) continue;
+      const home = stOf(s, q);
+      q.task = { type: 'homeward', tx: home.x, ty: home.y };
+      q.path = null;
+    }
+  }
+  const rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  if (how === 'split') {
+    const was = a.name;
+    a.name = a.freeName || a.name;
+    delete a.rebelOf;
+    rel.t = 0.3;
+    rel.truce = s.tick + YEAR * 8;
+    rel.treaty = { until: rel.truce, at: s.tick, by: 0 };
+    a.hold = Math.max(gripOf(a), 50);
+    log(s, `Neither side could win. ${ran.charAt(0).toUpperCase() + ran.slice(1)} the realm of the ${b.name} stays divided: ${p ? p.name : 'the claimant'} rules the ${was} as a people of their own, the ${a.name}, and both sides swore to leave it so.`, 'rule');
+    histMark(s, 'rule', `The ${b.name} split in two: the ${a.name}`);
+    return true;
+  }
+  // the realm is whole again under its old name
+  const title = b.rulerTitle || 'Chief';
+  if (a.lord === b.id) delete a.lord;
+  if (b.lord === a.id) delete b.lord;
+  for (const x of livingClans(s)) if (x.lord === a.id) x.lord = b.id;
+  for (const t of s.settlements) if (t.clan === a.id) {
+    t.clan = b.id;
+    t.conquered = null;
+  }
+  a.ruler = a.regent = a.minorSince = null;
+  delete a.rebelOf;
+  if (how === 'claimant' && p) {
+    b.ruler = p.id;
+    b.rulerSince = s.tick;
+    b.rulerTrait = traitOf(s, p);
+    b.rulerTitle = titleOf(s, b, p);
+    b.regent = b.minorSince = null;
+    b.usurper = p.id;
+    b.came = 'won it in a civil war';
+    b.reign = (b.reign || 0) + 1;
+    b.hold = 45;
+    b.triumphAt = s.tick;
+    const seat = s.settlements[w.target - 1];
+    if (seat && seat.pop && seat.clan === b.id) moveCourt(s, p, seat);
+    let fate = '';
+    if (dead || !old) fate = '';
+    else if (ageYears(s, old) < 16) {
+      b.fell = 'put aside as a child';
+      fate = ` The child ${old.name} was spared and sent back to ${hisHer(old)} kin.`;
+    } else if (rnd(s) < 0.4) {
+      b.fell = 'killed in a civil war';
+      fate = ` ${old.name} was killed.`;
+      die(s, old, 'was killed when the realm fell to a rival', true);
+    } else if (goExile(s, b, old, '', true)) {
+      b.fell = 'driven into exile';
+      fate = ` ${old.name} got away to ${stOf(s, old).name}, among the ${kp(s, old).name}.`;
+    } else {
+      b.fell = 'made to give up the rule';
+      fate = ` ${old.name} was made to swear never to rule again.`;
+    }
+    log(s, dead
+      ? `${title} ${b.lastName || ''} of the ${b.name} is dead and left no child. The great men sent to ${p.name}, who had fought for the rule, and the civil war is over.`.replace('  ', ' ')
+      : `The civil war of the ${b.name} is over. ${ran.charAt(0).toUpperCase() + ran.slice(1)} ${p.name} rules the whole realm.${fate}`, 'rule');
+    histMark(s, 'rule', `${p.name} won the rule of the ${b.name}`);
+    lifeAdd(s, p, 'claim', `Won the civil war, and the rule of the ${b.name}.`);
+    return true;
+  }
+  b.triumphAt = s.tick;
+  b.hold = Math.min(95, gripOf(b) + 15);
+  let fate = '';
+  if (p && inClan(s, b, p)) {
+    const hard = b.rulerTrait === 'bold' || b.rulerTrait === 'greedy' ? 0.65 : b.rulerTrait === 'just' || b.rulerTrait === 'pious' ? 0.2 : 0.4;
+    if (rnd(s) < hard) {
+      fate = ` ${p.name} was taken and put to death.`;
+      die(s, p, 'was put to death for raising war against his ruler', true);
+    } else if (goExile(s, b, p, '', true)) fate = ` ${p.name} got away to ${stOf(s, p).name}, among the ${kp(s, p).name}.`;
+    else fate = ` ${p.name} knelt and was pardoned.`;
+  }
+  log(s, `The civil war of the ${b.name} is over. ${dead ? 'The claimant is dead, and' : `${ran.charAt(0).toUpperCase() + ran.slice(1)}`} his towns came back to ${old ? `${title.toLowerCase()} ${old.name}` : 'the realm'}.${fate}`, 'rule');
+  histMark(s, 'rule', `The ${b.name} are one realm again`);
+  return true;
+}
+// a man who lost a throne goes to a foreign court, to one that has no love for his own people if he can
+function goExile(s, c, p, why, quiet) {
+  const at = stOf(s, p);
+  let host = null, best = 0;
+  for (const o of livingClans(s)) {
+    if (o === c || o.rebelOf || !o.techs.chiefdom || o.lord === c.id || c.lord === o.id || isAlly(s, o, c)) continue;
+    const seat = seatOf(s, o);
+    if (!seat || !seat.pop || seat.nomad || seat.steppe) continue;
+    const d = Math.hypot(seat.x - at.x, seat.y - at.y);
+    if (d > 150 || (!c.techs.canoes && regionAt(s, seat.x, seat.y) !== regionAt(s, at.x, at.y))) continue;
+    const v = (1 - d / 200) * (0.6 + ((s.rel[relKey(o, c)] || {}).t || 0));
+    if (v > best) [host, best] = [o, v];
+  }
+  if (!host) return false;
+  if (p.estate) {
+    const e = s.settlements[p.estate - 1];
+    if (e && e.holder === p.id) endEstate(s, e);
+    delete p.estate;
+  }
+  const seat = seatOf(s, host), ru = rulerOf(s, host);
+  moveCourt(s, p, seat);
+  p.claim = { c: c.id, at: s.tick };
+  if (!quiet) log(s, `${why} He fled to ${seat.name}, to the court of ${host.rulerTitle || 'Chief'} ${ru.name} of the ${host.name}.`, 'rule');
+  lifeAdd(s, p, 'claim', `Fled into exile at ${seat.name}, among the ${host.name}, still claiming the rule of the ${c.name}.`);
+  const rel = (s.rel[relKey(host, c)] = s.rel[relKey(host, c)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+  rel.t = Math.min(1, rel.t + 0.1); // his old people do not like to see him fed there
+  return true;
+}
+// who would follow if the ruler died today
+function nextInLine(s, c) {
+  const r = rulerOf(s, c);
+  if (!r || !c.techs.chiefdom) return null;
+  const pickOne = (list) => list.sort((a, b) => (b.sex === 'm') - (a.sex === 'm') || a.born - b.born)[0];
+  const home = s.people.filter((p) => p !== r && !p.unfree && inClan(s, c, p));
+  const kids = home.filter((p) => p.father === r.id || p.mother === r.id);
+  const p = pickOne(kids.filter((q) => ageYears(s, q) >= 16)) || pickOne(kids) || pickOne(home.filter((q) => ageYears(s, q) >= 16 && !q.outlaw && ((r.father && q.father === r.father) || (r.mother && q.mother === r.mother))));
+  if (!p) return null;
+  const kin = p.father === r.id || p.mother === r.id ? kidWord(p) : p.sex === 'f' ? 'sister' : 'brother';
+  return { name: p.name, kin, age: Math.floor(ageYears(s, p)) };
+}
+// the throne and its fortunes, for the People page (read only)
+function crownView(s, c) {
+  if (!c.techs.chiefdom || !rulerOf(s, c)) return null;
+  const w = civilOf(s, c), y = (t) => Math.floor(t / YEAR);
+  const other = w && s.clans[(w.a === c.id ? w.b : w.a) - 1], ru = other && rulerOf(s, other);
+  const how = w ? (w.a === c.id ? w.score : -w.score) : 0;
+  return {
+    hold: HOLD_WORD(gripOf(c)), grip: Math.round(gripOf(c)), heir: nextInLine(s, c),
+    civil: w ? { rival: ru ? ru.name : other.name, at: ru ? stOf(s, ru).name : null, years: y(s.tick - w.at), going: how > 0 ? 'going their way' : how < 0 ? 'going badly' : 'in the balance', people: realmSize(s, other)[0] } : null,
+    exiles: exilesOf(s, c).map((p) => ({ name: p.name, place: stOf(s, p).name, among: kp(s, p).name })),
+    guests: s.people.filter((p) => p.claim && inClan(s, c, p) && s.clans[p.claim.c - 1]).map((p) => ({ name: p.name, of: s.clans[p.claim.c - 1].name })),
+    line: (c.kings || []).slice(-14).reverse().map((k) => {
+      const [pop, places] = k.to == null ? realmSize(s, c) : [k.pop1, k.places1];
+      return {
+        name: `${k.title || 'Chief'} ${k.name}`, trait: k.trait, from: y(k.from), to: k.to == null ? null : y(k.to), years: y((k.to == null ? s.tick : k.to) - k.from),
+        how: k.how, end: k.to == null ? null : k.end, pop0: k.pop0, pop, places0: k.places0, places,
+        won: k.to == null ? (c.fieldsWon || 0) - k.won0 : k.won, lost: k.to == null ? (c.fieldsLost || 0) - k.lost0 : k.lost,
+      };
+    }),
+  };
+}
+const exilesOf = (s, c) => s.people.filter((p) => p.claim && p.claim.c === c.id);
+// a throne that looks ready to fall
+const throneWeak = (s, c) => !!(c.regent || civilOf(s, c) || gripOf(c) < 38 || (c.rulerSince > s.tick - YEAR * 1.5));
+function exilesDay(s) {
+  const live = livingClans(s);
+  for (const p of s.people) {
+    if (!p.claim) continue;
+    const c = s.clans[p.claim.c - 1], host = kp(s, p);
+    if (!live.includes(c) || host === c || p.unfree || p.outlaw || ageYears(s, p) > 65 || s.tick - p.claim.at > YEAR * EXILE_YEARS) {
+      delete p.claim;
+      continue;
+    }
+    // the host brings him home with an army, in the season for it, when the throne there is weak
+    const rel = (s.rel[relKey(host, c)] = s.rel[relKey(host, c)] || { t: 0, truce: 0, raids: 0, taken: 0 });
+    if (!isState(host) || host.regent || civilOf(s, host) || host.lord === c.id || c.lord === host.id || !throneWeak(s, c)) continue;
+    if (warBetween(s, host, c) || isAlly(s, host, c) || s.tick < rel.truce || (rel.treaty && s.tick < rel.treaty.until) || !campaignSeason(s, host)) continue;
+    if (s.wars && s.wars.some((w) => w.a === host.id)) continue;
+    const seat = seatOf(s, c), ours = realmSize(s, host)[0], theirs = realmSize(s, c)[0];
+    if (!seat || !seat.pop || ours < theirs * 0.6) continue;
+    const from = s.settlements.filter((t) => t.clan === host.id && t.pop && !t.nomad).sort((a, b) => Math.hypot(a.x - seat.x, a.y - seat.y) - Math.hypot(b.x - seat.x, b.y - seat.y))[0];
+    if (!from || Math.hypot(from.x - seat.x, from.y - seat.y) >= 90 || (!host.techs.canoes && regionAt(s, from.x, from.y) !== regionAt(s, seat.x, seat.y))) continue;
+    if (rnd(s) > 0.02 * (host.rulerTrait === 'bold' ? 1.8 : host.rulerTrait === 'cautious' ? 0.4 : 1) * (0.5 + rel.t)) continue;
+    const w = { id: (s.nextWar = (s.nextWar || 0) + 1), a: host.id, b: c.id, goal: 'throne', claimant: p.id, target: seat.id, at: s.tick, score: 0, camp: 1, lastCamp: s.tick, men0: menOf(s, host), lost: 0 };
+    (s.wars = s.wars || []).push(w);
+    const y = Math.max(1, Math.round((s.tick - p.claim.at) / YEAR)), hr = rulerOf(s, host);
+    log(s, `${host.rulerTitle || 'Chief'} ${hr.name} of the ${host.name} declared war on the ${c.name}, to bring ${p.name} home after ${y === 1 ? 'a year' : `${y} years`} in exile and make him their ruler. ${c.regent ? 'A child is on their throne' : 'Their ruler sits badly'}, and the exile has friends there still.`, 'war');
+    histMark(s, 'war', `War: the ${host.name} for the exile ${p.name}`);
+    launchWar(s, host, from, seat, rel, w);
+  }
+}
+// the exile comes home behind foreign spears, and owes them for it
+function crownExile(s, w, a, b) {
+  const p = byId(s, w.claimant), seat = s.settlements[w.target - 1], old = rulerOf(s, b);
+  if (!p || !seat || !seat.pop) return '';
+  moveCourt(s, p, seat);
+  delete p.claim;
+  b.regent = b.minorSince = null;
+  b.ruler = p.id;
+  b.rulerSince = s.tick;
+  b.rulerTrait = traitOf(s, p);
+  b.rulerTitle = titleOf(s, b, p);
+  b.usurper = p.id;
+  b.came = `came home from exile with the ${a.name}`;
+  b.reign = (b.reign || 0) + 1;
+  b.hold = 38;
+  const mine = seatOf(s, a), silver = Math.max(0, seat.chest || 0) * 0.3;
+  if (mine && silver > 0) {
+    seat.chest -= silver;
+    mine.chest = (mine.chest || 0) + silver;
+  }
+  let fate = '';
+  if (old && old !== p && ageYears(s, old) >= 16) {
+    if (goExile(s, b, old, '', true)) {
+      b.fell = 'driven into exile';
+      fate = `; ${old.name} is the exile now, at ${stOf(s, old).name}`;
+    } else b.fell = 'made to give up the rule';
+  } else if (old) b.fell = 'put aside as a child';
+  makeAlly(s, a, b, 'pact');
+  lifeAdd(s, p, 'claim', `Came home from exile with an army of the ${a.name}, and rules the ${b.name}.`);
+  histMark(s, 'rule', `${p.name} came home to rule the ${b.name}`);
+  return `${p.name} is home from exile and rules the ${b.name}, sworn to stand with the ${a.name}${silver >= 1 ? ` and ${Math.round(silver)} silver the poorer for their help` : ''}${fate}`;
 }
 
 // Belief. Each group worships its own god. People's devotion grows with shrines, temples and
@@ -3572,7 +4052,7 @@ function conflictDay(s) {
       const horde = (a.steppe && !b.steppe) || (b.steppe && !a.steppe) ? 0.04 + (s.climate && s.climate.kind !== 'wet' ? 0.04 : 0) : 0;
       let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
-      if ((a.regent || b.regent) && dt > 0) dt *= 1.3; // a child on the throne tempts the neighbours
+      if ((a.regent || b.regent || civilOf(s, a) || civilOf(s, b)) && dt > 0) dt *= 1.3; // a child on the throne, or a realm at war with itself, tempts the neighbours
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
       dt += 0.02 * (grudgeOf(rel, a) + grudgeOf(rel, b)); // old wrongs are remembered
       if (rel.treaty && s.tick < rel.treaty.until) dt *= 0.3; // a sworn peace is kept, mostly
@@ -3973,6 +4453,9 @@ function battleDone(s, r, b, near, field, ca, cb) {
       log(s, `Men now call ${gw.name} of the ${W.name} "${gw.name} of ${nm.base}", for the battle he won there.`, 'legend');
     }
   }
+  W.fieldsWon = (W.fieldsWon || 0) + 1;
+  Lc.fieldsLost = (Lc.fieldsLost || 0) + 1;
+  if (r.war) W.triumphAt = s.tick;
   const dead = b.lostA + b.lostD, taken = (b.yA || 0) + (b.yD || 0);
   log(s, `So ended ${nm.full}: the ${W.name}${gw ? ` under ${genName(s, gw)}` : ''} beat the ${Lc.name}${gl ? ` under ${genName(s, gl)}${byId(s, gl.id) === gl ? '' : ', who fell there'}` : ''}. ${dead} ${dead === 1 ? 'man' : 'men'} died${taken ? ` and ${taken} ${taken === 1 ? 'was' : 'were'} taken` : ''}.`, 'war');
   histMark(s, 'war', nm.full.charAt(0).toUpperCase() + nm.full.slice(1));
@@ -6839,7 +7322,7 @@ function heardDay(s, live) {
       for (const id in o.heard || {}) {
         const far = s.clans[id - 1];
         const news = o.heard[id] - YEAR * HEARD_HOP; // word grows stale with each telling, and dies out after a few
-        if (!far || far === c || !live.includes(far) || !(news > s.tick - YEAR * HEARD_YEARS) || (c.heard[id] || 0) >= news) continue;
+        if (!far || far === c || far.rebelOf || c.rebelOf || !live.includes(far) || !(news > s.tick - YEAR * HEARD_YEARS) || (c.heard[id] || 0) >= news) continue;
         const fresh = !heard(s, c, far);
         c.heard[id] = news;
         if (fresh && !told && c.techs.chiefdom && far.techs.chiefdom && !(c.heardOnce = c.heardOnce || {})[id]) {
@@ -6868,7 +7351,7 @@ function diplomacyDay(s) {
     if (!g) continue;
     for (const id in g) if ((g[id] *= 0.988) < 0.02) delete g[id];
   }
-  const states = live.filter((c) => c.techs.chiefdom && rulerOf(s, c));
+  const states = live.filter((c) => c.techs.chiefdom && rulerOf(s, c) && !c.rebelOf); // nobody marries into half a realm
   // alliances lapse: a marriage bond when both of the couple are dead, a sworn pact over the years
   for (const k in s.rel) {
     const rel = s.rel[k];
@@ -7074,6 +7557,7 @@ function declareWar(s, a, b, A, B, rel) {
   histMark(s, 'war', `War: the ${a.name} against the ${b.name}`);
   return w;
 }
+const kp0 = (s, id) => { const p = byId(s, id); return p ? kp(s, p) : null; };
 const menOf = (s, c) => s.settlements.reduce((n, t) => n + (t.clan === c.id && t.pop ? fighters(s, t).length : 0), 0);
 // once a day: each war goes on, or ends
 function warsDay(s) {
@@ -7082,26 +7566,32 @@ function warsDay(s) {
   for (const w of [...s.wars]) {
     const a = s.clans[w.a - 1], b = s.clans[w.b - 1];
     const end = () => s.wars.splice(s.wars.indexOf(w), 1);
+    if (w.civil) {
+      if (civilDay(s, w, a, b)) { end(); continue; }
+      w.target = (seatOf(s, b) || s.settlements[w.target - 1]).id; // the war is for wherever the ruler sits
+    }
     if (!live.has(w.a) || !live.has(w.b)) { end(); continue; }
     const t = s.settlements[w.target - 1], rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
     const years = (s.tick - w.at) / YEAR;
     // the aim is won
     const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : t && t.clan === a.id;
+    if (w.claimant && !w.civil && !w.crowned && kp0(s, w.claimant) !== a) { makePeace(s, w, a, b, 'gone'); end(); continue; } // the exile they fought for is dead or gone
     if (won) { makePeace(s, w, a, b, 'won'); end(); continue; }
     if (a.lord === b.id) { makePeace(s, w, a, b, 'beaten'); end(); continue; } // the tables turned: the attackers now pay the defenders
-    if (!t || !t.pop || t.clan === a.id) { makePeace(s, w, a, b, 'gone'); end(); continue; }
+    if (!w.civil && (!t || !t.pop || t.clan === a.id)) { makePeace(s, w, a, b, 'gone'); end(); continue; }
     const out = (s.raids || []).some((r) => !r.done && r.war === w.id);
     // beaten twice over, worn out by the years, or the men gone: they make peace
     const bled = w.men0 && w.lost > w.men0 * 0.35;
-    if (!out && (w.score <= -4 || years >= WAR_YEARS || bled)) { makePeace(s, w, a, b, w.score <= -4 ? 'beaten' : 'tired'); end(); continue; }
+    if (!out && !w.civil && (w.score <= -4 || years >= WAR_YEARS || bled)) { makePeace(s, w, a, b, w.score <= -4 ? 'beaten' : 'tired'); end(); continue; }
     // winning in the field without the aim yet: the other side asks for terms and gives it up
-    if (!out && w.score >= 4 && rnd(s) < 0.25) { makePeace(s, w, a, b, 'terms'); end(); continue; }
+    if (!out && !w.civil && w.score >= 4 && rnd(s) < 0.25) { makePeace(s, w, a, b, 'terms'); end(); continue; }
     // the defenders, having beaten the invaders in the field, carry the war into their land
-    if (!out && w.score <= -2 && isState(b) && campaignSeason(s, b) && s.tick - Math.max(w.lastCamp, w.lastCounter || 0) >= YEAR * 0.5 && rnd(s) < 0.35) {
+    // (in a civil war the ruler does not wait to be attacked)
+    if (!out && (w.score <= -2 || w.civil) && isState(b) && campaignSeason(s, b) && s.tick - Math.max(w.lastCamp, w.lastCounter || 0) >= YEAR * 0.5 && rnd(s) < 0.35) {
       const theirs = s.settlements.filter((o) => o.clan === a.id && o.pop && !o.nomad), mine = s.settlements.filter((o) => o.clan === b.id && o.pop && !o.nomad);
       let best = null, bd = 1e9;
       for (const o of theirs) for (const m of mine) {
-        const d = Math.hypot(o.x - m.x, o.y - m.y) + (o === seatOf(s, a) ? 15 : 0);
+        const d = Math.hypot(o.x - m.x, o.y - m.y) + (o === seatOf(s, a) ? (w.civil ? -25 : 15) : 0);
         if (d < bd && (b.techs.canoes || regionAt(s, o.x, o.y) === regionAt(s, m.x, m.y))) [best, bd] = [[m, o], d];
       }
       if (best && bd < 90) {
@@ -7109,7 +7599,7 @@ function warsDay(s) {
         const n0 = s.raids.length;
         launchWar(s, b, best[0], best[1], rel, w);
         const nr = s.raids.slice(n0).find((q) => q.clan === b.id && q.army);
-        if (nr) log(s, `Having beaten the ${a.name} in the field, the ${b.name} carried the war into their land.`, 'war');
+        if (nr && !w.civil) log(s, `Having beaten the ${a.name} in the field, the ${b.name} carried the war into their land.`, 'war');
         continue;
       }
     }
@@ -7135,7 +7625,8 @@ function makePeace(s, w, a, b, how) {
   if (how === 'won') what = { tin: `${t.name} and its tin are theirs now`, land: `${t.name} and its land are theirs now`, back: `${t.name} is theirs again`, border: `${t.name} is theirs now`, tribute: `the ${b.name} pay them tribute`, throne: `their claimant wears the crown of the ${b.name}` }[w.goal];
   else if (how === 'terms') {
     // beaten in the field, the other side gives up what was asked
-    if (w.goal === 'tribute' || w.goal === 'throne') {
+    if (w.claimant && kp0(s, w.claimant) === a) what = `the ${b.name}, beaten in the field, opened their gates. ${crownExile(s, w, a, b)}`;
+    else if (w.goal === 'tribute' || w.goal === 'throne') {
       b.lord = a.id;
       b.lordSince = s.tick;
       what = `the ${b.name}, beaten in the field, agreed to pay them tribute`;
@@ -7578,7 +8069,8 @@ function warWon(s, r, from, to, ca, cb, how) {
   // a town that yielded on terms is not burned or led away; one taken by storm or in battle is
   const burnt = r.terms ? 0 : burnSome(s, to, to.x, to.y, 1 + Math.floor(rnd(s) * 3));
   // the victors lead away captives, to the households of the ruler's seat
-  const took = r.terms ? 0 : takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
+  const civil = !!(r.war && (s.wars || []).some((q) => q.id === r.war && q.civil)); // nobody makes captives of his own people
+  const took = r.terms || civil ? 0 : takeCaptives(s, to, seatOf(s, ca) || from, ca, Math.min(Math.round(r.party.length / 3), Math.round(to.pop * 0.06)));
   const led = took ? ` ${took} of its people were led away as captives.` : '';
   rel.t = 0.2;
   rel.truce = s.tick + DAY * 8;
@@ -7586,7 +8078,20 @@ function warWon(s, r, from, to, ca, cb, how) {
   const others = s.settlements.filter((t) => t.clan === cb.id && t.pop && t !== to).length;
   if (ca.claims && ca.claims[to.id]) delete ca.claims[to.id]; // won back
   const war = r.war && (s.wars || []).find((q) => q.id === r.war);
-  if (war && war.goal === 'throne' && r.clan === war.a && to === seat) {
+  // a civil war is over when either side takes the other's seat (see civilDay)
+  if (war && war.civil && to === seat) {
+    war.crowned = r.clan === war.a ? 'claimant' : 'crown';
+    log(s, `${to.name}, where ${(rulerOf(s, cb) || {}).name || 'the ruler'} sat, ${how}${burnt ? `, and part of it burned` : ''}.${led}`, 'war');
+    histMark(s, 'war', `${to.name} fell in the civil war`);
+    return;
+  }
+  // an exile comes home behind his host's army
+  if (war && war.claimant && r.clan === war.a && to === seat && kp0(s, war.claimant) === ca) {
+    war.crowned = true;
+    log(s, `${to.name}, seat of the ${cb.name}, ${how}. ${crownExile(s, war, ca, cb)}.${led}`, 'war');
+    return;
+  }
+  if (war && war.goal === 'throne' && !war.claimant && r.clan === war.a && to === seat) {
     // the claimant by marriage is crowned: the two peoples are one realm
     war.crowned = true;
     const king = rulerOf(s, ca);
@@ -8462,6 +8967,10 @@ function rebellion(s, c) {
   }
   const killed = rnd(s) < 0.4;
   if (killed) die(s, r, 'wounds taken in the uprising');
+  c.fell = killed ? 'killed in an uprising' : 'overthrown by the people';
+  c.came = 'raised up by the people';
+  c.regent = c.minorSince = null;
+  c.hold = 45;
   c.ruler = leader.id;
   c.rulerSince = s.tick;
   c.rulerTrait = traitOf(s, leader);
@@ -10186,7 +10695,7 @@ function estateDay(s) {
       if (!t.holder && mine.length >= 3 && t.pop >= 20 && rnd(s) < 0.05) grantEstate(s, c, ru, t, title);
     }
     // how strong the ruler is, and whether any lord dares defy him
-    const weak = ageYears(s, ru) < 18 || s.tick - (c.rulerSince || 0) < YEAR * 2 || (seat.unrest || 0) >= 50 || (c.beatenAt && s.tick - c.beatenAt < YEAR * 3) || c.lord;
+    const weak = ageYears(s, ru) < 18 || s.tick - (c.rulerSince || 0) < YEAR * 2 || (seat.unrest || 0) >= 50 || (c.beatenAt && s.tick - c.beatenAt < YEAR * 3) || c.lord || gripOf(c) < 32;
     const kingPow = seat.pop * (weak ? 0.5 : 1) * (c.rulerTrait === 'bold' ? 1.3 : 1);
     for (const t of mine) {
       const lord = holderOf(s, t);
@@ -13772,6 +14281,7 @@ function die(s, p, cause, quiet) {
     }
   }
   maybeLegend(s, p, c, a, home);
+  if (c.ruler === p.id) c.fell = deathText(cause).replace(/^[A-Z]/, (m) => m.toLowerCase());
   lifeDeath(s, p, cause, a);
   // the house passes to the partner, or else the eldest child living in it
   for (const b of s.buildings) {
@@ -14941,6 +15451,7 @@ function economyView(s, clanId) {
           title: r ? c.rulerTitle || 'Elder' : null, name: r ? r.name : null, trait: r ? c.rulerTrait : null,
           years: r ? Math.floor((s.tick - (c.rulerSince || 0)) / YEAR) : 0, age: r ? Math.floor(ageYears(s, r)) : 0,
           house: c.house || null, reign: c.reign || 0, tribute: c.techs.chiefdom ? c.tribute || 0 : null, nobles: (c.nobles || []).length,
+          crown: crownView(s, c),
           god: godOf(s, c), piety: piety == null ? null : Math.round(piety),
           priests: s.people.filter((p) => ids.has(p.settle) && p.job === 'priest').length,
           lord: lordOf(s, c) ? lordOf(s, c).name : null, paid: c.lord && c.paid ? c.paid : null,
@@ -15118,6 +15629,7 @@ function personView(s, p) {
     job: p.outlaw ? 'Outlaw' : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? (ageYears(s, p) >= 13 && prenticeOf(s, p) ? `Apprentice ${jobName(prenticeOf(s, p), kp(s, p)).toLowerCase()}` : ageYears(s, p) >= 6 ? 'Helps the family' : 'Too young to work') : 'None yet', skill: p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
     rank: (() => {
       const c = kp(s, p);
+      if (p.claim && c.ruler !== p.id && s.clans[p.claim.c - 1]) return `In exile, claiming the rule of the ${s.clans[p.claim.c - 1].name}`;
       if (c.ruler === p.id) return c.regent ? `Young ${(c.rulerTitle || 'Chief').toLowerCase()} of the ${c.name}, ruled for by a regent` : `${c.rulerTitle || 'Elder'} of the ${c.name} (${c.rulerTrait})`;
       if (c.regent === p.id) return `Regent of the ${c.name} (${c.rulerTrait})`;
       if (p.estate && s.settlements[p.estate - 1] && s.settlements[p.estate - 1].holder === p.id) return `Lord of ${s.settlements[p.estate - 1].name}`;
@@ -15135,7 +15647,8 @@ function seatsOf(s) {
   for (const c of s.clans) {
     if (!c.ruler || !c.techs.chiefdom) continue;
     const r = byId(s, c.ruler);
-    if (r && r.settle) seats[r.settle] = c.regent ? `young ${c.rulerTitle || 'Chief'} · regent ${(regentOf(s, c) || {}).name || ''}` : c.rulerTitle || 'Chief';
+    if (r && r.settle && c.rebelOf) seats[r.settle] = `rival ${c.rulerTitle || 'Chief'} ${r.name}`;
+    else if (r && r.settle) seats[r.settle] = c.regent ? `young ${c.rulerTitle || 'Chief'} · regent ${(regentOf(s, c) || {}).name || ''}` : c.rulerTitle || 'Chief';
   }
   return seats;
 }
@@ -15408,6 +15921,9 @@ const api = {
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
   _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _warsDay: (s) => warsDay(s),
+  _raiseBanner: (s, c, p, heir) => raiseBanner(s, c, p, heir, 'a claimant'),
+  _goExile: (s, c, p) => goExile(s, c, p, `${p.name} lost his claim.`),
+  _exilesDay: (s) => exilesDay(s),
   _warOf: (s, w, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 }), w),
   _war: (s, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _collapse: (s, c) => { const mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad); return collapse(s, c, mine, seatOf(s, c), ["climate", "hunger", "unrest"]); },

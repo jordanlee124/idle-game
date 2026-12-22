@@ -9,10 +9,22 @@ const pop = {};
 // the player's own people: once other bands share the land from the start, they are not counted
 const mine = () => s.people.filter((p) => { const t = s.settlements[p.settle - 1]; const c = t && s.clans[t.clan - 1]; return !(c && c.stranger); }).length;
 let settled = null;
+if (process.env.STRIDE) S.setStride(+process.env.STRIDE); // long runs: the coarser steps used when catching up
+// what became of rulers, counted from the chronicle
+const RULE = { succession: / succeeded as .* of the /, child: /, a child of .* succeeded as /, quarrel: / quarrelled over who should lead/, civil: /^Civil war among /, civilClaimant: /The civil war .*rules the whole realm|who had fought for the rule/, civilCrown: /The civil war .* towns came back/, civilSplit: /the realm of the .* stays divided/, exile: / to the court of | got away to /, bought: / bought him off with /, exileWar: / to bring .* home after /, exileHome: /is home from exile and rules/, recalled: / in exile there, to come back/, overthrown: / rose against .* now leads the /, brokeAway: / broke away| went their own way|become a people of their own/, war: / declared war on /, union: /now one realm/ };
+const rule = {};
+let lastLine = null;
+function readLog() {
+  const fresh = [];
+  for (let i = s.log.length - 1; i >= 0 && s.log[i] !== lastLine; i--) fresh.push(s.log[i].text);
+  lastLine = s.log[s.log.length - 1];
+  for (const t of fresh) for (const k in RULE) if (RULE[k].test(t)) rule[k] = (rule[k] || 0) + 1;
+}
 const t0 = Date.now();
-for (let i = 0; i < H * HOUR; i++) {
+for (let i = 0; s.tick < H * HOUR; i++) {
   S.step(s);
-  if (settled === null && s.settlements[0] && s.settlements[0].nomad === false) settled = +(i / HOUR).toFixed(1);
+  if (Math.floor(s.tick / 240) !== Math.floor((s.tick - 1) / 240) || process.env.STRIDE) readLog();
+  if (settled === null && s.settlements[0] && s.settlements[0].nomad === false) settled = +(s.tick / HOUR).toFixed(1);
   if (s.tick % HOUR === 0) pop[s.tick / HOUR] = mine();
 }
 const civ = s.buildings.filter((b) => b.type && b.type !== 'hut');
@@ -21,5 +33,6 @@ console.log(JSON.stringify({
   places: s.settlements.filter((t) => t.pop).length, groups: s.clans.filter((c) => s.settlements.some((t) => t.pop && t.clan === c.id)).length,
   huts: s.buildings.filter((b) => b.built && (!b.type || b.type === 'hut')).length, civics: civ.filter((b) => b.built).length,
   techs: Math.max(0, ...s.clans.map((c) => Object.keys(c.techs || {}).length)),
+  rule,
   msPerTick: +((Date.now() - t0) / (H * HOUR)).toFixed(3),
 }));
