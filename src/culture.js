@@ -315,7 +315,10 @@ module.exports = (K) => {
     const fit = places.filter((t) => t.pop >= 14 && !t.nomad && !t.steppe && !t.outbreak && count(t) < (t.pop >= 60 ? 4 : 2));
     const st = fit.find((t) => t.name === e.at) || (e.k === 'home' ? null : fit.find((t) => t === seatOf(s, c)) || fit.sort((a, b) => b.pop - a.pop)[0]);
     if (!st) return;
-    const mk = e.k === 'ruler' || (carve && e.who && st.pop >= 40) ? 'statue' : c.techs.masonry && c.techs.mathematics && st.pop >= 60 && MON[e.k] >= 3 ? 'column' : c.techs.masonry || c.techs.copper ? 'stone' : c.techs.woodworking && hash(c.id, 72, s.seed) < 0.55 ? 'post' : 'cairn';
+    // carving in stone wants masons; a place with none piles up a cairn or carves a post
+    const masons = s.people.some((p) => p.settle === st.id && p.job === 'builder');
+    if (!masons && e.k === 'ruler') return;
+    const mk = !masons ? (c.techs.woodworking && hash(c.id, 72, s.seed) < 0.55 ? 'post' : 'cairn') : e.k === 'ruler' || (carve && e.who && st.pop >= 40) ? 'statue' : c.techs.masonry && c.techs.mathematics && st.pop >= 60 && MON[e.k] >= 3 ? 'column' : c.techs.masonry || c.techs.copper ? 'stone' : c.techs.woodworking && hash(c.id, 72, s.seed) < 0.55 ? 'post' : 'cairn';
     const spot = civicSite(s, st, mk === 'statue' || mk === 'column' ? 'memorial' : 'mound');
     if (!spot) return;
     c.raisedAt = s.tick;
@@ -339,7 +342,11 @@ module.exports = (K) => {
     const gone = new Set();
     for (const st of s.settlements) st.mems = 0;
     for (const b of s.buildings) {
-      if (b.type !== 'memorial' || !b.built || !b.mem) continue;
+      if (b.type !== 'memorial' || !b.mem) continue;
+      if (!b.built) {
+        if (b.idle > 24) gone.add(b.id); // six years with nobody working on it: given up
+        continue;
+      }
       const st = s.settlements[b.settle - 1], here = st && st.pop ? clanOfSt(s, st) : null, m = b.mem, age = (s.tick - (b.raised || s.tick)) / YEAR;
       const kin = here && folkOfClan(here) === m.folk;
       if (st && here && !b.down) st.mems++;
