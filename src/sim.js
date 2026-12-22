@@ -2130,6 +2130,11 @@ function marketJobs(s, st, c, adults, want, have, give) {
     const p = adults.filter((q) => q.job !== 'healer' && q.job !== 'priest').sort((a, b) => fitOf('builder', b, c) - fitOf('builder', a, c) || (a.income || 0) - (b.income || 0))[0];
     if (p) enter(p, 'builder');
   }
+  // and every village has someone who knows the herbs, paid well or not: beside her other work, as it always was
+  if (open('healer') && cap.healer > 0 && !(have.healer > 0)) {
+    const p = adults.filter((q) => q.job !== 'builder' && q.job !== 'priest' && !q.unfree).sort((a, b) => fitOf('healer', b, c) - fitOf('healer', a, c) || (a.income || 0) - (b.income || 0) || a.id - b.id)[0];
+    if (p) enter(p, 'healer');
+  }
   // priests and healers beyond what the shrines and the sick need go back to other work
   for (const j of ['priest', 'healer', 'trader', 'builder', 'toolmaker', 'tailor', 'potter', 'miner']) {
     if (cap[j] == null) continue;
@@ -2162,6 +2167,7 @@ function marketJobs(s, st, c, adults, want, have, give) {
   const poorest = adults.filter((p) => p.job).sort((a, b) => (a.income || 0) - (b.income || 0));
   for (const p of poorest) {
     if (moves <= 0) break;
+    if (p.job === 'healer' && (have.healer || 0) <= 1) continue; // the only one here who knows the herbs
     const b = best(p.job, p);
     if (!b) continue;
     // it must pay clearly more than the trade they know (skill counts for something)
@@ -7890,7 +7896,7 @@ function gatesDay(s) {
     if (!near) continue;
     const was = gatesShut(s, st);
     st.gatesUntil = s.tick + DAY + 2; // still shut at the next daily check, so one line per closing
-    if (!was) log(s, `${st.name} shut its gates against ${DISEASES[near.outbreak.k].name} in ${near.name}. Carts and traders are turned away, nobody comes in without a reason, and bread is dear inside the walls.`, 'hurt');
+    if (!was && (isMine(c) || illTold(s, st, near.outbreak.k))) log(s, `${st.name} shut its gates against ${DISEASES[near.outbreak.k].name} in ${near.name}. Carts and traders are turned away, nobody comes in without a reason, and bread is dear inside the walls.`, 'hurt');
   }
 }
 // the rich of a stricken town flee to the country, and some of them carry the sickness
@@ -7911,7 +7917,7 @@ function richFlee(s, o, k) {
     n++;
   }
   const carried = rnd(s) < 0.35 && !(to.immuneTo && to.immuneTo[k] > s.tick) && !(to.endemic && to.endemic[k]);
-  log(s, `As ${DISEASES[k].name} broke out in ${o.name}, ${flee[0].name} and the other rich households, ${n} people, fled to ${to.name} in the country${carried ? ', and brought the sickness with them' : ''}.`, 'hurt');
+  if (illTold(s, o, k)) log(s, `As ${DISEASES[k].name} broke out in ${o.name}, ${flee[0].name} and the other rich households, ${n} people, fled to ${to.name} in the country${carried ? ', and brought the sickness with them' : ''}.`, 'hurt');
   if (carried && !to.outbreak) startOutbreak(s, to, k, o);
 }
 const DISEASES = {
@@ -7939,6 +7945,9 @@ function sanitation(s, st, c) {
 const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}));
 // is a sickness loose anywhere in the world (an outbreak, or living in a city)?
 const looseAnywhere = (s, k) => s.settlements.some((t) => t.pop && ((t.outbreak && t.outbreak.k === k) || (t.endemic && t.endemic[k])));
+// in a busy world every cough in every village would bury the rest of the chronicle: one's own people's
+// serious sicknesses are told from the start, other peoples' only when they are a terror, or have killed many
+const illTold = (s, st, k) => s.people.length < BUSY_WORLD || DISEASES[k].lethal >= (isMine(clanOfSt(s, st)) ? 0.05 : 0.15);
 function startOutbreak(s, o, k, from) {
   const c = clanOfSt(s, o), d = DISEASES[k];
   if (d.lethal >= 0.05 && o.pop >= 30 && !o.nomad) richFlee(s, o, k);
@@ -7947,7 +7956,7 @@ function startOutbreak(s, o, k, from) {
   if (!fresh) metOf(s, c)[k] = s.tick;
   if (from) {
     const other = from.clan !== o.clan;
-    log(s, fresh && other ? `Travellers from ${from.name} brought ${d.name} to ${o.name}. Nobody among the ${c.name} has ever had it.` : `${cap1(d.name)} spread from ${from.name} to ${o.name}.`, 'hurt');
+    if (fresh || illTold(s, o, k)) log(s, fresh && other ? `Travellers from ${from.name} brought ${d.name} to ${o.name}. Nobody among the ${c.name} has ever had it.` : `${cap1(d.name)} spread from ${from.name} to ${o.name}.`, 'hurt');
     if (fresh && other) histMark(s, 'plague', `${cap1(d.name)} reached the ${c.name}`);
   }
 }
@@ -8074,7 +8083,7 @@ function sicknessDay(s) {
           (st.endemic = st.endemic || {})[ob.k] = s.tick;
           log(s, `${end} But it has not gone: ${st.name} is big enough that there is always someone who has not had it yet, so it lingers and comes back for each new crop of children.`, 'hurt');
         } else {
-          log(s, end, 'hurt');
+          if (illTold(s, st, ob.k) || ob.dead >= (isMine(c) ? 1 : 4)) log(s, end, 'hurt');
           st.immuneTo = st.immuneTo || {};
           st.immuneTo[ob.k] = s.tick + YEAR * 2; // the survivors will not catch it again soon
         }
@@ -8109,7 +8118,7 @@ function sicknessDay(s) {
           log(s, `A new sickness, ${d.name}, has come out of the ${d.herd} kept at ${st.name}. Nobody has seen it before.`, 'hurt');
           histMark(s, 'plague', `${cap1(d.name)} came out of the herds at ${st.name}`);
         } else {
-          log(s, `${cap1(d.name)} broke out in ${st.name}.${d.rats ? ' It came with the rats in the grain off the boats and caravans.' : ''}`, 'hurt');
+          if (illTold(s, st, k)) log(s, `${cap1(d.name)} broke out in ${st.name}.${d.rats ? ' It came with the rats in the grain off the boats and caravans.' : ''}`, 'hurt');
           if (d.trade || d.rats) histMark(s, 'plague', `${cap1(d.name)} broke out in ${st.name}`);
         }
         break;
