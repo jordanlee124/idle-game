@@ -273,25 +273,32 @@ const History = (() => {
       box.appendChild(r);
     }
   }
-  // goals reached (dated where they were reached in play) and the next one in each line
+  // every goal by kind: those reached, with the day and what the world was like then, and the next in each line
   function miles() {
     const box = $('hMiles'), M = data.miles;
     box.innerHTML = '';
     if (!M) return;
-    $('hMileCount').textContent = `· ${M.done.length} of ${M.total} reached`;
-    if (M.done.length) {
-      const d = document.createElement('div');
-      d.className = 'done';
-      for (const m of M.done) {
-        const c = document.createElement('span');
-        c.textContent = `★ ${m.name}`;
-        if (m.day) c.title = `Day ${m.day.toLocaleString()}`;
-        else c.className = 'old';
-        d.appendChild(c);
+    $('hMileCount').textContent = `· ${M.done.length} of ${M.total} reached · times are at 1× speed, going by the last few weeks`;
+    for (const name of [...new Set(M.done.concat(M.next).map((m) => m.group))].sort((a, b) => GROUPS.indexOf(a) - GROUPS.indexOf(b))) {
+      const g = el('div', 'grp');
+      g.appendChild(el('h4', null, name));
+      for (const m of M.done.filter((q) => q.group === name)) {
+        const r = el('div', m.day ? 'got' : 'got old');
+        r.append(el('b', null, `★ ${m.name}`), el('span', null, m.year ? `Year ${m.year.toLocaleString()}` : 'Before records'));
+        if (m.then) r.append(el('small', null, thenLine(m.then)));
+        r.title = `${m.say[0].toUpperCase() + m.say.slice(1)}${m.day ? ` · day ${m.day.toLocaleString()}` : ''}`;
+        g.appendChild(r);
       }
-      box.appendChild(d);
+      for (const m of M.next.filter((q) => q.group === name)) g.appendChild(goalRow(m));
+      box.appendChild(g);
     }
-    for (const g of M.next) box.appendChild(goalRow(g));
+  }
+  const GROUPS = ['People', 'Places', 'Learning', 'Rule and peace', 'Faith and memory'];
+  function thenLine(t) {
+    const bits = [`${t.pop.toLocaleString()} people in ${t.places} place${t.places === 1 ? '' : 's'}`, `${t.age} age`];
+    if (t.top) bits.push(`largest ${t.top[0]}, ${t.top[1]}`);
+    if (t.ruler) bits.push(`under ${t.ruler}`);
+    return bits.join(' · ');
   }
   function draw() {
     if (!data || $('hist').classList.contains('hidden')) return;
@@ -310,9 +317,9 @@ const History = (() => {
     miles();
     legends();
   }
-  function open() {
+  function open(at) {
     $('hist').classList.remove('hidden');
-    refresh();
+    refresh().then(() => at === 'miles' && $('hMileHead').scrollIntoView());
     clearInterval(timer);
     timer = setInterval(refresh, 10000);
   }
