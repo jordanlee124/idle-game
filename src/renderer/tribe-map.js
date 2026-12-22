@@ -6546,7 +6546,10 @@ const TribeMap = (() => {
       for (const o of berths.values()) sc -= Math.max(0, 1.9 - Math.hypot(o.x - bx, o.y - by)) * 3.5;
       for (const L of landings.values()) {
         if (L.none || Math.hypot(L.x - bx, L.y - by) > 9) continue;
-        for (const m of L.moored) sc -= Math.max(0, 1.6 - Math.hypot(m.x - bx, m.y - by)) * 2;
+        for (const m of L.moored) {
+          const R = BoatArt.KIND[m.kind], ux = Math.cos(m.a) * R.len * 0.45, uy = Math.sin(m.a) * R.len * 0.45;
+          sc -= Math.max(0, R.beam / 2 + 0.95 - segDistXY(bx, by, m.x - ux, m.y - uy, m.x + ux, m.y + uy)) * 5;
+        }
         for (const J of L.jetties) sc -= Math.max(0, 1.3 - segDistXY(bx, by, J.x, J.y, J.x + Math.cos(J.a) * J.len, J.y + Math.sin(J.a) * J.len)) * 3;
       }
       if (sc > bs) {
