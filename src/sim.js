@@ -8271,6 +8271,25 @@ function careDay(s) {
   }
   curesDay(s);
 }
+const dryAt = (s, x, y) => inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER;
+// where the sick lie: on a pallet by the door, in the light and air, one beside another; by the hearth in winter
+function bedSpot(s, p, st) {
+  const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
+  if (!h) {
+    const at = homeSpot(s, p);
+    return { tx: at.x, ty: at.y };
+  }
+  const x = h.x + 0.5, y = h.y + 0.5;
+  if (seasonOf(s) === 3) return { tx: x, ty: y };
+  const row = Math.max(0, (st.beds || []).filter((id) => { const q = byId(s, id); return q && q.home === p.home; }).indexOf(p.id));
+  const by = y + 0.8 + 0.6 * Math.min(row, 3);
+  return dryAt(s, x, by) ? { tx: x, ty: by } : { tx: x, ty: y };
+}
+// and where someone stands to tend them: at one side, a healer at the other
+function bedside(s, q, side) {
+  const x = q.x + side * 0.85;
+  return isAbed(q) && dryAt(s, x, q.y) ? [x, q.y] : [q.x, q.y];
+}
 // the next bed a carer should be at: of those they mind, the one longest left
 function bedOf(s, p, st) {
   const mine = (st.beds || []).map((id) => byId(s, id)).filter((q) => q && q.sick && q.sick.by === p.id && isAbed(q) && q.settle === p.settle);
@@ -10835,8 +10854,7 @@ function decide(s, p) {
   }
   // the very sick lie abed and work at nothing
   if (isAbed(p) && (age >= 6 || p.sick.abed)) {
-    const h = homeSpot(s, p), y = p.home && seasonOf(s) !== 3 ? h.y + 0.75 : h.y; // a pallet by the door, in the light and air; by the hearth in winter
-    return { type: 'socialize', tx: h.x, ty: inMap(Math.floor(h.x), Math.floor(y)) && s.tiles[idx(Math.floor(h.x), Math.floor(y))] !== T.WATER ? y : h.y, t: 60, abed: true };
+    return { type: 'socialize', ...bedSpot(s, p, st), t: 60, abed: true };
   }
   // the healer goes round the beds first, even before their own
   if (p.job === 'healer' && st.beds) {
@@ -11613,7 +11631,7 @@ function act(s, p, task) {
     case 'nurse': {
       const q = byId(s, task.who);
       if (!q || !isAbed(q) || q.settle !== p.settle) return true;
-      if (!walk(s, p, q.x, q.y)) return false;
+      if (!walk(s, p, ...bedside(s, q, 1))) return false;
       task.work = (task.work || 0) + STRIDE;
       q.sick.nursed = (q.sick.nursed || 0) + STRIDE;
       p.tendedAt = s.tick;
@@ -11630,7 +11648,7 @@ function act(s, p, task) {
     case 'heal': {
       const q = byId(s, task.who);
       if (!q || (q.health >= 95 && !(q.sick && q.sick.turn) && !(q.hurt && !q.hurt.dressed && q.hurt.until > s.tick))) return true;
-      if (!walk(s, p, q.x, q.y)) return false;
+      if (!walk(s, p, ...bedside(s, q, -1))) return false;
       task.work = (task.work || 0) + STRIDE;
       if (task.work < 10 * workMul(s, kx, p)) return false;
       if (!(q.sick && q.sick.fatal)) q.health = Math.min(100, q.health + 12 * fxOf(kx).heal); // some cannot be saved

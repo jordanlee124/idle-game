@@ -104,7 +104,7 @@ const Economy = (() => {
       p.appendChild(el('b', 'e-short', `${cap(o.name)} in ${o.place}. `));
       p.appendChild(document.createTextNode([
         o.from ? `It came from ${o.from}.` : o.first ? `${o.first} was the first to fall ill.` : '',
-        `${o.cases} ${o.cases === 1 ? 'person has' : 'people have'} caught it, ${o.ill} ${o.ill === 1 ? 'is' : 'are'} ill now, and ${o.dead} died.`,
+        `${o.cases} ${o.cases === 1 ? 'person has' : 'people have'} caught it, ${o.ill} ${o.ill === 1 ? 'is' : 'are'} ill now, and ${o.dead ? `${o.dead} ${o.dead === 1 ? 'has' : 'have'} died` : 'nobody has died'}.`,
         o.abed ? `${o.abed} lie${o.abed === 1 ? 's' : ''} in bed: ${o.alone ? `${o.alone} with nobody to nurse them` : 'all with someone beside them'}, ${o.seen} seen by a healer.` : '',
       ].filter(Boolean).join(' ')));
       s.appendChild(p);
