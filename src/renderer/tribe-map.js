@@ -4774,7 +4774,7 @@ const TribeMap = (() => {
   // from afar: a red ring round the place, and the besiegers' tents dotted along it
   function drawSieges(s, t) {
     for (const g of snap.sieges || []) {
-      const [x, y, r, day, aa, , stores, name, clan] = g, px = sx(x), py = sy(y), R = Math.max(14, r * s);
+      const [x, y, r, , aa, , , , clan] = g, px = sx(x), py = sy(y), R = Math.max(24, r * s); // wide enough to go round the drawn town
       ctx.strokeStyle = 'rgba(220,50,40,0.85)';
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 5]);
@@ -4788,9 +4788,8 @@ const TribeMap = (() => {
         const a = ((k + 0.5 * h(k, 7)) / 12) * Math.PI * 2, d = R + z * (0.75 + 0.5 * h(k, 9));
         WarArt.stamp(ctx, WarArt.tent(k ? 'ridge' : 'pavilion', k, a, A, snowNow, z * dpr), px + Math.cos(a) * d, py + Math.sin(a) * d, z);
       }
-      if (s < CLOSE * 0.6) WarArt.standard(ctx, px + R * 0.72, py - R * 0.72, Math.max(20, s * 2.6), A, t, x);
+      if (s < CLOSE * 0.6) WarArt.standard(ctx, px - R * 0.72, py - R * 0.72, Math.max(20, s * 2.6), A, t, x);
       if (aa != null) circle(px + Math.cos(aa) * R, py + Math.sin(aa) * R, 6 + 2 * Math.sin(t * 8), 'rgba(255,90,40,0.75)'); // they storm the walls here
-      if (name) warLabel(`Siege of ${name}, day ${day}, stores ${Math.round(stores * 100)}%`, px, py - R - Math.max(20, z * 1.9), 12, '#ffd0b0');
     }
   }
   // A battle on the ground: two lines in their peoples' colours, the dust and glint of the press where
@@ -4957,7 +4956,7 @@ const TribeMap = (() => {
   // the wars going on, far out: a dark red line from the attackers' seat to what they want, and what it is
   const AIM_LABEL = { tin: 'for its tin', land: 'for its land', back: 'to win it back', tribute: 'for tribute', throne: 'for the throne', border: 'for the borderland' };
   function drawWarAims(s, t) {
-    for (const [ca, cb, goal, , name, tx, ty, , , ax, ay] of snap.wars || []) {
+    for (const [, , , , , tx, ty, , , ax, ay] of snap.wars || []) {
       const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty);
       ctx.strokeStyle = 'rgba(140,30,24,0.75)';
       ctx.lineWidth = 2;
@@ -4967,15 +4966,6 @@ const TribeMap = (() => {
       ctx.lineTo(x2, y2);
       ctx.stroke();
       ctx.setLineDash([]);
-      // crossed swords over the prize
-      ctx.font = '700 13px Segoe UI, sans-serif';
-      ctx.textAlign = 'center';
-      const lbl = `⚔ ${(snap.clans[ca - 1] || {}).name} against ${(snap.clans[cb - 1] || {}).name}, ${AIM_LABEL[goal]}`;
-      const lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 6;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillText(lbl, lx + 1, ly + 1);
-      ctx.fillStyle = '#f4c0a8';
-      ctx.fillText(lbl, lx, ly);
     }
   }
   // the fields of famous battles: crossed swords and the battle's name, fading over the generations
@@ -5087,6 +5077,7 @@ const TribeMap = (() => {
       }
     }
     ctx.restore();
+    if (!close) drawNotes();
   }
 
   // Homes are drawn shape by shape (walls, roof courses, snow), the largest steady cost of a frame in town.
@@ -9027,65 +9018,46 @@ const TribeMap = (() => {
   }
 
   // Territories split the land: a spot belongs to the settlement it lies deepest inside
-  // (reach minus distance), so neighbours share a border instead of overlapping.
-  const TERR_PX = 3;
-  let terr = null, terrKey = '', terrAt = 0;
+  // (reach minus distance), so neighbours share a border instead of overlapping. The places of one people
+  // make one land; its border is a smooth line (see FarArt.borders), red against a people it is at war with.
+  let terr = null, terrKey = '', terrAt = 0, lands = null, landsVer = 0, reachWob = null;
   function buildTerritories() {
-    const key = snap.settlements.map((t) => `${t.x},${t.y},${t.pop},${t.clan}`).join(';');
-    if (terr && (key === terrKey || performance.now() - terrAt < 2000)) return;
+    const reach = (t) => Math.round(radiusOf(t) * 2) / 2; // in half tiles, so a birth or two doesn't move the border
+    const live = snap.settlements.filter((t) => t.pop).map((t) => ({ x: t.x, y: t.y, r: reach(t), clan: t.clan }));
+    const foes = new Set((snap.wars || []).flatMap(([a, b]) => [`${a},${b}`, `${b},${a}`]));
+    const key = live.map((t) => `${t.x},${t.y},${t.r},${t.clan}`).join(';') + '|' + [...foes].join(';');
+    if (terr && (key === terrKey || performance.now() - terrAt < 4000)) return;
     terrKey = key;
     terrAt = performance.now();
-    const live = snap.settlements.filter((t) => t.pop).map((t) => ({ st: t, r: radiusOf(t), rgb: hexRgb(clanColor(t.clan)) }));
-    const w = world.W * TERR_PX, hh = world.H * TERR_PX;
-    if (!terr) {
+    landsVer++;
+    // out on wide water, not on a river or a pond
+    const open = (x, y) => {
+      let wet = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) wet += isWater(Math.floor(x) + dx, Math.floor(y) + dy);
+      return wet > 14;
+    };
+    // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
+    const wob = (x, y) => 1 + (vnoise(x * 0.14, y * 0.14, 301) - 0.5) * 0.35;
+    if (!reachWob) reachWob = FarArt.samples(world.W, world.H);
+    lands = FarArt.borders(world.W, world.H, live, wob, reachWob, (a, b) => foes.has(`${a},${b}`), open);
+    const { w, h: hh, Q, c1, depth } = lands;
+    if (!terr || terr.width !== w || terr.height !== hh) {
       terr = document.createElement('canvas');
       terr.width = w;
       terr.height = hh;
     }
-    const g = terr.getContext('2d');
-    const img = g.createImageData(w, hh), d = img.data;
-    const own = new Int16Array(w * hh).fill(-1), deep = new Float32Array(w * hh);
-    for (let k = 0; k < live.length; k++) {
-      const { st, r } = live[k];
-      const x0 = Math.max(0, Math.floor((st.x - r) * TERR_PX)), x1 = Math.min(w - 1, Math.ceil((st.x + r) * TERR_PX));
-      const y0 = Math.max(0, Math.floor((st.y - r) * TERR_PX)), y1 = Math.min(hh - 1, Math.ceil((st.y + r) * TERR_PX));
-      for (let py = y0; py <= y1; py++)
-        for (let px = x0; px <= x1; px++) {
-          const fx = (px + 0.5) / TERR_PX, fy = (py + 0.5) / TERR_PX;
-          // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
-          const wob = 1 + (vnoise(fx * 0.14, fy * 0.14, 301) - 0.5) * 0.35;
-          const depth = r * wob - Math.hypot(fx - st.x, fy - st.y);
-          if (depth <= 0) continue;
-          const i = py * w + px, cur = own[i];
-          if (cur >= 0) {
-            const o = live[cur];
-            if (o.r * wob - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
-          }
-          own[i] = k;
-          deep[i] = depth;
-        }
+    const g = terr.getContext('2d'), img = g.createImageData(w, hh), d = img.data, rgb = new Map();
+    for (let py = 0; py < hh; py++) for (let px = 0; px < w; px++) {
+      const i = py * w + px, deep = c1[i] ? depth(i) : 0;
+      if (deep <= 0) continue;
+      let c = rgb.get(c1[i]);
+      if (!c) rgb.set(c1[i], (c = hexRgb(clanColor(c1[i]))));
+      d[i * 4] = c[0];
+      d[i * 4 + 1] = c[1];
+      d[i * 4 + 2] = c[2];
+      // a band of colour inside the border, fading towards the middle, rather than a flat patch; none on the water
+      if (!isWater(Math.floor(px / Q), Math.floor(py / Q))) d[i * 4 + 3] = 255 * (0.07 + 0.3 * Math.exp(-deep / 1.7));
     }
-    for (let py = 0; py < hh; py++)
-      for (let px = 0; px < w; px++) {
-        const i = py * w + px, k = own[i];
-        if (k < 0) continue;
-        const c = live[k].rgb;
-        let edge = 0;
-        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = px + a, ny = py + b;
-          const n = nx < 0 || ny < 0 || nx >= w || ny >= hh ? -1 : own[ny * w + nx];
-          if (n === k) continue;
-          // between two places of one people only a faint seam; a hard line only against another people or the wild
-          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.12 : n >= 0 ? 0.85 : 0.6);
-        }
-        d[i * 4] = c[0];
-        d[i * 4 + 1] = c[1];
-        d[i * 4 + 2] = c[2];
-        const wet = world.tiles[Math.floor(py / TERR_PX) * world.W + Math.floor(px / TERR_PX)] === T.WATER;
-        // a band of colour inside the border, fading towards the middle, rather than a flat disc
-        const band = 0.04 + 0.14 * Math.max(0, 1 - deep[i] / 2.5);
-        d[i * 4 + 3] = Math.round(255 * Math.max(edge * (wet ? 0.5 : 1), wet ? 0.03 : band));
-      }
     g.putImageData(img, 0, 0);
   }
   function hexRgb(hex) {
@@ -9097,48 +9069,29 @@ const TribeMap = (() => {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(terr, sx(0), sy(0), world.W * s, world.H * s);
+    const half = 0.5 / lands.Q;
+    ctx.drawImage(terr, sx(-half), sy(-half), (lands.w / lands.Q) * s, (lands.h / lands.Q) * s);
+    // the lines themselves, a steady width on the screen whatever the zoom
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    const px = 1 / s, thick = s > 6 ? 1.25 : 1;
+    const each = (kind, wide, a, col) => {
+      ctx.lineWidth = wide * thick * px;
+      ctx.globalAlpha = alpha * a;
+      for (const l of lands.lines) if (l.paths[kind]) {
+        ctx.strokeStyle = col || clanColor(l.clan);
+        ctx.stroke(l.paths[kind]);
+      }
+    };
+    each(0, 2.6, 0.3, '#1a140c');
+    each(1, 3.4, 0.5, '#1a140c');
+    each(2, 6, 0.4, '#e0301e');
+    each(2, 3.4, 0.6, '#3a0a06');
+    each(0, 1.2, 0.75);
+    each(1, 1.7, 1);
+    each(2, 1.7, 1);
     ctx.restore();
-  }
-
-  function drawSettlementIcon(st, x, y, size, color) {
-    const tier = TIER_ICON[st.tier];
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.beginPath();
-    ctx.arc(x + 1, y + 1, size * 0.75, 0, Math.PI * 2);
-    ctx.fill();
-    if (tier === 0) {
-      ctx.strokeStyle = '#8a8070';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(x - size / 2, y - size / 2);
-      ctx.lineTo(x + size / 2, y + size / 2);
-      ctx.moveTo(x + size / 2, y - size / 2);
-      ctx.lineTo(x - size / 2, y + size / 2);
-      ctx.stroke();
-      return;
-    }
-    ctx.fillStyle = '#2a241c';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, size * 0.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = color;
-    // little roofs: one per tier
-    for (let k = 0; k < tier; k++) {
-      const a = (k / tier) * Math.PI * 2 - Math.PI / 2;
-      const off = tier === 1 ? 0 : size * 0.3;
-      const hx = x + Math.cos(a) * off, hy = y + Math.sin(a) * off + size * 0.1;
-      const r = size * (tier === 1 ? 0.35 : 0.22);
-      ctx.beginPath();
-      ctx.moveTo(hx - r, hy + r * 0.6);
-      ctx.lineTo(hx, hy - r);
-      ctx.lineTo(hx + r, hy + r * 0.6);
-      ctx.closePath();
-      ctx.fill();
-    }
   }
 
   // a small gold crown, centred on (x, y)
@@ -9161,65 +9114,189 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  const nameRoom = FarArt.room();
+  let labelBoxes = [], farNotes = [], panels = [], panelsAt = 0;
+  // the game's own panels lying over the map (the season, a person's card and so on): nothing is written under them
+  function panelBoxes() {
+    const now = performance.now();
+    if (now - panelsAt > 400) {
+      panelsAt = now;
+      const m = canvas.getBoundingClientRect();
+      panels = [...canvas.parentElement.children].filter((e) => e.tagName !== 'CANVAS').map((e) => e.getBoundingClientRect())
+        .filter((b) => b.width > 0 && b.height > 0).map((b) => [b.left - m.left - 4, b.top - m.top - 4, b.right - m.left + 4, b.bottom - m.top + 4]);
+    }
+    return panels.map((b) => b.slice());
+  }
+  const placeFont = (st) => (st.pop ? { city: '700 13px', town: '600 12.5px' }[st.tier] || '600 11.5px' : 'italic 500 11px') + ' Segoe UI, sans-serif';
+  // The places by name. From far off each is a little drawn town on its people's colour; nearer, where the houses
+  // themselves can be seen, a shield and the name beside them. Names take whichever side of the place has room,
+  // the biggest first; one that finds none is left out until you zoom in.
   function drawLabels(s, alpha, world) {
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.textAlign = 'center';
-    labelBoxes = world ? [legendBox()] : [];
-    // the biggest places are named first; a smaller place whose name would sit on top of one already
-    // written keeps its mark but loses its name (zoom in to read it)
-    const order = snap.settlements.slice().sort((a, b) => (TIER_ICON[b.tier] || 0) - (TIER_ICON[a.tier] || 0) || b.pop - a.pop);
-    for (const st of order) {
-      if (world && st.tier === 'camp' && !st.nomad) continue;
-      const x = sx(st.x), y = sy(st.y);
-      if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
-      const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
-      const rich = st.woe && st.woe.rich;
+    labelBoxes = panelBoxes();
+    labelBoxes.push([0, H - 26, 290, H]); // the hint in the corner
+    if (world) labelBoxes.push(legendBox());
+    nameRoom.start(labelBoxes);
+    const order = snap.settlements.filter((st) => !(world && st.tier === 'camp' && !st.nomad))
+      .map((st) => ({ st, x: sx(st.x), y: sy(st.y) })).filter((o) => o.x > -80 && o.y > -60 && o.x < W + 80 && o.y < H + 60)
+      .sort((a, b) => (TIER_ICON[b.st.tier] || 0) - (TIER_ICON[a.st.tier] || 0) || b.st.pop - a.st.pop || a.st.id - b.st.id);
+    if (world) drawFarPlaces(order, s, alpha);
+    else drawNearPlaces(order, s, alpha);
+    ctx.restore();
+  }
+  function drawFarPlaces(order, s, alpha) {
+    const t = performance.now() / 1000, snow = snowNow > 0.6 ? 1 : snowNow > 0.25 ? 0.5 : 0;
+    for (const o of order) {
+      const { st } = o;
+      o.pic = FarArt.place({ tier: st.tier, style: st.style, color: clanColor(st.clan), walled: st.wall && st.wall.f >= 0.5 ? (st.style === 'stone' ? 2 : 1) : 0, steppe: st.steppe, snow, night: !!snap.night }, dpr);
+    }
+    // places too close together step apart a little, the smaller giving way
+    for (let pass = 0; pass < 3; pass++) for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) {
+      const a = order[i], b = order[j], dx = b.x - a.x, dy = b.y - a.y, need = (a.pic.half + b.pic.half) * 0.82, d = Math.hypot(dx, dy * 1.5) || 1;
+      if (d >= need) continue;
+      const push = Math.min(4, (need - d) * 0.6);
+      b.x += (dx / d) * push || push;
+      b.y += (dy / d) * push;
+    }
+    for (const o of order) {
+      const { st, x, y, pic } = o;
+      labelBoxes.push([x - pic.half, y - pic.up - (st.seat ? 11 : 0), x + pic.half, y + pic.down]);
+      o.marks = woeMarks(st);
+      o.mx = x + pic.half * 0.85;
+      o.my = y - pic.up * 0.62;
+      if (o.marks.length) labelBoxes.push([o.mx - 7, o.my - 8, o.mx + 7 + (o.marks.length - 1) * 13, o.my + 8]);
+    }
+    // where the places' own names would like to stand, just below them: a people's name keeps off these if it can
+    nameSpots = order.map(({ st, x, y, pic }) => [x - st.name.length * 3.4, y + pic.down, x + st.name.length * 3.4, y + pic.down + 14]);
+    planNotes(s, true);
+    if (alpha > 0) drawClanNames(s, alpha);
+    // the farthest back first, so a nearer place stands in front
+    for (const { st, x, y, pic, marks, mx, my } of order.slice().sort((a, b) => a.y - b.y)) {
+      ctx.globalAlpha = alpha * (st.pop ? 1 : 0.75);
+      const rich = st.woe && st.woe.rich > 0;
+      ctx.drawImage(pic.c, x - pic.ax, y - pic.ay, pic.w, pic.h);
       if (rich) {
-        // a rich place wears a gold ring; a poor one a broken grey one
-        ctx.save();
-        ctx.strokeStyle = rich > 0 ? '#e8c45a' : 'rgba(150,140,125,0.9)';
-        ctx.lineWidth = rich > 0 ? 2.5 : 1.5;
-        if (rich < 0) ctx.setLineDash([3, 3]);
+        // a rich place has a gold rim
+        ctx.strokeStyle = '#ffd766';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(x, y, size * 0.7 + 3.5, 0, Math.PI * 2);
+        ctx.ellipse(x, y, pic.half + 1, pic.down - 1, 0, 0.15, Math.PI - 0.15);
         ctx.stroke();
-        ctx.restore();
       }
-      drawSettlementIcon(st, x, y, size, clanColor(st.clan));
-      ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
-      const tw = ctx.measureText(st.name).width, box = [x - tw / 2 - 2, y - size - 16, x + tw / 2 + 2, y + size];
-      // the marks of what it suffers sit just under its icon, and are never left out
-      const marks = drawWoeRow(st, x, y + size + (world ? 10 : 35), world ? 7.5 : 9, performance.now() / 1000);
-      const named = !labelHit(box);
-      if (named) labelBoxes.push(box);
-      if (marks) labelBoxes.push([x - marks * (world ? 8.6 : 10.4), y + size + 2, x + marks * (world ? 8.6 : 10.4), y + size + (world ? 18 : 44)]);
-      if (!named) continue;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillText(st.name, x + 1, y - size - 3);
-      ctx.fillStyle = st.pop ? '#fff' : '#a09888';
-      ctx.fillText(st.name, x, y - size - 4);
+      if (st.seat) drawCrown(x, y - pic.up - 5, 6); // where the people's crowned ruler lives
+      marks.forEach((k, i) => drawWoeMark(k, mx + i * 13, my, 6.5, t));
+    }
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    for (const { st, x, y, pic } of order) {
+      ctx.font = placeFont(st);
+      const tw = ctx.measureText(st.name).width, up = y - pic.up - (st.seat ? 11 : 0), lo = y + pic.down, side = pic.half + 4;
+      const at = (cx, base) => [[cx - tw / 2 - 2, base - 11, cx + tw / 2 + 2, base + 3], cx, base];
+      const spot = nameRoom.find(st.id, [at(x, lo + 11), at(x, up - 3), at(x + side + tw / 2, y + 3), at(x - side - tw / 2, y + 3), at(x + side * 0.6 + tw / 2, lo + 8), at(x - side * 0.6 - tw / 2, lo + 8), at(x - side * 0.6 - tw / 2, up), at(x + side * 0.6 + tw / 2, up),
+        // a little to one side, then a step further off, where it is crowded
+        ...[0.22, -0.22, 0.4, -0.4].flatMap((k) => [at(x + tw * k, lo + 11), at(x + tw * k, up - 3)]), ...[0, 0.3, -0.3].flatMap((k) => [at(x + tw * k, lo + 18), at(x + tw * k, up - 10)])]);
+      if (spot) FarArt.write(ctx, st.name, spot[1], spot[2], st.pop ? (st.tier === 'village' || st.tier === 'camp' ? '#f1e9d8' : '#ffffff') : '#c2b8a4');
+    }
+  }
+  function drawNearPlaces(order, s, alpha) {
+    const t = performance.now() / 1000;
+    planNotes(s, false);
+    ctx.textAlign = 'left';
+    for (const { st, x, y } of order) {
+      const marks = woeMarks(st), taker = st.conquered && snap.clans[st.conquered - 1];
+      const what = st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins';
+      const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? st.sick : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join(' · ');
+      const nameFont = `${st.pop ? '700' : 'italic 600'} ${st.tier === 'city' ? 15 : 13.5}px Segoe UI, sans-serif`;
+      ctx.font = nameFont;
+      const nw = ctx.measureText(st.name).width, lead = (st.pop ? 17 : 0) + (st.seat ? 19 : 0);
+      ctx.font = '11px Segoe UI, sans-serif';
+      const ww = ctx.measureText(what).width, aw = warn ? ctx.measureText(warn).width : 0;
+      const top = lead + nw + marks.length * 17 + (marks.length ? 4 : 0);
+      const spots = (w, hh) => {
+        const r = st.pop ? s * 2.6 + 4 : 9;
+        return [[-w / 2, -r - hh], [-w / 2, r], [r * 1.3, -hh / 2], [-r * 1.3 - w, -hh / 2], [r * 0.7, -r - hh * 0.6], [-r * 0.7 - w, -r - hh * 0.6], [r * 0.7, r * 0.6], [-r * 0.7 - w, r * 0.6]].map(([dx, dy]) => [[x + dx - 3, y + dy - 2, x + dx + w + 3, y + dy + hh + 2], x + dx, y + dy]);
+      };
+      // everything if it fits, else the name alone
+      let w = Math.max(top, ww, aw), full = true, spot = nameRoom.find(st.id, spots(w, warn ? 44 : 31));
+      if (!spot) {
+        w = top;
+        full = false;
+        spot = nameRoom.find(st.id, spots(w, 17)) || (marks.length || st.seat ? spots(w, 17)[0] : null);
+      }
+      if (!st.pop) {
+        const pic = FarArt.place({ tier: 'ruins', color: '#888888' }, dpr);
+        ctx.globalAlpha = alpha * 0.8;
+        ctx.drawImage(pic.c, x - pic.ax, y - pic.ay, pic.w, pic.h);
+      }
+      ctx.globalAlpha = alpha;
+      if (!spot) continue;
+      let lx = spot[1] + (w - top) / 2;
+      const by = spot[2] + 13;
+      if (st.pop) {
+        FarArt.shield(ctx, lx + 6, by - 4.5, 13, WarArt.arms(st.clan, clanColor(st.clan)), st.woe && st.woe.rich > 0);
+        lx += 17;
+      }
       if (st.seat) {
-        // where the group's crowned ruler lives
-        const nw = ctx.measureText(st.name).width;
-        drawCrown(x - nw / 2 - 11, y - size - 9, world ? 6 : 7);
+        drawCrown(lx + 7, by - 4, 6.5);
+        lx += 19;
       }
-      if (!world) {
-        ctx.font = '11px Segoe UI, sans-serif';
-        ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText(st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
-        const taker = st.conquered && snap.clans[st.conquered - 1];
-        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join('  ');
-        if (warn) {
-          ctx.fillStyle = '#e8a070';
-          ctx.fillText(warn, x, y + size + 25);
-        }
-      }
+      ctx.font = nameFont;
+      FarArt.write(ctx, st.name, lx, by, st.pop ? '#ffffff' : '#c2b8a4', 3.2);
+      marks.forEach((k, i) => drawWoeMark(k, lx + nw + 12 + i * 17, by - 4.5, 7.5, t));
+      if (!full) continue;
+      ctx.font = '11px Segoe UI, sans-serif';
+      FarArt.write(ctx, what, spot[1] + (w - ww) / 2, by + 14, '#e6dcc8', 2.6);
+      if (warn) FarArt.write(ctx, warn, spot[1] + (w - aw) / 2, by + 27, '#ffb48a', 2.6);
+    }
+  }
+  // Wars and sieges in words, each in a red tag that keeps clear of the places. Planned before the names, so the
+  // names make way for them; drawn after everything (see drawWar).
+  function planNotes(s, world) {
+    farNotes = [];
+    ctx.save();
+    ctx.font = '600 11.5px Segoe UI, sans-serif';
+    const add = (id, txt, at) => {
+      const w = ctx.measureText(txt).width + 18, box = ([x, y]) => [[x - w / 2, y - 10, x + w / 2, y + 10], x, y];
+      const spots = at.map(box).filter(([b]) => b[0] > 2 && b[2] < W - 2 && b[1] > 2 && b[3] < H - 2);
+      const spot = spots.length && (nameRoom.find(id, spots) || (nameRoom.take(spots[0][0]), spots[0]));
+      if (spot) farNotes.push([txt, spot[0], spot[1], spot[2]]);
+    };
+    for (const [x, y, r, day, , , stores, name] of snap.sieges || []) {
+      if (!name) continue;
+      const fx = sx(x) - Math.max(24, r * s) * 0.72, fy = sy(y) - Math.max(24, r * s) * 0.72;
+      nameRoom.take([fx - 4, fy - 24, fx + 18, fy + 3]); // the besiegers' banner (see drawSieges)
+      const px = sx(x), py = sy(y), R = Math.max(26, r * s) + 14, w = 120;
+      add(`siege ${name}`, `Siege of ${name}, day ${day}, stores ${Math.round(stores * 100)}%`, [[px, py - R - 8], [px, py + R], [px, py - R - 30], [px, py + R + 22], [px + R + w, py], [px - R - w, py], [px, py - R - 52], [px, py + R + 44]]);
+    }
+    for (const [ca, cb, goal, , , tx, ty, , , ax, ay] of snap.wars || []) {
+      const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty), at = [];
+      for (const dy of [0, -20, 20, -40, 40, -60, 60, -80, 80]) for (const dx of [0, -45, 45, -90, 90]) for (const u of [0.5, 0.35, 0.65]) at.push([x1 + (x2 - x1) * u + dx, y1 + (y2 - y1) * u + dy]);
+      at.sort((p, q) => Math.hypot(p[0] - (x1 + x2) / 2, p[1] - (y1 + y2) / 2) - Math.hypot(q[0] - (x1 + x2) / 2, q[1] - (y1 + y2) / 2));
+      // far off only who fights whom: the bar over the map says what for
+      add(`war ${ca} ${cb}`, `⚔ ${(snap.clans[ca - 1] || {}).name} against ${(snap.clans[cb - 1] || {}).name}${world ? '' : `, ${AIM_LABEL[goal]}`}`, at);
+    }
+    ctx.restore();
+  }
+  function drawNotes() {
+    ctx.save();
+    ctx.font = '600 11.5px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [txt, b, x, y] of farNotes) {
+      ctx.fillStyle = 'rgba(78,18,12,0.9)';
+      ctx.strokeStyle = '#d0573c';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(b[0] + 0.5, b[1] + 0.5, b[2] - b[0] - 1, b[3] - b[1] - 1, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffe4d2';
+      ctx.fillText(txt, x, y + 4);
     }
     ctx.restore();
   }
 
-  let labelBoxes = [], nameBoxes = [];
+  let nameBoxes = [];
   let tradeLabels = [];
   function drawTradeLabels() {
     ctx.save();
@@ -9230,10 +9307,7 @@ const TribeMap = (() => {
       if (labelHit(b)) continue;
       labelBoxes.push(b);
       ctx.globalAlpha = a;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillText(txt, lx + 1, ly - 5);
-      ctx.fillStyle = '#f6d27a';
-      ctx.fillText(txt, lx, ly - 6);
+      FarArt.write(ctx, txt, lx, ly - 6, '#f6d27a', 2.6);
     }
     ctx.restore();
     tradeLabels = [];
@@ -9243,75 +9317,113 @@ const TribeMap = (() => {
     const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
     return [W - 246, 4, W - 4, 36 + rows * 18];
   }
-  const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
-  // each people's name in spaced capitals over its lands, moved off the place names, and left out
-  // (the legend still has it) where there is no room
-  function drawClanNames(s, alpha) {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 13px Segoe UI, sans-serif';
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
-    ctx.lineJoin = 'round';
-    const list = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
-    for (const c of list) {
+  const labelHit = (b) => !nameRoom.free(b);
+  // Each people's name in spaced capitals across its lands, following their lie, clear of its places and of other
+  // names. Worked out when the lands or the view change and kept fixed to the ground in between; left out (the
+  // list in the corner still has it) where there is no room.
+  let peopleNames = [], peopleKey = '', nameSpots = [];
+  const PEOPLE_FONT = (z) => `700 ${z}px Georgia, 'Times New Roman', serif`;
+  // the boxes a name on an arc takes up, a few letters to a box
+  function arcBoxes(x, y, ang, bend, wide, size) {
+    const out = [], n = Math.max(3, Math.ceil(wide / (size * 2.2))), ca = Math.cos(ang), sa = Math.sin(ang);
+    for (let k = 0; k < n; k++) {
+      const u = (k + 0.5) / n - 0.5, lx = u * wide, ly = bend * wide * (u * u - 1 / 12), hw = wide / n / 2 + 2, hh = size * 0.6 + Math.abs(sa) * hw;
+      const cx = x + lx * ca - ly * sa, cy = y + lx * sa + ly * ca;
+      out.push([cx - hw, cy - hh, cx + hw, cy + hh]);
+    }
+    return out;
+  }
+  function planPeople(s) {
+    const key = [landsVer, Math.round(Math.log(s) * 40), Math.round((cam.x * s) / 40), Math.round((cam.y * s) / 40), W, H, panels.length, snap.season].join('|');
+    if (key === peopleKey) return;
+    peopleKey = key;
+    const was = new Map(peopleNames.map((p) => [p.c.id, p])), BEND = 0.2;
+    peopleNames = [];
+    const placed = [];
+    for (const c of snap.clans.filter((q) => q.pop > 0).sort((a, b) => b.pop - a.pop)) {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop);
       if (!sts.length) continue;
-      const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
-      const name = c.name.toUpperCase(), signs = c.rule ? (c.rule.faith ? 1 : 0) + (c.rule.child ? 1 : 0) + (c.rule.coin && c.rule.coin !== 'good' ? 1 : 0) : 0;
-      const tw = ctx.measureText(name).width + 4 + signs * 15;
-      let spot = null;
-      for (const [dx, dy] of [[0, 26], [0, -34], [0, 44], [0, -50], [tw * 0.6, 8], [-tw * 0.6, 8], [0, 62], [0, -66]]) {
-        const b = [x + dx - tw / 2, y + dy - 9, x + dx + tw / 2, y + dy + 9];
-        if (b[0] > 4 && b[2] < W - 4 && b[1] > 4 && b[3] < H - 4 && !labelHit(b)) {
-          spot = [x + dx, y + dy, b];
-          break;
+      const mx = sts.reduce((n, t) => n + t.x, 0) / sts.length, my = sts.reduce((n, t) => n + t.y, 0) / sts.length;
+      let xx = 0, xy = 0, yy = 0;
+      for (const t of sts) {
+        xx += (t.x - mx) ** 2;
+        xy += (t.x - mx) * (t.y - my);
+        yy += (t.y - my) ** 2;
+      }
+      // the way the land runs, never steeper than reads easily
+      const lie = sts.length > 1 ? 0.5 * Math.atan2(2 * xy, xx - yy) : 0, ang = Math.abs(lie) < 0.9 ? Math.max(-0.4, Math.min(0.4, lie)) : 0;
+      const reach = (Math.sqrt(xx / sts.length) * 2.4 + radiusOf(sts[0]) * 1.6) * s, name = c.name.toUpperCase();
+      let best = null;
+      for (const size of [22, 18, 15, 12.5]) {
+        ctx.font = PEOPLE_FONT(size);
+        const gap = size * 0.24, wide = FarArt.arcWide(ctx, name, gap);
+        if (size > 12.5 && wide > reach) continue;
+        for (const a of ang ? [ang, 0] : [0]) for (let j = -5; j <= 5; j++) for (let i = -4; i <= 4; i++) {
+          const x = sx(mx) + i * 20, y = sy(my) + j * 15, bs = arcBoxes(x, y, a, BEND, wide, size);
+          let cost = Math.hypot(i * 20, j * 15) + (a === ang ? 0 : 12);
+          if (best && cost >= best.cost) continue;
+          if (bs.some((b) => b[0] < 4 || b[1] < 4 || b[2] > W - 4 || b[3] > H - 4 || !nameRoom.free(b) || placed.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]))) continue;
+          for (const q of nameSpots) if (bs.some((b) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1])) cost += 30;
+          if (best && cost >= best.cost) continue;
+          // over its own land rather than a neighbour's
+          for (const b of bs) {
+            const o = lands ? lands.owner((((b[0] + b[2]) / 2 - W / 2) / s) + cam.x, (((b[1] + b[3]) / 2 - H / 2) / s) + cam.y) : 0;
+            cost += (o === c.id ? 0 : o ? 90 : 25) / bs.length;
+          }
+          const p = was.get(c.id);
+          if (p && Math.hypot(sx(p.x) - x, sy(p.y) - y) < 24) cost -= 15; // stay where it was if that is nearly as good
+          if (!best || cost < best.cost) best = { cost, c, name, x: (x - W / 2) / s + cam.x, y: (y - H / 2) / s + cam.y, ang: a, size, gap, wide, bs };
         }
+        if (best) break;
       }
-      if (!spot) continue;
-      labelBoxes.push(spot[2]);
-      const nx = spot[0] - (signs * 15) / 2;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(12,12,10,0.7)';
-      ctx.strokeText(name, nx, spot[1]);
-      ctx.fillStyle = c.color;
-      ctx.fillText(name, nx, spot[1]);
-      // after the name: its faith, a child on the seat, bad coin
-      if (signs) {
-        ctx.save();
-        drawRuleSigns(c.rule, nx + (tw - signs * 15) / 2 + 1, spot[1], 6);
-        ctx.restore();
-      }
+      if (!best) continue;
+      placed.push(...best.bs);
+      peopleNames.push(best);
     }
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
-    ctx.textBaseline = 'alphabetic';
-    // legend
+  }
+  function drawClanNames(s, alpha) {
+    planPeople(s);
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.95;
+    const now = new Map(snap.clans.map((c) => [c.id, c]));
+    for (const p of peopleNames) {
+      const c = now.get(p.c.id), x = sx(p.x), y = sy(p.y);
+      if (!c || !c.pop) continue;
+      ctx.font = PEOPLE_FONT(p.size);
+      FarArt.stampArc(ctx, p.name, x, y, p.ang, 0.2, p.gap, WarArt.mix(c.color, '#ffffff', 0.3), Math.max(2.6, p.size * 0.2), p.wide, p.size, dpr);
+      for (const b of arcBoxes(x, y, p.ang, 0.2, p.wide, p.size)) nameRoom.take(b);
+    }
+    ctx.restore();
+  }
+  // the peoples of the world in the corner, the greatest first, with the signs of how each is ruled
+  function drawLegend(alpha) {
     const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
     const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
-    ctx.textAlign = 'left';
-    ctx.globalAlpha = alpha * 0.92;
-    ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 240, 10, 230, 26 + (live.length + (more.length ? 1 : 0)) * 18);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(31,27,22,0.88)';
+    ctx.strokeStyle = 'rgba(255,236,200,0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(W - 239.5, 10.5, 229, 28 + (live.length + (more.length ? 1 : 0)) * 18, 10);
+    ctx.fill();
+    ctx.stroke();
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
-    ctx.fillText('TRIBE GROUPS', W - 230, 27);
+    ctx.fillText('PEOPLES', W - 228, 28);
     live.forEach((c, k) => {
-      ctx.fillStyle = c.color;
-      ctx.fillRect(W - 230, 37 + k * 18, 10, 10);
+      const y = 46 + k * 18;
+      FarArt.shield(ctx, W - 221, y - 4, 13, WarArt.arms(c.id, c.color));
       ctx.fillStyle = '#ece4d6';
-      ctx.font = '12px Segoe UI, sans-serif';
-      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 214, 46 + k * 18);
-      if (c.rule) {
-        ctx.save();
-        drawRuleSigns(c.rule, W - 58, 42 + k * 18, 5.5);
-        ctx.restore();
-      }
+      ctx.font = `${c.id === snap.mainClan ? '700' : '400'} 12px Segoe UI, sans-serif`;
+      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 208, y);
+      if (c.rule) drawRuleSigns(c.rule, W - 58, y - 4, 5.5);
     });
     if (more.length) {
       ctx.fillStyle = '#9d9282';
-      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 214, 46 + live.length * 18);
+      ctx.font = '400 12px Segoe UI, sans-serif';
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 208, 46 + live.length * 18);
     }
     ctx.restore();
   }
@@ -10449,7 +10561,17 @@ const TribeMap = (() => {
         const big = b.kind !== 'hut';
         ctx.fillStyle = big ? (CIVIC_COL[b.kind] || '#d8c8a0') : STYLE_COL[b.style] || '#8b6a3e';
         const z = Math.max(big ? 2.5 : 1.5, s * (big ? 1.4 : 0.8));
-        ctx.fillRect(sx(b.x + 0.5) - z / 2, sy(b.y + 0.5) - z / 2, z, z);
+        // a little roof: its shadow, the side in the light and the side away from it
+        const long = h(b.id, 402) < 0.5, x = sx(b.x + 0.5) - z / 2, y = sy(b.y + 0.5) - z * 0.4, w = long ? z : z * 0.8, d = long ? z * 0.8 : z, col = ctx.fillStyle;
+        ctx.fillStyle = 'rgba(20,14,8,0.4)';
+        ctx.fillRect(x + z * 0.12, y + z * 0.16, w, d);
+        ctx.fillStyle = col;
+        ctx.fillRect(x, y, w, d);
+        ctx.fillStyle = 'rgba(20,12,6,0.34)';
+        if (long) ctx.fillRect(x, y + d / 2, w, d / 2);
+        else ctx.fillRect(x + w / 2, y, w / 2, d);
+        ctx.fillStyle = `rgba(255,246,226,${0.22 + 0.55 * snowNow})`;
+        ctx.fillRect(x, y, long ? w : w / 2, long ? d / 2 : d);
       }
       ctx.globalAlpha = 1;
     }
@@ -10504,7 +10626,7 @@ const TribeMap = (() => {
         drawWar(s, t, false);
         drawColumns(s, t, a);
         drawSky(s, t);
-        if (far > 0) drawClanNames(s, far);
+        if (far > 0) drawLegend(far);
         drawTradeLabels();
       };
     } else drawAfter = null;
@@ -10799,7 +10921,8 @@ const TribeMap = (() => {
       fogKey = '';
       if (w.seen) setSeen(w.seen);
       over = null;
-      terr = null;
+      terr = reachWob = null;
+      peopleKey = '';
       routes.clear();
       routeCost = null;
       landings.clear();
