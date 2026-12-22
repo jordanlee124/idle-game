@@ -371,7 +371,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
+  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -884,34 +884,38 @@ void main() {
     return ok;
   }
 
-  // the trees' pictures: one cell each, drawn by tribe-map.js in the season (shadow in cell 0)
+  // the trees' pictures: one cell each, drawn by tribe-map.js in the season (shadows in cells 0, broadleaf, and 1, conifer)
   function setTreeAtlas(canvas, cell, n) {
     if (!ok) return;
     const P = window.PIXI;
-    if (!atlasTex) atlasTex = P.Texture.from(canvas);
+    if (!atlasTex) {
+      // smaller copies for the zooms where a crown is only a few pixels wide, so its boughs don't turn to grain
+      atlasTex = P.Texture.from(canvas);
+      atlasTex.source.autoGenerateMipmaps = true;
+      atlasTex.source.style.mipmapFilter = 'linear';
+    }
     atlasTex.source.resize(canvas.width, canvas.height);
     atlasTex.source.update();
     const cols = Math.floor(canvas.width / cell);
     cellTex = [];
     for (let k = 0; k < n; k++) cellTex.push(new P.Texture({ source: atlasTex.source, frame: new P.Rectangle((k % cols) * cell, Math.floor(k / cols) * cell, cell, cell) }));
-    shadowTex = cellTex[0];
     for (const t of trees) {
-      t.crown.texture = cellTex[t.cell] || cellTex[1];
-      t.shadow.texture = shadowTex;
+      t.crown.texture = cellTex[t.cell] || cellTex[2];
+      t.shadow.texture = cellTex[t.sh];
     }
     crownPC.update();
     shadowPC.update();
   }
-  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase]
+  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint]
   function setTrees(list) {
     if (!ok || !cellTex.length) return;
     const P = window.PIXI;
     crownPC.removeParticles();
     shadowPC.removeParticles();
-    trees = list.map(([x, y, rad, cell, ph]) => ({
-      x, y, rad, cell, ph,
-      crown: new P.Particle({ texture: cellTex[cell] || cellTex[1], anchorX: 0.5, anchorY: 0.5 }),
-      shadow: new P.Particle({ texture: shadowTex, anchorX: 0.5, anchorY: 0.5 }),
+    trees = list.map(([x, y, rad, cell, ph, sh, tint]) => ({
+      x, y, rad, cell, ph, sh,
+      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint }),
+      shadow: new P.Particle({ texture: cellTex[sh], anchorX: 0.5, anchorY: 0.5 }),
     }));
     for (let k = 0; k < trees.length; k += 2000) {
       shadowPC.addParticle(...trees.slice(k, k + 2000).map((t) => t.shadow));
