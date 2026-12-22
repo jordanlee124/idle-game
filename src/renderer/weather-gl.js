@@ -74,8 +74,10 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
     float dry = 1.0 - water;
     col *= 1.0 - wet * dry * mix(0.1, 0.08 * m.r + 0.24 * m.g + 0.2 * m.b, low);
     if (close > 0.0) {
-      float hollow = noise(world * 0.95 + 3.1) * 0.62 + noise(world * 2.4 + 7.7) * 0.38;
-      float edge = mix(0.86, 0.6, wet);
+      vec2 hp = mat2(0.8, 0.6, -0.6, 0.8) * world;
+      hp += (vec2(noise(world * 1.3), noise(world * 1.3 + 17.0)) - 0.5) * 0.9; // warped, so no puddle lies square to the map
+      float hollow = noise(hp * 1.15 + 3.1) * 0.62 + noise(mat2(0.6, -0.8, 0.8, 0.6) * hp * 2.6 + 7.7) * 0.38;
+      float edge = mix(0.88, 0.63, wet);
       float pud = smoothstep(edge, edge + 0.035, hollow) * smoothstep(0.3, 0.6, m.g) * (1.0 - 0.9 * land.b) * low * dry * close;
       if (pud > 0.0) {
         vec3 sky = mix(vec3(0.5, 0.56, 0.62), vec3(0.09, 0.11, 0.18), dark) * (0.85 + 0.3 * noise(world * 0.8 + uFront.w * 0.15)) + lamp * vec3(0.55, 0.4, 0.25);
@@ -91,14 +93,14 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
     float gale = smoothstep(0.6, 1.2, uAir.x) * smoothstep(0.55, 0.85, wf.b);
     if (gale > 0.0) {
       vec2 q = vec2(dot(world, WIND) - uAir.y * 0.45, dot(world, vec2(-WIND.y, WIND.x)));
-      float cap = smoothstep(0.6, 0.78, noise(q * vec2(2.6, 0.9)) * 0.5 + noise(q * vec2(5.3, 2.4) + 4.0) * 0.5) * smoothstep(0.35, 0.65, noise(world * 0.35 - WIND * uAir.y * 0.12));
+      float cap = smoothstep(0.6, 0.78, noise(q * vec2(4.2, 1.8)) * 0.5 + noise(mat2(0.8, 0.6, -0.6, 0.8) * q * 5.5 + 4.0) * 0.5) * smoothstep(0.35, 0.65, noise(world * 0.35 - WIND * uAir.y * 0.12));
       col = mix(col, vec3(0.8, 0.86, 0.88) * (0.3 + 0.7 * day), cap * gale * water * 0.42);
     }
   }
 
   // the light under cloud: grey, cool and dim, and darker still under a storm
   float g = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(col, g * vec3(0.86, 0.94, 1.07), 0.34 * R + 0.12 * uWeather.w) * (1.0 - (0.13 * R + 0.17 * uWeather.w) * (0.45 + 0.55 * day));
+  col = mix(col, g * vec3(0.86, 0.94, 1.07), 0.34 * R + 0.12 * uWeather.w) * (1.0 - (0.13 * R + 0.17 * uWeather.w) * (0.15 + 0.85 * day));
   // (snow falls out of a leaden sky: the white ground goes dull, so that the flakes show against it)
   col = mix(col, g * vec3(0.9, 0.96, 1.06), 0.35 * S) * (1.0 - 0.24 * S * day);
 
@@ -137,14 +139,15 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
   // seen from far off, the showers themselves: banks of cloud over the land, with the rain hanging below them
   float far = (1.0 - close) * max(uWeather.x, uWeather.y);
   if (far > 0.0) {
-    float puff = fbm(world * 0.075 - WIND * uFront.y * 0.075);
-    float bank = smoothstep(0.35, 0.75, cell * 0.6 + puff * 0.75 - 0.2) * step(0.001, cell);
-    float lit = fbm((world + 1.6) * 0.075 - WIND * uFront.y * 0.075) - puff;
-    vec3 cl = mix(vec3(0.62, 0.66, 0.71), vec3(0.84, 0.87, 0.91), clamp(0.5 - lit * 4.0, 0.0, 1.0)) * (1.0 - 0.3 * uWeather.w);
-    col = mix(col, cl, bank * far * 0.62);
+    vec2 cp = (world - WIND * uFront.y) * 0.085;
+    float puff = fbm(cp), side = fbm(cp + 0.22), core = smoothstep(0.2, 1.7, raws);
+    float bank = smoothstep(0.42, 0.95, core * 0.75 + (puff - 0.5) * 1.5 + 0.12) * smoothstep(0.0, 0.3, core);
+    vec3 cl = mix(vec3(0.46, 0.51, 0.58), vec3(0.9, 0.92, 0.95), clamp(0.55 + (puff - side) * 3.6, 0.0, 1.0)) * (1.0 - 0.25 * uWeather.w);
+    col = mix(col, cl, bank * far * 0.55);
   }
   // lightning: for a moment the land stands out as by day, and cold
-  if (uAir.z > 0.0) col += (raw * vec3(0.75, 0.85, 1.1) * (0.3 + 0.5 * dark) + vec3(0.05, 0.06, 0.09)) * uAir.z;
+  // (among the people only: out over the whole land it would light up the map)
+  if (uAir.z > 0.0) col += close * (raw * vec3(0.75, 0.85, 1.1) * (0.3 + 0.4 * dark) + vec3(0.05, 0.06, 0.09)) * uAir.z * (1.0 - 0.85 * smoothstep(0.25, 0.85, g));
   return col;
 }
 `;
@@ -478,7 +481,7 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
         this.flashAt = t;
         this.flashA = rand(0.35, 0.6);
         if (v.close && Math.random() < 0.6) {
-          this.flashA = 0.8;
+          this.flashA = 0.75;
           this.strike(v, trees);
         }
       }
