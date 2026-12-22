@@ -181,9 +181,11 @@ section { min-height: 0; display: flex; flex-direction: column; }
 .away-body .learned { font-size: 12.5px; }
 .away-miles { display: flex; flex-wrap: wrap; gap: 6px; }
 .away-miles span { background: var(--accent-dim); color: var(--text); border-radius: 10px; padding: 2px 10px; font-size: 12px; }
-.goal { display: grid; grid-template-columns: 1fr 70px; gap: 2px 10px; align-items: center; font-size: 12.5px; }
+.goal { display: grid; grid-template-columns: 1fr 84px; gap: 2px 10px; align-items: center; font-size: 12.5px; }
 .goal small { grid-column: 1; color: var(--muted); font-size: 11px; }
-.goal .progress { grid-row: 1 / span 2; grid-column: 2; }
+.goal .progress { grid-row: 2; grid-column: 2; }
+.goal .progress, .ah .progress { display: flex; }
+.goal .progress i.gain { background: var(--good); }
 .goal .n { grid-column: 2; grid-row: 1; text-align: right; font-size: 11px; color: var(--muted); }
 #away .card.wide { max-height: 92vh; width: 600px; }
 .away-btns { display: flex; justify-content: center; gap: 10px; }
@@ -208,6 +210,9 @@ body.widget {
 .w-unit { color: var(--muted); font-size: 12px; }
 .w-faith { color: var(--faith); font-size: 13px; margin-left: 6px; font-variant-numeric: tabular-nums; }
 .w-event { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.w-next { height: 3px; margin-top: 2px; border-radius: 2px; background: var(--panel2); overflow: hidden; }
+.w-next i { display: block; height: 100%; width: 0; background: var(--accent); }
+.w-goal { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .w-event.w-alert { color: var(--text); font-weight: 600; }
 .w-event.w-war, .w-event.w-famine, .w-event.w-unrest { color: #f0a08a; }
 .w-event.w-plague, .w-event.w-land { color: #9cc7f2; }
@@ -458,8 +463,22 @@ body.loading .season-badge, body.loading .person { visibility: hidden; }
 .h-events span { color: var(--muted); }
 .h-events i { font-style: normal; text-align: center; }
 .h-events b { font-weight: 400; }
-.h-miles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; font-size: 12px; }
-.h-miles .done { display: flex; flex-wrap: wrap; gap: 5px; grid-column: 1 / -1; }
-.h-miles .done span { background: var(--accent-dim); border-radius: 10px; padding: 1px 9px; }
-.h-miles .done span.old { background: var(--panel2); color: var(--muted); }
+.h-miles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 24px; font-size: 12px; align-items: start; }
+.h-miles .grp { display: flex; flex-direction: column; gap: 5px; }
+.h-miles h4 { margin: 0; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.h-miles .got { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; background: var(--accent-dim); border-radius: 8px; padding: 3px 9px; }
+.h-miles .got b { font-weight: 600; }
+.h-miles .got span, .h-miles .got small { font-size: 11px; opacity: 0.8; }
+.h-miles .got small { grid-column: 1 / -1; }
+.h-miles .got.old { background: var(--panel2); color: var(--muted); }
+/* in the map's lower right corner, so the side panel keeps its room for blessings and the chronicle */
+.ahead-panel { position: absolute; right: 12px; bottom: 12px; width: 272px; cursor: pointer; background: rgba(31,27,22,0.88); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; }
+.ahead-panel:hover { border-color: var(--accent-dim); }
+.ahead-panel h2 { font-size: 11px; }
+.ahead-panel h2 span { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.ahead { display: flex; flex-direction: column; gap: 5px; }
+.ah { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 12px; align-items: baseline; }
+.ah b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ah span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ah .progress { grid-column: 1 / -1; height: 4px; }
 #othersRow { grid-column: span 2; }

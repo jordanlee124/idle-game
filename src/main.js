@@ -196,8 +196,11 @@ function posOnScreen(pos, w, h) {
 
 function createWidget() {
   const w = 330;
-  const h = 72;
-  const pos = posOnScreen(settings.widgetPos, w, h) ? settings.widgetPos : defaultWidgetPos(w, h);
+  const h = 92;
+  const pos = { ...(posOnScreen(settings.widgetPos, w, h) ? settings.widgetPos : defaultWidgetPos(w, h)) };
+  // a place kept from when the widget was lower must not leave its foot below the screen
+  const area = screen.getDisplayNearestPoint(pos).workArea;
+  pos.y = Math.max(area.y, Math.min(pos.y, area.y + area.height - h));
   widgetWin = new BrowserWindow({
     width: w,
     height: h,

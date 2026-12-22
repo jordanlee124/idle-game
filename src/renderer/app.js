@@ -27,6 +27,7 @@ function render(snap) {
     $('weather').textContent = WX[snap.weather] || '';
     $('seasonBadge').className = `season-badge ${snap.seasonName} ${snap.weather || ''}`;
   }
+  renderAhead(snap.ahead);
   $('clock').textContent = snap.night ? '☾' : '☀';
   renderWarBar(snap);
   $('pop').textContent = snap.pop;
@@ -314,6 +315,7 @@ $('openTree').addEventListener('click', (e) => {
 $('techBox').addEventListener('click', () => TechTree.open());
 $('openEcon').addEventListener('click', () => Economy.open());
 $('histBtn').addEventListener('click', () => History.open());
+$('aheadPanel').addEventListener('click', () => History.open('miles'));
 $('stores').addEventListener('click', () => Economy.open());
 $('treeClose').addEventListener('click', () => TechTree.close());
 $('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
@@ -400,14 +402,41 @@ function showAway(a) {
 }
 function goalRow(g) {
   const r = el('div', 'goal');
-  r.append(el('b', null, g.name), el('small', null, g.say[0].toUpperCase() + g.say.slice(1)));
-  if (g.goal > 1 && g.f > 0) {
-    const bar = el('div', 'progress'), i = el('i');
+  const how = g.how ? `. ${g.how}` : '';
+  const eta = goalEta(g);
+  r.append(el('b', null, g.name), el('span', 'n', goalCount(g)), el('small', null, `${g.say[0].toUpperCase() + g.say.slice(1)}${how}${eta ? ` · ${eta}` : ''}`));
+  const bar = el('div', 'progress'), i = el('i');
+  i.style.width = `${Math.round(g.f * 100)}%`;
+  bar.appendChild(i);
+  if (g.was != null && g.f - g.was >= 0.01) {
+    // the part won while away, in a lighter shade at the end of the bar
+    i.style.width = `${Math.round(g.was * 100)}%`;
+    const more = el('i', 'gain');
+    more.style.width = `${Math.round((g.f - g.was) * 100)}%`;
+    bar.appendChild(more);
+  }
+  r.append(bar);
+  return r;
+}
+// the goals nearest to being reached, always in sight beside the map
+let aheadKey = '';
+function renderAhead(a) {
+  if (!a) return;
+  const key = JSON.stringify(a);
+  if (key === aheadKey) return;
+  aheadKey = key;
+  $('aheadPanel').classList.toggle('hidden', !a.next.length);
+  $('aheadCount').textContent = `· ${a.done} of ${a.total}`;
+  const box = $('ahead');
+  box.innerHTML = '';
+  for (const g of a.next) {
+    const r = el('div', 'ah'), bar = el('div', 'progress'), i = el('i');
     i.style.width = `${Math.round(g.f * 100)}%`;
     bar.appendChild(i);
-    r.append(bar);
+    r.append(el('b', null, g.name), el('span', null, goalEta(g) || goalCount(g)), bar);
+    r.title = `${g.say[0].toUpperCase() + g.say.slice(1)}. ${g.how || goalCount(g)}`;
+    box.appendChild(r);
   }
-  return r;
 }
 $('awayHist').addEventListener('click', () => {
   $('away').classList.add('hidden');
