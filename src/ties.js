@@ -704,8 +704,8 @@ class Ties {
     const q = this.mutual(s, p);
     if (!q || q.settle !== p.settle || this.K.seasonOf(s) === 3 || (p.sick || q.sick) || this.dice(s, Math.min(p.id, q.id), 24) >= 0.6) return null;
     const a0 = this.dice(s, Math.max(p.id, q.id), 25) * Math.PI * 2, far = p.barred ? 4 : 1.5;
-    for (let k = 0; k < 6; k++) {
-      const a = a0 + k * 1.05, x = st.x + Math.cos(a) * (edge + far), y = st.y + Math.sin(a) * (edge + far);
+    for (let k = 0; k < 18; k++) {
+      const a = a0 + k * 1.05, r = edge + far + Math.floor(k / 6) * 2.5, x = st.x + Math.cos(a) * r, y = st.y + Math.sin(a) * r;
       if (this.K.openGround(s, st, x, y)) return { x: x + (p.id < q.id ? -0.3 : 0.3), y };
     }
     return null;
