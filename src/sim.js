@@ -2948,18 +2948,21 @@ function meetPeoples(s, c, st) {
     const kinOf = o.parent === c.id || c.parent === o.id || (o.parent && c.met[o.parent]) || (c.folk && c.folk === o.folk);
     o.met = o.met || {};
     o.met[c.id] = o.met[c.id] || s.tick;
-    if (!kinOf) out.push({ name: o.name, place: t.name, pop: t.nomad ? 0 : t.pop, x: t.x, y: t.y });
+    if (!kinOf) out.push({ id: o.id, name: o.name, place: t.name, pop: t.nomad ? 0 : t.pop, x: t.x, y: t.y });
   }
   return out;
 }
 // Once a day the spirit's own people take note of strangers they have come upon by themselves; once a
 // year peoples who deal with each other tell of their own country.
 function contactDay(s) {
-  const live = livingClans(s);
+  const live = livingClans(s), told = new Set();
   for (const c of live) {
     const met = meetPeoples(s, c);
     if (!isMine(c)) continue;
     for (const o of met) {
+      if (live.some((k) => k !== c && isMine(k) && k.met && k.met[o.id] && k.met[o.id] < s.tick)) continue; // their kin have told them already
+      if (told.has(o.id)) continue;
+      told.add(o.id);
       log(s, `The ${c.name} have come upon another people, the ${o.name}${o.pop ? `, living at ${o.place}` : ', wandering the land as they do'}.`, 'found');
       if (!s.metOnce) {
         s.metOnce = 1;
