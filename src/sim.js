@@ -662,6 +662,11 @@ const lodeView = (s) => lodesOf(s).list.map((m) => [m.x, m.y, m.kind]);
 // So these go far by trade: caravans carry them from one people to the next, and towns on the way
 // grow rich on it, while rulers take a toll from every caravan that crosses their land.
 const RARE_OK = { salt: (c) => c.techs.pottery, amber: (c) => c.techs.barter, dye: (c) => c.techs.weaving || c.techs.hides };
+// what the caravans bring to an ordinary market, from the places that see any
+function usualTrade(s) {
+  const all = s.settlements.filter((t) => t.pop && t.caravans > 20);
+  return all.length ? all.reduce((n, t) => n + t.caravans, 0) / all.length : 0;
+}
 function regionalMake(s, st, c, got) {
   const se = seasonOf(s);
   // salt pans on the sea shore (summer sun does the work), or brine boiled at a spring
@@ -689,11 +694,12 @@ function regionalMake(s, st, c, got) {
   }
   // a town on the caravan roads: trade from far lands meets in its market
   st.caravans = +((st.caravans || 0) * 0.97).toFixed(1);
-  if (!st.tradeTown && st.caravans >= 260 && st.pop >= 40) {
+  const usual = usualTrade(s); // far more caravans than other markets see
+  if (!st.tradeTown && st.caravans >= Math.max(260, usual * 1.6) && st.pop >= 40) {
     st.tradeTown = true;
     log(s, `${st.name} has become a trading town. Caravans from far lands meet in its market, and its merchants grow rich on what passes through.`, 'trade');
     histMark(s, 'found', `${st.name} a trading town`);
-  } else if (st.tradeTown && st.caravans < 80) st.tradeTown = false;
+  } else if (st.tradeTown && st.caravans < Math.max(80, usual * 0.8)) st.tradeTown = false;
 }
 
 // How good a place is to live, for a group that knows `techs`: fresh water, berries, timber,
@@ -3570,7 +3576,7 @@ function conflictDay(s) {
       const tinPlace = (x, y) => x.techs.bronze && !x.techs.iron && !x.tinOk && s.settlements.some((t) => t.clan === y.id && t.pop && t.lodes && t.lodes.tin);
       // herders covet the farmers' grain and goods, the more so when the grass is thin
       const horde = (a.steppe && !b.steppe) || (b.steppe && !a.steppe) ? 0.04 + (s.climate && s.climate.kind !== 'wet' ? 0.04 : 0) : 0;
-      let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0) - (leansOn(a, b) || leansOn(b, a) ? 0.02 : 0);
+      let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? tradeCalm(a, b, pa, pb) : 0) + covets(a, b, pa, pb);
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
       if ((a.regent || b.regent) && dt > 0) dt *= 1.3; // a child on the throne tempts the neighbours
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
@@ -10349,6 +10355,7 @@ function countryDay(s) {
 // Those who swap in kind trust each other for a little, and it is made good on a later visit.
 const FAR_GOODS = new Set(['tin', 'salt', 'amber', 'dye', 'horses']);
 const LOAD = { food: 1, wood: 1.5, tools: 0.6, hides: 0.5, clothes: 0.5, pots: 1, ore: 1.2, stone: 3, tin: 0.6, salt: 0.6, amber: 0.1, dye: 0.1, horses: 0.8 }; // how hard each is to carry, a basket of grain being 1
+const MAP_CARAVANS = 20; // caravans a day drawn on the map
 const TRADE_REACH = 70, FAR_REACH = 70; // how far caravans go for common goods, and how much farther for rare ones
 const FLOW_KEEP = 0.9; // trade is remembered over about two years
 const tradeReach = (a, b) => TRADE_REACH + (a.techs.roads && b.techs.roads ? 30 : 0) + (a.techs.sailing || b.techs.sailing ? 20 : 0);
@@ -10446,6 +10453,9 @@ function tradeDay(s) {
       const deal = bestDeal(s, a, b, own.get(a.id), own.get(b.id), near.d, reach);
       if (deal) strike(s, a, b, deal);
     }
+  // the map shows the day's biggest caravans; dozens of small ones would only clutter it
+  const today = (s.trades || []).filter((t) => t[4] === s.tick).sort((p, q) => q[5] - p[5]);
+  for (const t of today.slice(MAP_CARAVANS)) t[6] = 0;
   needsDay(s);
 }
 // which two places have the most to gain from each other
@@ -10516,7 +10526,7 @@ function strike(s, a, b, { A, B, ab, ba, d }) {
   const chief = (list, coin) => (list.length ? list.reduce((p, q) => (q.n * q.u > p.n * p.u ? q : p)).g : coin ? 'silver' : 'favours');
   const ga = chief(ab, silver < 0), gb = chief(ba, silver > 0);
   s.trades = (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && !(t[0] === A.id && t[1] === B.id));
-  s.trades.push([A.id, B.id, ga, gb, s.tick]);
+  s.trades.push([A.id, B.id, ga, gb, s.tick, Math.round(va + vb), 1]);
   (a.partnersToday = a.partnersToday || []).push(b.name);
   (b.partnersToday = b.partnersToday || []).push(a.name);
   a.tradeWith = a.tradeWith || {};
@@ -10673,6 +10683,19 @@ function tradeView(s, c, live) {
     return { name: o.name, color: o.color, me: o === c, rich: Math.round(sts.reduce((n, t) => n + (t.wealth || 0), 0) / pop), earned: +(earned / pop).toFixed(2), sells: top(out).slice(0, 3).map((x) => x.g), pop };
   }).sort((p, q) => q.earned - p.earned);
   return { partners, needs, feeds, rank };
+}
+// Trade keeps the peace as far as it matters: a few pots a year hold nobody back, a living made from it does
+// (peoples who only give each other gifts are friends all the same)
+function tradeCalm(a, b, pa, pb) {
+  const f = a.flow && a.flow[b.id], g = b.flow && b.flow[a.id];
+  if (!f && !g) return 0.06;
+  return 0.015 + 0.045 * Math.min(1, ((f ? f.paid : 0) + (g ? g.paid : 0)) / Math.max(1, Math.min(pa, pb)) / 0.3);
+}
+// those who depend on another people think twice before a quarrel, unless they are much the stronger:
+// then they would sooner own the mines and the salt than pay for them
+function covets(a, b, pa, pb) {
+  const one = (x, y, px, py) => (leansOn(x, y) ? (px > py * 1.5 ? 0.03 : -0.015) : 0);
+  return one(a, b, pa, pb) + one(b, a, pb, pa);
 }
 const leansOn = (a, b) => Object.values(a.dep || {}).some((d) => d.on === b.id);
 // who takes a toll from a caravan between A and B: the rulers of both ends at their markets, and any
@@ -15515,7 +15538,7 @@ function snapshot(s) {
       const b = f.battle ? [f.battle.x, f.battle.y] : to ? [+(f.x + (to.x - f.x) * 0.55).toFixed(1), +(f.y + (to.y - f.y) * 0.55).toFixed(1)] : [f.x, f.y];
       return { x: f.x, y: f.y, ships: f.ships, men: f.men, stage: f.stage === 'landed' ? 0 : f.stage === 'fight' ? 1 : 2, p: +Math.max(0, Math.min(1, 1 - (f.t - s.tick) / dur)).toFixed(3), dur, b, paid: !!f.paid, won: !!f.won };
     }),
-    trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
+    trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && t[6] !== 0).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length, rule: c.ruler ? ruleView(s, c) : null })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
