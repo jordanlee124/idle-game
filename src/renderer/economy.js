@@ -386,7 +386,7 @@ const Economy = (() => {
     const w = section('The faiths of the world');
     w.appendChild(table(['Faith', 'Followers', 'Held by', 'Holy places'], F.world.map((f) => [
       f.old ? f.name : `${f.name}, to ${f.god}. Preached by ${f.prophet}${f.home ? ` in ${f.home}` : ''}, ${f.years ? `${f.years} years ago` : 'this year'}${f.martyrs ? ` · ${f.martyrs} martyr${f.martyrs > 1 ? 's' : ''}` : ''}`,
-      `${f.people.toLocaleString()} (${f.share}%)`, f.peoples.length ? f.peoples.map((n) => `the ${n}`).join(', ') : 'no ruler', f.holy.join(', ') || '·',
+      `${f.people.toLocaleString()}\u00a0(${f.share}%)`, f.peoples.length ? f.peoples.map((n) => `the ${n}`).join(', ') : 'no ruler', f.holy.join(', ') || '·',
     ])));
     w.appendChild(el('p', 'muted small-text', 'Late in the age of temples prophets may preach new faiths. A ruler lets a new faith be or forbids it; those who die for it are remembered, and those who flee carry it further.'));
     box.appendChild(w);

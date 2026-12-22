@@ -3118,7 +3118,7 @@ function woesDay(s, c) {
     c.offerAt = s.tick;
     c.trust = Math.min(60, c.trust + 12);
     for (const t of sts) t.food -= Math.min(t.food * 0.1, t.pop * 0.5);
-    if (isMine(c) || pop >= 60) log(s, `After ${WOES[c.woe.k].after}, the ${c.name} feared they had given ${god} too little. They killed their best beasts at the shrine and prayed for ${WOES[c.woe.k].for}.`, 'faith');
+    if (isMine(c) || pop >= 150) log(s, `After ${WOES[c.woe.k].after}, the ${c.name} feared they had given ${god} too little. They killed their best beasts at the shrine and prayed for ${WOES[c.woe.k].for}.`, 'faith');
   } else if (c.trust < 28 && faithOfClan(s, c).old && rnd(s) < 0.5) turnToGod(s, c, sts);
 }
 function turnToGod(s, c, sts) {
@@ -3195,7 +3195,7 @@ function feastsDay(s, holy) {
     const f = feastsOf(godOf(s, c)).find((q) => q.season === se);
     if (!f) continue;
     const mine = isMine(c), held = [];
-    let lean = 0, fat = 0, eaten = 0;
+    let lean = 0, fat = 0;
     const guests = new Set();
     for (const st of s.settlements) {
       if (!st.pop || st.clan !== c.id || st.pop < 10 || st.nomad || !holy[st.id]) continue;
@@ -3206,7 +3206,6 @@ function feastsDay(s, holy) {
         st.feastUntil = s.tick + Math.round(DAY * st.feastLen);
         const feast = Math.min(st.food * 0.2, st.pop * 0.5);
         st.food -= feast;
-        eaten += feast;
       } else {
         if (st.feastFat <= 0) {
           lean++; // nothing to feast on
@@ -3217,7 +3216,9 @@ function feastsDay(s, holy) {
         st.feastLen = FEAST_NIGHT - FEAST_DUSK;
         const feast = st.pop * (f.great ? 0.35 : 0.2) * st.feastFat;
         st.food -= feast;
-        eaten += feast;
+        // what is eaten at the feast is not eaten at home
+        const fill = (feast / st.pop) * 12 * fxOf(c).meal;
+        for (const p of s.people) if (p.settle === st.id) p.hunger = Math.min(100, p.hunger + fill);
       }
       st.feastName = f.name;
       st.feastSeason = se;
@@ -10130,7 +10131,7 @@ function refugeesFlee(s, from, why, share, foe, kin) {
   }
   const where = [...got.keys()].map((t) => (t.clan !== kin.id ? `${t.name}, among the ${clanOfSt(s, t).name}` : t.name));
   const cause = why === 'war' ? `before the army of the ${foe ? foe.name : 'enemy'}` : why === 'horde' ? `before the horsemen of the ${foe ? foe.name : 'steppe'}` : why === 'hunger' ? 'the hunger' : why === 'faith' ? 'to keep their faith in peace' : 'the ruin of their home';
-  log(s, `${fled.length} people fled ${from.name} ${why === 'hunger' ? 'and ' + cause : cause} with what they could carry, and found shelter in ${andList(where)}.`, 'move');
+  log(s, `${fled.length === 1 ? 'One person' : `${fled.length} people`} fled ${from.name} ${why === 'hunger' ? 'and ' + cause : cause} with what they could carry, and found shelter in ${andList(where)}.`, 'move');
   if (fled.length >= 15) histMark(s, 'move', `${fled.length} fled ${from.name}`);
   return fled.length;
 }
@@ -10836,7 +10837,11 @@ function decide(s, p) {
     return { type: 'socialize', tx: h.x, ty: h.y, t: 60 };
   }
   // everyone gathers in the square on a festival day
-  if (feasting(s, st) && age >= 6 && rnd(s) < 0.6) return { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 5, ty: st.y + (rnd(s) - 0.5) * 5, t: 60 };
+  if (feasting(s, st) && age >= 6 && rnd(s) < 0.6) {
+    // in a ring round the fire, wider for a bigger place
+    const a = rnd(s) * Math.PI * 2, r = 1.9 + Math.sqrt(rnd(s)) * (0.8 + Math.sqrt(st.pop) * 0.16);
+    return { type: 'socialize', tx: st.x + Math.cos(a) * r, ty: st.y + Math.sin(a) * r, t: 60 };
+  }
   if (age < 6) {
     const m = byId(s, p.mother);
     if (m) return { type: 'follow', who: m.id, t: 40 };
