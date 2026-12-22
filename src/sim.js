@@ -10209,7 +10209,8 @@ function jusAdd(s, st, k) {
 const orderOf = (st) => st.order ?? ORDER_START;
 const orderBy = (st, d) => { st.order = +Math.max(0, Math.min(100, orderOf(st) + d)).toFixed(1); };
 // who judges: 0 the elders, 1 the chief, 2 judges under written law
-const courtOf = (c) => (c.techs.law ? 2 : isState(c) ? 1 : 0);
+// (a ruler who died this morning has no heir yet: until then the elders judge)
+const courtOf = (s, c) => (c.techs.law ? 2 : isState(c) && rulerOf(s, c) ? 1 : 0);
 const CODES = {
   silver: { word: 'payment', line: 'every wrong has its price, and the price is paid to those who were wronged' },
   blood: { word: 'blood', line: 'an eye for an eye, and the rope for a thief who steals again' },
@@ -10386,7 +10387,7 @@ function courtScene(s, st, accused, victim) {
 }
 // Someone stands accused. `did` is the one who really did it (sometimes another).
 function trial(s, st, c, p, d, why, did) {
-  const court = courtOf(c), code = codeOf(c), ru = rulerOf(s, c), tr = ru ? c.rulerTrait : null, market = marketOf(s, st);
+  const court = courtOf(s, c), code = codeOf(c), ru = rulerOf(s, c), tr = ru ? c.rulerTrait : null, market = marketOf(s, st);
   const wrong = p !== did, prior = p.crime ? p.crime.n : 0;
   const judge = court === 2 ? `the judges at ${st.name}` : court === 1 ? (ru.settle === st.id ? `${titleOf(s, c, ru)} ${ru.name}` : `the ${(c.rulerTitle || 'chief').toLowerCase()}'s man at ${st.name}`) : `the elders of ${st.name}`;
   const rich = (p.wealth || 0) >= 60, him = p.sex === 'f' ? 'her' : 'him', he = heShe(p);
@@ -10487,7 +10488,7 @@ function trial(s, st, c, p, d, why, did) {
 // who struck in his own defence goes free, and where the law asks blood for blood, or a hard ruler
 // sits in judgement, the killer pays with his life and the dead man's kin are satisfied
 function judgeKilling(s, killer, dead, c, st) {
-  const court = courtOf(c), code = codeOf(c), ru = rulerOf(s, c);
+  const court = courtOf(s, c), code = codeOf(c), ru = rulerOf(s, c);
   if (!CRIME || !court || killer.id === c.ruler) return false;
   const r = lawRnd(s);
   if (r < 0.1) {
@@ -10506,7 +10507,7 @@ function judgeKilling(s, killer, dead, c, st) {
 }
 // under the law a killer whose kin cannot pay must go: to the woods, or to another people
 function outlawKiller(s, killer, dead, st) {
-  if (!CRIME || !courtOf(clanOfSt(s, st))) return false;
+  if (!CRIME || !courtOf(s, clanOfSt(s, st))) return false;
   const where = banish(s, killer, st, EXILE_YEARS * 3);
   if (!where) return false;
   jusAdd(s, st, 'exiled');
@@ -10521,7 +10522,7 @@ function justiceView(s, c, sts) {
   if (!big.length) return null;
   const sum = Object.fromEntries(JUS.map((k) => [k, Math.round(big.reduce((n, t) => n + t.jus[k], 0))]));
   const pop = big.reduce((n, t) => n + t.pop, 0), order = big.reduce((n, t) => n + orderOf(t) * t.pop, 0) / pop;
-  const court = courtOf(c), code = codeOf(c);
+  const court = courtOf(s, c), code = codeOf(c);
   return { ...sum, court: court === 2 ? 'judges, under written law' : court === 1 ? `the ${(c.rulerTitle || 'Chief').toLowerCase()} and those who speak for them` : 'the elders, at the fire', code: code ? { word: CODES[code].word, line: CODES[code].line, by: c.code.by, year: Math.floor(c.code.at / YEAR) + 1 } : null, word: orderWord(order), watch: big.filter((t) => t.watch).map((t) => t.name), exiles: s.people.filter((p) => p.exile && sts.some((t) => t.id === p.exile.from)).length };
 }
 function justiceDay(s) {

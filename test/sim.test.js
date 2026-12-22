@@ -425,3 +425,15 @@ test('someone banished lives among another people and comes home when the years 
   assert.strictEqual(p.settle, st.id);
   assert.ok(!p.exile);
 });
+
+test('the courts still sit on the morning a ruler lies dead and no heir is named', () => {
+  for (let i = 1; i <= 25; i++) {
+    const { s, st, c, folk } = lawVillage(i, 'silver');
+    delete c.techs.law;
+    c.ruler = 999999; // someone no longer among the living
+    S._trial(s, st, folk[1], { kind: 'goods', what: 'stole a sheep', victim: folk[2], n: 5 }, 'want');
+    S._judgeKilling(s, folk[3], folk[4], st);
+    S._justiceDay(s);
+    S.economyView(s, c.id);
+  }
+});
