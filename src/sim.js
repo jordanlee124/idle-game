@@ -10273,9 +10273,9 @@ function misdeed(s, p, st, c, why, ad, market) {
   if (why === 'hunger') {
     // bread for tonight, from the common store
     if (st.food < 2) return null;
-    const n = Math.min(4, st.food);
+    const n = 1; // a day's bread, no more than an honest meal would have cost the store
     st.food -= n;
-    p.hunger = Math.min(100, p.hunger + 40);
+    p.hunger = Math.min(100, p.hunger + 25);
     return { kind: 'bread', what: 'took food from the store', n };
   }
   if (!market) {
@@ -10413,7 +10413,7 @@ function trial(s, st, c, p, d, why, did) {
   } else {
     p.crime = { n: prior + 1, last: s.tick, k: d.kind };
     if (wrong) p.crime.wrong = did.id;
-    p.content = Math.max(0, (p.content ?? 50) - 8);
+    if (!small) p.content = Math.max(0, (p.content ?? 50) - 8);
     if (did === p) giveBack(s, st, p, d);
     // sharing peoples and first small wrongs: shame is enough
     if (d.kind === 'bread' && (code === 'mercy' || tr === 'just' || tr === 'pious' || court === 0)) {
