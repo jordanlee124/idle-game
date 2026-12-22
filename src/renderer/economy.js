@@ -374,7 +374,12 @@ const Economy = (() => {
     fact('Savings', c.wealth.toLocaleString());
     if (c.land) fact('Land feeds', `about ${c.land.toLocaleString()} (${c.pop.toLocaleString()} live there)`);
     fact('Trade', c.barter ? (c.coin ? 'coin' : 'barter') : 'not yet (needs Barter)');
-    if (c.colonies && c.colonies.length) fact('Over the sea', c.colonies.map((k) => `${k.name} on ${k.land}, ${k.pop} people${k.free ? ' (free now)' : ''}`).join(' · '));
+    if (c.colonies && c.colonies.length) fact('Over the sea', c.colonies.map((k) => `${k.name} on ${k.land}, ${k.pop} people${k.towns > 1 ? ` in ${k.towns} towns` : ''}, ${k.years} years old${k.lead ? `, founded under ${k.lead}` : ''}${k.free ? ' (free now)' : ''}`).join(' · '));
+    if (c.lands) {
+      fact('Land they know', `${c.lands.known}% of the great land${c.lands.isles[1] ? ` · ${c.lands.isles[0]} of ${c.lands.isles[1]} lands over the water` : ''}${c.lands.far.length ? ` · beyond the sea: ${c.lands.far.join(', ')}` : ''}`);
+      if (c.lands.out) fact('Exploring now', c.lands.out);
+      if (c.lands.sites.length) fact('Good land told of', c.lands.sites.map((q) => `${q.by}'s find, ${q.where} (${q.years ? `${q.years} year${q.years > 1 ? 's' : ''} ago` : 'this year'})`).join('; '));
+    }
     if (c.coin) fact('Coin', `${c.coinFine}% good silver${c.coinFine < 85 ? ' · clipped and worn, prices up' : ''}${c.debased ? ` · debased ${c.debased === 1 ? 'once' : `${c.debased} times`}` : ''}${c.recoined ? ` · struck anew ${c.recoined === 1 ? 'once' : `${c.recoined} times`}` : ''}`);
     fact('A trader carries', c.barter ? `${c.cap} baskets' worth` : '·');
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
@@ -382,7 +387,7 @@ const Economy = (() => {
     s.appendChild(goodsTable(c));
     if (c.relations && c.relations.length) {
       const r = section('Neighbours', 'how things stand with the other tribe groups');
-      const STATE_COL = { hostile: '#e06a5a', wary: '#e0a060', trading: '#8fc47a', 'at peace': '#9d9282' };
+      const STATE_COL = { hostile: '#e06a5a', wary: '#e0a060', trading: '#8fc47a', 'at peace': '#9d9282', 'never met': '#6f675b' };
       r.appendChild(table(['Tribe group', 'Relations', 'Tension', 'Raids between them', 'Places taken'], c.relations.map((k) => {
         const name = el('span', 'e-cell');
         const d = el('i', 'dot');

@@ -589,3 +589,76 @@ test('conquerors throw down the stone that boasts of beating them', () => {
   assert.ok(b.down);
   assert.match(S._culture.memView(s, b).text, /victory over/);
 });
+
+test('each people knows only the land its own folk have seen, and scouts bring home news of more', () => {
+  const s = S.newTribe(T0, 3);
+  run(s, S.DAY);
+  const mine = s.clans.find((c) => !c.stranger), other = s.clans.find((c) => c.stranger);
+  const far = s.settlements.find((t) => t.clan === other.id);
+  assert.ok(S._knows(s, other, Math.floor(far.x), Math.floor(far.y)), 'a people knows its own home');
+  assert.ok(!S._knows(s, mine, Math.floor(far.x), Math.floor(far.y)), 'but strangers far off have not seen it');
+  const cells = () => S.seenView(s).cells.reduce((n, v) => n + v, 0);
+  const land = cells();
+  assert.ok(land < S.seenView(s).cells.length * 0.4, 'most of the world is still unknown');
+  let out = false, home = false;
+  for (let d = 0; d < 160 && !home; d++) {
+    run(s, S.DAY);
+    out = out || (s.trips || []).length > 0;
+    home = s.clans.some((c) => (c.sites || []).length);
+  }
+  assert.ok(out, 'somebody goes out to scout');
+  assert.ok(home, 'and comes home with word of a good place');
+});
+
+test('an older world, where all peoples shared one map, keeps what was on it', () => {
+  const s = S.newTribe(T0, 5);
+  run(s, S.DAY);
+  const raw = JSON.parse(JSON.stringify(S.serialize(s)));
+  delete raw.ownMaps;
+  for (const c of raw.clans) {
+    delete c.known;
+    delete c.met;
+  }
+  raw.seen = raw.seen.map((v, i) => (v || i % 3 === 0 ? 1 : 0));
+  const old = S.restore(raw, T0);
+  const was = raw.seen.reduce((n, v) => n + v, 0);
+  run(old, S.DAY);
+  assert.ok(S.seenView(old).cells.reduce((n, v) => n + v, 0) >= was);
+  assert.ok(old.clans.filter((c) => c.known).length >= 4);
+});
+
+test('a ship of discovery finds an island, and its people know it from then on', () => {
+  const s = S.newTribe(T0, 2);
+  run(s, S.DAY * 2);
+  const c = s.clans.find((k) => k.stranger);
+  // a port of thirty on the coast, with sails
+  let port = null;
+  for (const t of s.settlements) if (S._landing(s, t)) port = t;
+  if (!port) {
+    port = s.settlements.find((t) => t.clan === c.id);
+    outer: for (let y = 10; y < S.H - 10; y++) for (let x = 10; x < S.W - 10; x++) {
+      port.x = x + 0.5;
+      port.y = y + 0.5;
+      delete port.landing;
+      if (s.tiles[y * S.W + x] !== 2 && !S._isleAt(s, x, y) && S._landing(s, port)) break outer;
+    }
+  }
+  port.nomad = false;
+  const k = s.clans[port.clan - 1];
+  k.techs.canoes = k.techs.sailing = true;
+  for (const p of s.people) if (p.settle !== port.id && s.settlements[p.settle - 1].clan !== 1) {
+    p.settle = port.id;
+    p.x = port.x;
+    p.y = port.y;
+  }
+  const isle = s.isles[0];
+  assert.ok(!S._knows(s, k, isle.x, isle.y));
+  for (let d = 0; d < 400 && !s.isles.some((I) => I.found); d++) {
+    port.food = 2000;
+    run(s, S.DAY);
+  }
+  const got = s.isles.find((I) => I.found);
+  assert.ok(got, 'an island was found');
+  assert.ok(S._knows(s, s.clans[got.found.clan - 1], got.x, got.y));
+  assert.ok(s.people.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+});
