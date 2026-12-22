@@ -3123,7 +3123,8 @@ function woesDay(s, c) {
     // the first thought: we have given too little
     c.offerAt = s.tick;
     c.trust = Math.min(60, c.trust + 12);
-    for (const t of sts) t.food -= Math.min(t.food * 0.1, t.pop * 0.5);
+    // (out of what they can spare: a handful of people in spring gives a token, not its seed corn)
+    for (const t of sts) t.food -= Math.min(t.pop * 0.5, Math.max(0, t.food - t.pop * 5) * 0.1);
     if (isMine(c) || pop >= 150) log(s, `After ${WOES[c.woe.k].after}, the ${c.name} feared they had given ${god} too little. They killed their best beasts at the shrine and prayed for ${WOES[c.woe.k].for}.`, 'faith');
   } else if (c.trust < 28 && faithOfClan(s, c).old && !(c.turnAt > s.tick - YEAR * 25) && rnd(s) < 0.35) turnToGod(s, c, sts);
 }
@@ -3195,7 +3196,7 @@ function keeperDay(s, st, c, shrine) {
 // dusk, so they cost food but no work. What is on the table depends on the stores: a rich feast is
 // talked about for days, a thin one is a sad thing, and in a hungry year there is none. To the great
 // feast the neighbours are asked, and peoples who have eaten together are slower to quarrel.
-const FEAST_DUSK = 0.6, FEAST_NIGHT = 0.8; // when an evening feast begins and ends (part of the day)
+const FEAST_DUSK = DUSK, FEAST_NIGHT = 0.8; // when an evening feast begins and ends (part of the day)
 function feastsDay(s, holy) {
   const se = seasonOf(s), day = s.tick - (s.tick % DAY);
   for (const c of livingClans(s)) {
