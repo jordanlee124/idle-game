@@ -368,7 +368,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
+  let woodsTex = null, atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -592,8 +592,16 @@ uniform sampler2D uBare;
 uniform sampler2D uSnowO;
 uniform vec4 uCam;
 uniform vec4 uView;
+uniform sampler2D uWoods;  // bare winter trees, repeating, premultiplied
+uniform vec4 uWoodsAt;     // x: how many tiles that picture spans (0: none yet)
 uniform vec4 uSeason; // how much: drought, autumn, bare woods, snow
 float lumOf(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float soft(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 vec3 clipColor(vec3 c) {
   float l = lumOf(c), n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
   if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-5);
@@ -619,6 +627,19 @@ void main() {
       c = lay(c, texture(uAutumn, ouv), uSeason.y, true);
       c = lay(c, texture(uBare, ouv), uSeason.z, true);
       c = lay(c, texture(uSnowO, ouv), uSeason.w, false);
+      if (uWoodsAt.x > 0.0) {
+        // Broadleaf woods in winter: the baked trees are in leaf, so lay the forest floor over them (leaf mould, then
+        // snow) and bare trees on that. The wood's edge is ragged, and two pieces of the picture take turns so its
+        // repeat never shows.
+        vec2 wt = world / uWoodsAt.x;
+        vec4 w1 = texture(uWoods, wt), w2 = texture(uWoods, wt.yx * vec2(1.0, -1.0) + 0.37);
+        vec4 w = mix(w1, w2, smoothstep(0.42, 0.58, soft(world * 0.13)));
+        float near = smoothstep(4.0, 11.0, uCam.z), n = mix(0.5, soft(world * 1.9), near); // no speckle far out
+        float in_ = smoothstep(0.12, 0.8, texture(uBare, ouv).a / 0.686 + (n - 0.5) * 0.35) * smoothstep(0.5, 0.95, uSeason.z);
+        vec3 snowy = mix(vec3(0.57, 0.58, 0.58), vec3(0.72, 0.74, 0.74), mix(0.5, soft(world * 0.8), near));
+        vec3 ground = mix(vec3(0.33, 0.30, 0.19), snowy, min(1.0, uSeason.w * 1.2));
+        c = mix(c, vec4(ground * (1.0 - w.a) + w.rgb, 1.0), in_);
+      }
     }
   }
   finalColor = c;
@@ -841,9 +862,9 @@ void main() {
       groundRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       terrBox = new P.Container();
       detailBox = new P.Container();
-      seasonU = new P.UniformGroup({ uSeason: { value: new Float32Array(4), type: 'vec4<f32>' } });
+      seasonU = new P.UniformGroup({ uSeason: { value: new Float32Array(4), type: 'vec4<f32>' }, uWoodsAt: { value: new Float32Array(4), type: 'vec4<f32>' } });
       const blankTex = P.Texture.from(blank());
-      seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, mood, seasonU } }) });
+      seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, uWoods: blankTex.source, mood, seasonU } }) });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
       objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
@@ -907,15 +928,28 @@ void main() {
       old.destroy(true);
     }
   }
-  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint]
+  // the repeating picture of bare winter woods for the far map, `span` tiles across
+  function setWoods(canvas, span) {
+    if (!ok) return;
+    if (woodsTex) woodsTex.destroy(true);
+    woodsTex = window.PIXI.Texture.from(canvas);
+    const src = woodsTex.source;
+    src.autoGenerateMipmaps = true; // zoomed out it melts into an even grey-brown
+    src.style.addressMode = 'repeat';
+    src.style.mipmapFilter = 'linear';
+    src.update();
+    seasonMesh.shader.resources.uWoods = src;
+    seasonU.uniforms.uWoodsAt[0] = span;
+  }
+  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint, turn]
   function setTrees(list) {
     if (!ok || !cellTex.length) return;
     const P = window.PIXI;
     crownPC.removeParticles();
     shadowPC.removeParticles();
-    trees = list.map(([x, y, rad, cell, ph, sh, tint]) => ({
+    trees = list.map(([x, y, rad, cell, ph, sh, tint, turn]) => ({
       x, y, rad, cell, ph, sh,
-      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint }),
+      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint, rotation: turn || 0 }),
       shadow: new P.Particle({ texture: cellTex[sh], anchorX: 0.5, anchorY: 0.5 }),
     }));
     for (let k = 0; k < trees.length; k += 2000) {
@@ -1140,5 +1174,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, present, get on() { return ok; } };
+  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, setWoods, present, get on() { return ok; } };
 })();

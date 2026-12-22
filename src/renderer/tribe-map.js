@@ -429,14 +429,18 @@ const TribeMap = (() => {
   // where a tree stands in its tile and how big it is (tile units), and whether it is a conifer
   function treeShape(x, y, i, r) {
     const conifer = conifers[i] === 1;
-    // conifers differ more in size: slim young ones under tall old ones
-    const rad = (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16) * (conifer ? 0.72 + h(i, 78) * 0.44 : 1); // a young or cut-back tree is smaller
-    // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
-    return [x + 0.5 + (h(i, 61) - 0.5) * 0.5, y + 0.5 + (h(i, 62) - 0.5) * 0.5, rad, conifer];
+    // sizes differ: slim young trees under tall old ones, and here and there a great spreading oak
+    const q = h(i, 78), rad = (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16) * (conifer ? 0.72 + q * 0.44 : 0.7 + q * 0.42 + (q > 0.9 ? 0.12 : 0)); // a young or cut-back tree is smaller
+    // Set well off the tile grid, so a wood doesn't stand in rows: slow noise pushes neighbours the same way, which
+    // bends the rows and opens and closes the wood, and each tree strays a little on its own. By the water less.
+    // (Never from what stands next to it that can change, or a tree would jump when its neighbour is felled.)
+    const cap = isWater(x - 1, y) || isWater(x + 1, y) || isWater(x, y - 1) || isWater(x, y + 1) ? 0.25 : 0.43;
+    const off = (n, k) => Math.max(-cap, Math.min(cap, (vnoise(x * 0.43, y * 0.43, n) - 0.5) * 0.9 + (h(i, k) - 0.5) * 0.8));
+    return [x + 0.5 + off(81, 61), y + 0.5 + off(82, 62), rad, conifer];
   }
   function drawTree(c, x, y, i, r, P = TPX) {
     const [tx, ty, tr, conifer] = treeShape(x, y, i, r), cx = tx * P, cy = ty * P, rad = tr * P;
-    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
+    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, BARE0 + ((h(i, 66) * BARE_N) | 0) * 131);
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
     c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
@@ -691,54 +695,74 @@ const TribeMap = (() => {
       return `rgb(${Math.round(mix(a[0], b[0], amt))},${Math.round(mix(a[1], b[1], amt))},${Math.round(mix(a[2], b[2], amt))})`;
     });
   }
-  // a broadleaf tree in winter: bare limbs spreading from the trunk, a twiggy haze, snow along the tops of the boughs
-  function drawBareTree(c, cx, cy, rad, i) {
-    c.fillStyle = 'rgba(30,40,55,0.12)';
-    c.beginPath();
-    c.ellipse(cx + rad * 0.35, cy + rad * 0.4, rad * 0.85, rad * 0.7, 0, 0, Math.PI * 2);
-    c.fill();
-    // the fine twigs read as a thin brown haze, in a few uneven clumps rather than one disc
-    c.fillStyle = 'rgba(104,86,72,0.2)';
-    for (let k = 0; k < 4; k++) {
-      const a = h(i, 90 + k) * 6.283, d = rad * 0.3;
-      c.beginPath();
-      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.45 + h(i, 94 + k) * 0.2), 0, Math.PI * 2);
-      c.fill();
+  // The limbs of a bare tree seen from above, as line pieces [x0, y0, x1, y1] sorted by how far out they are (0 the
+  // great limbs .. 4 the twigs), for a crown of radius 1. They leave the trunk unevenly, bend, and fork into ever
+  // finer wood until they reach a ragged edge, so neighbouring crowns lace into each other.
+  const BARE_N = 16, BARE0 = 7001; // how many shapes of bare tree a wood is made of, and the first one's number
+  const limbSets = new Map();
+  function limbsOf(i, fine) {
+    const key = i * 8 + fine;
+    let out = limbSets.get(key);
+    if (out) return out;
+    if (limbSets.size > 600) limbSets.clear();
+    out = [[], [], [], [], []];
+    let k = 0;
+    const rnd = () => h(i, 900 + k++);
+    const lean = rnd() * 6.283; // the crown reaches further to one side
+    const grow = (x, y, a, L, d) => {
+      const steps = d < 2 ? 2 : 1;
+      for (let q = 0; q < steps; q++) {
+        a += (rnd() - 0.5) * 0.55;
+        const x1 = x + Math.cos(a) * L / steps, y1 = y + Math.sin(a) * L / steps;
+        out[d].push([x, y, x1, y1]);
+        x = x1;
+        y = y1;
+        // a side shoot part of the way along
+        if (d < fine && q < steps - 1 && rnd() < 0.8) grow(x, y, a + (rnd() < 0.5 ? -1 : 1) * (0.6 + rnd() * 0.5), L * (0.5 + rnd() * 0.2), d + 1);
+      }
+      if (d >= fine) return;
+      const n = d >= 2 && rnd() < 0.35 ? 3 : 2, open = 0.5 + rnd() * 0.45;
+      for (let q = 0; q < n; q++) grow(x, y, a + (q / (n - 1) - 0.5) * 2 * open * (0.6 + rnd() * 0.5), L * (0.56 + rnd() * 0.24), d + 1);
+    };
+    const n = 4 + ((rnd() * 3) | 0), turn = rnd() * 6.283;
+    for (let q = 0; q < n; q++) {
+      const a = turn + ((q + (rnd() - 0.5) * 0.7) / n) * 6.283;
+      grow(0, 0, a, (0.36 + rnd() * 0.14) * (1 + 0.22 * Math.cos(a - lean)), 0);
     }
-    // a few crooked limbs of uneven length, each forking once or twice
-    const n = 4 + ((h(i, 71) * 3) | 0), lw = Math.max(0.8, rad * 0.09);
-    c.strokeStyle = '#54453a';
+    limbSets.set(key, out);
+    return out;
+  }
+  // bark: great limbs, then twigs (oak and elm, ash, birch with its purple twigs, alder and hazel)
+  const BARK = [['#4b3e34', '#6b5a4c'], ['#5d544a', '#7c7064'], ['#a9a198', '#6d5058'], ['#43382f', '#76594a']];
+  const LIMB_W = [0.1, 0.06, 0.036, 0.022, 0.015];
+  function strokeLimbs(c, cx, cy, rad, sets, from, to, width) {
+    for (let d = from; d <= to; d++) {
+      c.lineWidth = width(d);
+      c.beginPath();
+      for (const [x0, y0, x1, y1] of sets[d]) {
+        c.moveTo(cx + x0 * rad, cy + y0 * rad);
+        c.lineTo(cx + x1 * rad, cy + y1 * rad);
+      }
+      c.stroke();
+    }
+  }
+  // a broadleaf tree in winter: limbs forking from the trunk into a lace of twigs, snow lying along the boughs
+  function drawBareTree(c, cx, cy, rad, i, shade = true) {
+    const fine = rad >= 24 ? 4 : rad >= 10 ? 3 : 2, sets = limbsOf(i, fine), bark = BARK[(h(i, 71) * 4) | 0];
     c.lineCap = 'round';
-    const snowy = [];
-    for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2 + (h(i, 72 + k) - 0.5) * 1.1, L = rad * (0.55 + h(i, 80 + k) * 0.45);
-      const f = 0.35 + h(i, 98 + k) * 0.3, bend = (h(i, 102 + k) - 0.5) * 0.6;
-      const mx = cx + Math.cos(a + bend * 0.5) * L * f, my = cy + Math.sin(a + bend * 0.5) * L * f;
-      c.lineWidth = lw;
-      c.beginPath();
-      c.moveTo(cx, cy);
-      c.lineTo(mx, my);
-      c.stroke();
-      c.lineWidth = lw * 0.55;
-      c.beginPath();
-      const forks = h(i, 106 + k) < 0.5 ? [-0.5, 0.35] : [0.1];
-      for (const fo of forks) {
-        const b = a + bend + fo, r2 = L * (1 - f) * (0.8 + h(i, 110 + k) * 0.3), ex = mx + Math.cos(b) * r2, ey = my + Math.sin(b) * r2;
-        c.moveTo(mx, my);
-        c.lineTo(ex, ey);
-        snowy.push([mx, my, ex, ey]);
-      }
-      c.stroke();
+    if (shade) {
+      c.strokeStyle = 'rgba(40,52,76,0.2)';
+      strokeLimbs(c, cx + rad * 0.2, cy + rad * 0.24, rad, sets, 0, Math.min(2, fine), (d) => Math.max(0.6, rad * LIMB_W[d] * 1.3));
     }
+    c.globalAlpha = 0.72;
+    c.strokeStyle = bark[1];
+    strokeLimbs(c, cx, cy, rad, sets, 2, fine, (d) => Math.max(0.45, rad * LIMB_W[d]));
+    c.globalAlpha = 1;
+    c.strokeStyle = bark[0];
+    strokeLimbs(c, cx, cy, rad, sets, 0, 1, (d) => Math.max(0.7, rad * LIMB_W[d]));
     if (gs.snow > 0.05) {
-      c.strokeStyle = 'rgba(242,246,250,' + Math.min(1, gs.snow * 1.1).toFixed(2) + ')';
-      c.lineWidth = lw * 0.45;
-      c.beginPath();
-      for (const [mx, my, ex, ey] of snowy) {
-        c.moveTo(mx - lw * 0.25, my - lw * 0.3);
-        c.lineTo(mx + (ex - mx) * 0.6 - lw * 0.25, my + (ey - my) * 0.6 - lw * 0.3);
-      }
-      c.stroke();
+      c.strokeStyle = 'rgba(242,246,250,' + Math.min(0.9, gs.snow).toFixed(2) + ')';
+      strokeLimbs(c, cx - rad * 0.012, cy - rad * 0.014, rad, sets, 0, Math.min(2, fine), (d) => Math.max(0.35, rad * LIMB_W[d] * 0.45));
     }
     c.lineCap = 'butt';
   }
@@ -5652,8 +5676,8 @@ const TribeMap = (() => {
     if (sk === treeAtlasSK) return;
     treeAtlasSK = sk;
     treeMode = se.bare >= 0.5 ? 'bare' : se.autumn > 0 ? 'autumn' : 'summer';
-    // cells: 0 the shadow, 1 a conifer's, 2-17 conifers (4 kinds x 4 shapes), then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 6
-    const n = LEAF0 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : 6), cols = 10;
+    // cells: 0 the shadow, 1 a conifer's, 2-17 conifers (4 kinds x 4 shapes), then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 16 and the shadows of their limbs
+    const n = LEAF0 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : BARE_N * 2), cols = 10;
     const c = document.createElement('canvas');
     c.width = cols * TCELL;
     c.height = Math.ceil(n / cols) * TCELL;
@@ -5662,9 +5686,8 @@ const TribeMap = (() => {
     // the shadow: a soft dark pool, a crown's width
     {
       const [x, y] = at(0), gr = g.createRadialGradient(x, y, TR0 * 0.2, x, y, TR0 * 1.05);
-      const thin = treeMode === 'bare' ? 0.35 : 1; // bare limbs throw hardly any
-      gr.addColorStop(0, `rgba(10,25,10,${0.42 * thin})`);
-      gr.addColorStop(0.7, `rgba(10,25,10,${0.3 * thin})`);
+      gr.addColorStop(0, 'rgba(10,25,10,0.42)');
+      gr.addColorStop(0.7, 'rgba(10,25,10,0.3)');
       gr.addColorStop(1, 'rgba(10,25,10,0)');
       g.fillStyle = gr;
       g.fillRect(x - TCELL / 2, y - TCELL / 2, TCELL, TCELL);
@@ -5692,23 +5715,56 @@ const TribeMap = (() => {
     } else if (treeMode === 'autumn') {
       for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(LEAF0 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
     } else {
-      for (let k = 0; k < 6; k++) drawBareTree(g, ...at(LEAF0 + k), TR0, SHAPES[k]);
+      for (let k = 0; k < BARE_N; k++) {
+        drawBareTree(g, ...at(LEAF0 + k), TR0, BARE0 + k * 131, false);
+        // the limbs' own thin shadow on the snow
+        g.lineCap = 'round';
+        g.strokeStyle = 'rgba(38,50,76,0.34)';
+        strokeLimbs(g, ...at(LEAF0 + BARE_N + k), TR0, limbsOf(BARE0 + k * 131, 4), 0, 3, (d) => TR0 * LIMB_W[d] * 1.25);
+        g.lineCap = 'butt';
+      }
+      if (!woodsMade) woodsPicture(c, at); // once is enough: from afar the snow on the boughs hardly shows
     }
     gs = was;
     MapGL.setTreeAtlas(c, TCELL, n);
     treeAtlasVer++;
   }
+  // A piece of bare winter wood that repeats without a seam, WOODS_T tiles across, put together from the same trees
+  // as the close view: the GPU lays it over the broadleaf woods of the far map, whose baked trees are in leaf
+  const WOODS_T = 32, WOODS_P = 24;
+  let woodsMade = false;
+  function woodsPicture(atlas, at) {
+    const n = WOODS_T * WOODS_P, c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d'), k0 = WOODS_P / TR0;
+    for (const pass of [BARE_N, 0])
+      for (let q = 0; q < WOODS_T * WOODS_T * 1.5; q++) {
+        const cell = (h(q, 84) * BARE_N) | 0, a = h(q, 85) * 6.283, z = k0 * (0.4 + h(q, 86) * 0.42);
+        const X = ((q % WOODS_T) + 0.5 + (h(q, 87) - 0.5) * 0.95) * WOODS_P + (pass ? 4 : 0), Y = ((Math.floor(q / WOODS_T) % WOODS_T) + 0.5 + (h(q, 88) - 0.5) * 0.95) * WOODS_P + (pass ? 5 : 0);
+        const [ax, ay] = at(LEAF0 + pass + cell), R = TCELL * 0.71 * z;
+        for (const dx of [-n, 0, n]) for (const dy of [-n, 0, n]) {
+          if (X + dx < -R || Y + dy < -R || X + dx > n + R || Y + dy > n + R) continue;
+          g.setTransform(z * Math.cos(a), z * Math.sin(a), -z * Math.sin(a), z * Math.cos(a), X + dx, Y + dy);
+          g.drawImage(atlas, ax - TCELL / 2, ay - TCELL / 2, TCELL, TCELL, -TCELL / 2, -TCELL / 2, TCELL, TCELL);
+        }
+      }
+    MapGL.setWoods(c, WOODS_T);
+    woodsMade = true;
+  }
   function treeCell(x, y, i, conifer) {
     const shape = (h(i, 66) * 4) | 0;
     if (conifer) return 2 + coniferKind(x, y, i) * 4 + shape;
-    if (treeMode === 'bare') return LEAF0 + ((h(i, 66) * 6) | 0);
+    if (treeMode === 'bare') return LEAF0 + ((h(i, 66) * BARE_N) | 0);
     if (treeMode === 'autumn') return LEAF0 + (((h(i, 65) * 4) | 0) * 5 + autumnPick(x, y, i)) * 4 + shape;
     const [deep, k] = crownPick(x, y, i);
     return LEAF0 + (deep * 4 + k) * 4 + shape;
   }
   // the trees of the close-up squares that are painted (the others still show the baked map's trees)
   function gpuTrees(s) {
-    if (!detailWant(s)) return false;
+    if (!detailWant(s)) {
+      if (seasonAmounts().snow > 0) treeAtlas(); // the far map's bare woods are made from it
+      return false;
+    }
     treeAtlas();
     const [cx0, cx1, cy0, cy1] = detailRange(s), ready = [];
     for (let cy = cy0; cy <= cy1; cy++)
@@ -5729,8 +5785,15 @@ const TribeMap = (() => {
             const [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]);
             if (wallVer && onWall(tx, ty)) continue; // no tree grows through a wall or a gateway
             // each conifer a touch lighter or darker, bluer or browner than the next
-            const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80);
-            list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283, con ? 1 : 0, con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : 0xffffff]);
+            const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80), cell = treeCell(x, y, i, con), bare = treeMode === 'bare' && !con;
+            const tint = con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : bare ? (Math.round(l) * 0x10101) : 0xffffff;
+            // a bare tree is turned its own way, so no two look alike
+            list.push([tx, ty, tr * (bare ? 1.1 : 1), cell, h(i, 68) * 6.283, con ? 1 : bare ? cell + BARE_N : 0, tint, bare ? h(i, 69) * 6.283 : 0]);
+            // and saplings and hazel stems show between the big trees once the leaves are down
+            if (bare && h(i, 83) < 0.45) {
+              const sc = LEAF0 + ((h(i, 89) * BARE_N) | 0), sx_ = x + 0.12 + h(i, 91) * 0.76, sy_ = y + 0.12 + h(i, 92) * 0.76;
+              if (!(wallVer && onWall(sx_, sy_))) list.push([sx_, sy_, 0.2 + h(i, 93) * 0.16, sc, h(i, 94) * 6.283, sc + BARE_N, 0xf0ece8, h(i, 95) * 6.283]);
+            }
           }
       }
       MapGL.setTrees(list);
