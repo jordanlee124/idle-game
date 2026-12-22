@@ -16246,9 +16246,10 @@ function splitSettlements(s) {
       if (!best || sc > best.sc) best = { x: q.x, y: q.y, sc, site: q, r };
     }
     if (!best) continue;
-    // far from home a couple alone would not last: more families go together
+    // far from home a couple alone would not last: more families go together, but never so many that
+    // the village they leave is gutted
     if (best.r > 48) for (const w of couples) {
-      if (group.size >= 12) break;
+      if (group.size >= Math.min(12, st.pop / 4)) break;
       if (!group.has(w) && !w.unfree && hash(w.id, s.tick, 4731) < 0.5) addFam(w);
     }
     if (best.site) kx.sites = kx.sites.filter((q) => q !== best.site);
