@@ -371,7 +371,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], shadowTex = null, crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
+  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -536,7 +536,8 @@ void main() {
   vec2 px = vec2(2.5 / uView.x, 0.0), py = vec2(0.0, 2.5 / uView.y);
   float m = texture(uMask, vUV).a * 2.0 + texture(uMask, vUV + px).a + texture(uMask, vUV - px).a + texture(uMask, vUV + py).a + texture(uMask, vUV - py).a;
   float under = smoothstep(0.03, 0.35, m / 6.0);
-  finalColor = c * (1.0 - 0.62 * under);
+  float tall = smoothstep(0.53, 0.56, m / 6.0); // over walls, towers and the great halls hardly a leaf is left
+  finalColor = c * (1.0 - 0.62 * under) * (1.0 - 0.8 * tall);
 }`;
   const objFrag = `#version 300 es
 precision highp float;
@@ -883,34 +884,40 @@ void main() {
     return ok;
   }
 
-  // the trees' pictures: one cell each, drawn by tribe-map.js in the season (shadow in cell 0)
+  // the trees' pictures: one cell each, drawn by tribe-map.js in the season (shadows in cells 0, broadleaf, and 1, conifer)
   function setTreeAtlas(canvas, cell, n) {
     if (!ok) return;
     const P = window.PIXI;
-    if (!atlasTex) atlasTex = P.Texture.from(canvas);
-    atlasTex.source.resize(canvas.width, canvas.height);
-    atlasTex.source.update();
+    // each season's sheet has its own size, and changing the size of a texture already in use left every tree
+    // invisible, so a new season gets a new texture
+    const old = atlasTex, oldCells = cellTex;
+    // smaller copies for the zooms where a crown is only a few pixels wide, so its boughs don't turn to grain
+    atlasTex = new P.Texture({ source: new P.CanvasSource({ resource: canvas, autoGenerateMipmaps: true, mipmapFilter: 'linear' }) });
     const cols = Math.floor(canvas.width / cell);
     cellTex = [];
     for (let k = 0; k < n; k++) cellTex.push(new P.Texture({ source: atlasTex.source, frame: new P.Rectangle((k % cols) * cell, Math.floor(k / cols) * cell, cell, cell) }));
-    shadowTex = cellTex[0];
     for (const t of trees) {
-      t.crown.texture = cellTex[t.cell] || cellTex[1];
-      t.shadow.texture = shadowTex;
+      t.crown.texture = cellTex[t.cell] || cellTex[2];
+      t.shadow.texture = cellTex[t.sh];
     }
+    crownPC.texture = shadowPC.texture = null; // (they keep the first sheet they were given)
     crownPC.update();
     shadowPC.update();
+    if (old) {
+      for (const c of oldCells) c.destroy();
+      old.destroy(true);
+    }
   }
-  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase]
+  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint]
   function setTrees(list) {
     if (!ok || !cellTex.length) return;
     const P = window.PIXI;
     crownPC.removeParticles();
     shadowPC.removeParticles();
-    trees = list.map(([x, y, rad, cell, ph]) => ({
-      x, y, rad, cell, ph,
-      crown: new P.Particle({ texture: cellTex[cell] || cellTex[1], anchorX: 0.5, anchorY: 0.5 }),
-      shadow: new P.Particle({ texture: shadowTex, anchorX: 0.5, anchorY: 0.5 }),
+    trees = list.map(([x, y, rad, cell, ph, sh, tint]) => ({
+      x, y, rad, cell, ph, sh,
+      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint }),
+      shadow: new P.Particle({ texture: cellTex[sh], anchorX: 0.5, anchorY: 0.5 }),
     }));
     for (let k = 0; k < trees.length; k += 2000) {
       shadowPC.addParticle(...trees.slice(k, k + 2000).map((t) => t.shadow));

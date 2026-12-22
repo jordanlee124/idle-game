@@ -361,6 +361,11 @@ function wireIpc() {
     push();
     return ok;
   });
+  ipcMain.handle('game:gift', (_e, id, gift) => {
+    const ok = sim.chooseGift(state, id, gift);
+    push();
+    return ok;
+  });
   ipcMain.handle('game:newPair', () => {
     const ok = sim.newPair(state);
     push();
