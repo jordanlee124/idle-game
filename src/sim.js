@@ -5125,6 +5125,8 @@ function herdWants(s, st, c) {
   if (keepsBeast(st, 'sheep')) w.sheep += st.sheepRun || 0; // fields put down to grass after a mass death
   const most = Math.max(2, L.grass * GRASS_LU);
   if (lu > most) for (const k of BEAST_KINDS) if (k !== 'pig') w[k] *= most / lu;
+  // a bull and a few cows at the least, or there will be no calves
+  if (w.cow) w.cow = Math.max(w.cow, Math.min(6, st.pop * 0.3));
   return w;
 }
 // the share of the ploughing a place has oxen for
@@ -5271,6 +5273,7 @@ const WILD_FROM = { goat: 'wild goats', sheep: 'wild sheep', pig: 'wild boar', c
 function tamingYear(s) {
   s.tamed = s.tamed || {};
   const live = s.settlements.filter((t) => t.pop && !t.nomad && clanOfSt(s, t).techs.husbandry);
+  const camps = s.settlements.filter((t) => t.pop && t.steppe); // the steppe herders sell cattle and sheep too
   const roll = (st, k, q) => hash(st.id * 7 + q, s.tick + BEAST_KINDS.indexOf(k) * 13, 4211 + (s.seed | 0));
   for (const st of live) {
     const c = clanOfSt(s, st);
@@ -5282,13 +5285,13 @@ function tamingYear(s) {
       if (keepsBeast(st, k)) { folk[k] = folk[k] || s.tick; continue; }
       if (k === 'pig' && L.tree < 0.08 && !c.techs.farming) continue; // nothing to feed them on
       // from kin, who give freely, or from a people they are not at odds with, for a price
-      const seller = live.filter((o) => o !== st && ((o.beasts && o.beasts[k]) || 0) >= (k === 'cow' ? 5 : 7) && Math.hypot(o.x - st.x, o.y - st.y) < 45 && !o.herdIll && (canBoat(c) || regionAt(s, o.x, o.y) === regionAt(s, st.x, st.y)) && (o.clan === st.clan || !(s.rel[relKey(c, clanOfSt(s, o))] && s.rel[relKey(c, clanOfSt(s, o))].t >= 0.6)))
+      const seller = live.concat(camps).filter((o) => o !== st && ((o.beasts && o.beasts[k]) || 0) >= (k === 'cow' ? 4 : 7) && Math.hypot(o.x - st.x, o.y - st.y) < (k === 'cow' && c.techs.plough ? 80 : 45) && !o.herdIll && (canBoat(c) || regionAt(s, o.x, o.y) === regionAt(s, st.x, st.y)) && (o.clan === st.clan || !(s.rel[relKey(c, clanOfSt(s, o))] && s.rel[relKey(c, clanOfSt(s, o))].t >= 0.6)))
         .sort((x, y) => (y.clan === st.clan) - (x.clan === st.clan) || Math.hypot(x.x - st.x, x.y - st.y) - Math.hypot(y.x - st.x, y.y - st.y))[0];
       if (seller && roll(st, k, 1) < (seller.clan === st.clan ? 0.6 : 0.2)) {
         const n = k === 'cow' ? 2 : 3 + Math.floor(roll(st, k, 2) * 2);
         seller.beasts[k] -= n;
         b[k] = (b[k] || 0) + n;
-        countHerd(seller);
+        if (!seller.steppe) countHerd(seller);
         if (!folk[k] && seller.clan !== st.clan) log(s, `${st.name} got its first ${BEASTS[k].many} from ${seller.name}, of the ${clanOfSt(s, seller).name}, and the ${c.name} are learning to keep them.`, 'farm');
         folk[k] = folk[k] || s.tick;
         continue;
@@ -5413,7 +5416,10 @@ function herdPlagueDay(s) {
     if (st.beasts && !st.steppe) {
       st.herdLoss.was = Math.round(headsOf(st));
       st.herdLoss.back = s.tick + YEAR * d.years * 2;
-      for (const b of BEAST_KINDS) st.beasts[b] = (st.beasts[b] || 0) * (1 - ill.f * ILL_ON[ill.k][b]);
+      for (const b of BEAST_KINDS) {
+        const n = st.beasts[b] || 0;
+        st.beasts[b] = Math.max(Math.min(n, 2), n * (1 - ill.f * ILL_ON[ill.k][b])); // one or two always live through it
+      }
       countHerd(st);
     }
     st.herdIll = null;
