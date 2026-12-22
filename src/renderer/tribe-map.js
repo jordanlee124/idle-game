@@ -5567,7 +5567,7 @@ const TribeMap = (() => {
         const e = detail.get(cy * 4096 + cx);
         if (e && !e.dirty && e.P === detailP && e.sk === detailSK) ready.push(cy * 4096 + cx);
       }
-    const key = ready.join(',') + '|' + treeAtlasVer + '|' + detailP;
+    const key = ready.join(',') + '|' + treeAtlasVer + '|' + detailP + '|' + wallVer;
     if (key !== treeKey) {
       treeKey = key;
       const list = [];
@@ -5578,6 +5578,7 @@ const TribeMap = (() => {
             const i = y * world.W + x;
             if (world.tiles[i] !== T.TREE) continue;
             const [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]);
+            if (wallVer && onWall(tx, ty)) continue; // no tree grows through a wall or a gateway
             // each conifer a touch lighter or darker, bluer or browner than the next
             const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80);
             list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283, con ? 1 : 0, con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : 0xffffff]);
@@ -5656,6 +5657,10 @@ const TribeMap = (() => {
       const px = sx(b.x + 0.5), py = sy(b.y + 0.5) + s * 0.4;
       glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
       glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
+    }
+    for (const st of snap.settlements) {
+      if (!frameClose || !wallsInView(st, s)) continue;
+      for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.5);
     }
     // a lamp at the end of a bigger landing's pier
     if (s >= 10) for (const L of landingsInView(s)) for (const [x, y] of L.lamps) glow(sx(x), sy(y), s * 2.4, '255,190,104', 0.5);
@@ -6218,59 +6223,257 @@ const TribeMap = (() => {
     return out;
   }
 
-  // A stone wall at radius WR, built round as far as frac, with gates where streets reach or cross it
-  // and a tower each side of a gate.
-  function drawWall(st, pl, WR, frac, s, x, y) {
-    const wr = WR * s, gates = [];
-    const addGate = (a) => {
-      if (!gates.some((g) => Math.abs(Math.atan2(Math.sin(g - a), Math.cos(g - a))) < 0.15)) gates.push(a);
+  // ---------- town walls (town-walls.js lays them out and paints the pieces) ----------
+  // a town's rings: the wall standing or going up, and an outgrown older one inside it until it comes down
+  const wallLayouts = new Map();
+  function wallRings(st) {
+    const w = st.wall, pl = st.plan;
+    if (!w || !pl || !world) return [];
+    // the roads that end in this town pass the wall too: its own, and those of the places that came from it
+    const roads = [];
+    for (const o of snap.settlements) {
+      const r = o.road;
+      if (!r || !r.pts || r.pts.length < 2 || !r.f) continue;
+      const a = r.pts[0], z = r.pts[r.pts.length - 1], far = w.r + 1;
+      if (o === st || Math.hypot(a[0] - st.x, a[1] - st.y) < far || Math.hypot(z[0] - st.x, z[1] - st.y) < far) roads.push(r);
+    }
+    const sig = [w.r, w.f.toFixed(3), w.old, pl.key, roads.map((r) => `${r.pts.length}:${r.pts[0]}:${r.f.toFixed(2)}`)].join('|');
+    let e = wallLayouts.get(st.id);
+    if (e && e.sig === sig && e.world === world) return e.rings;
+    const local = (l) => l.map(([x, y]) => [x - st.x, y - st.y]);
+    const ways = [
+      ...pl.lines.map((l, i) => ({ pts: local(l), main: i < (pl.wide || 0) })),
+      ...roads.map((r) => ({ pts: local(roadLine(r)), main: true, road: true })),
+    ];
+    const wet = (x, y) => {
+      const wx = st.x + x, wy = st.y + y;
+      return wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER;
     };
-    for (const l of pl.lines) {
-      for (const [px, py] of [l[0], l[l.length - 1]]) if (WR > pl.R && Math.hypot(px - st.x, py - st.y) >= pl.R - 0.8) addGate(Math.atan2(py - st.y, px - st.x));
-      for (let i = 0; i + 1 < l.length; i++) {
-        const d1 = Math.hypot(l[i][0] - st.x, l[i][1] - st.y) - WR, d2 = Math.hypot(l[i + 1][0] - st.x, l[i + 1][1] - st.y) - WR;
-        if (d1 * d2 > 0 || d1 === d2) continue;
-        const t = d1 / (d1 - d2), px = l[i][0] + (l[i + 1][0] - l[i][0]) * t, py = l[i][1] + (l[i + 1][1] - l[i][1]) * t;
-        addGate(Math.atan2(py - st.y, px - st.x));
+    const ring = (R, f, old) => ({ old, ...TownWalls.layoutOf({ R, f, ways, reach: pl.R, wet, seed: st.id }) });
+    e = { sig, world, rings: [ring(w.r, w.f, false)] };
+    if (w.old) e.rings.push(ring(w.old, 1, true));
+    e.x = st.x;
+    e.y = st.y;
+    wallLayouts.set(st.id, e);
+    wallVer++;
+    return e.rings;
+  }
+  let wallVer = 0; // counts changes to where the walls stand
+  // does a standing wall, a tower or the way through a gate cover this point?
+  function onWall(px, py) {
+    for (const e of wallLayouts.values()) {
+      if (e.world !== world) continue;
+      const x = px - e.x, y = py - e.y, d = Math.hypot(x, y);
+      for (const L of e.rings) {
+        if (Math.abs(d - L.R) > 2) continue;
+        if (L.towers.some((o) => Math.hypot(o.at[0] - x, o.at[1] - y) < 1.1)) return true;
+        if (L.gates.some((g) => Math.abs(x * Math.sin(g.a) - y * Math.cos(g.a)) < 1.9 && x * Math.cos(g.a) + y * Math.sin(g.a) > 0)) return true;
+        if (Math.abs(d - L.R) < 1.3 && L.spans.some(({ p, q }) => {
+          const vx = q[0] - p[0], vy = q[1] - p[1], u = Math.max(0, Math.min(1, ((x - p[0]) * vx + (y - p[1]) * vy) / (vx * vx + vy * vy || 1)));
+          return Math.hypot(p[0] + vx * u - x, p[1] + vy * u - y) < 0.95;
+        })) return true;
       }
     }
-    const gap = Math.min(0.5, 1.2 / WR), n = Math.max(24, Math.ceil(WR * 8)), upTo = Math.min(1, frac) * Math.PI * 2;
-    const norm = (t) => ((t % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    const wet = (t) => {
-      const wx = st.x + Math.cos(t) * WR, wy = st.y + Math.sin(t) * WR;
-      return !world || wx < 0 || wy < 0 || wx >= world.W || wy >= world.H || world.tiles[Math.floor(wy) * world.W + Math.floor(wx)] === T.WATER;
-    };
-    const open = (t) => norm(t) <= upTo + 1e-6 && !wet(t) && !gates.some((g) => Math.abs(Math.atan2(Math.sin(t - g), Math.cos(t - g))) < gap);
-    const wall = () => {
-      ctx.beginPath();
-      let on = false;
-      for (let k = 0; k <= n; k++) {
-        const t = (k / n) * Math.PI * 2, px = x + Math.cos(t) * wr, py = y + Math.sin(t) * wr;
-        if (!open(t)) on = false;
-        else if (!on) {
-          ctx.moveTo(px, py);
-          on = true;
-        } else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    };
-    ctx.lineCap = 'butt';
-    ctx.strokeStyle = '#5e5a52';
-    ctx.lineWidth = Math.max(2, s * 0.7);
-    wall();
-    ctx.strokeStyle = '#8e897e';
-    ctx.lineWidth = Math.max(1, s * 0.35);
-    wall();
-    for (const g of gates)
-      for (const t of [g - gap, g + gap]) {
-        if (norm(t) > upTo || wet(t)) continue;
-        const tx = x + Math.cos(t) * wr, ty = y + Math.sin(t) * wr, z = Math.max(3, s * 1.1);
-        rect(tx - z / 2 + s * 0.15, ty - z / 2 + s * 0.2, z, z, 'rgba(0,0,0,0.3)');
-        rect(tx - z / 2, ty - z / 2, z, z, '#6e6a60');
-        rect(tx - z * 0.3, ty - z * 0.3, z * 0.6, z * 0.6, '#8e897e');
-      }
-    ctx.lineCap = 'round';
+    return false;
   }
+  // the built part of a road, as one line of points
+  function roadLine(r) {
+    const segs = roadSegs(r);
+    return segs.length ? [[segs[0][0], segs[0][1]], ...segs.map((g) => [g[2], g[3]])] : [];
+  }
+  const wallsInView = (st, s) => st.wall && st.pop && onScreen(sx(st.x), sy(st.y), (st.wall.r + 4) * s);
+  // on the ground, under the wall: the dry ditch outside it, the way in at each gate, and the footing dug
+  // where the ring is not built yet
+  function drawWallGround(st, s, x, y) {
+    for (const L of wallRings(st)) {
+      const R = L.R, snow = snowNow;
+      if (!L.old && s >= CLOSE * 0.6) {
+        // the ditch runs along the wall and stops at the gates and the water
+        const arcs = L.spans.map((sp) => [Math.atan2(sp.p[1], sp.p[0]), Math.atan2(sp.q[1], sp.q[0])]);
+        const band = (r, w, c) => {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = w * s;
+          ctx.beginPath();
+          for (let [a, b] of arcs) {
+            while (b < a) b += Math.PI * 2;
+            // short of the way in, where the arc ends at a gate
+            for (const g of L.gates) {
+              if (Math.abs(Math.atan2(Math.sin(a - g.a), Math.cos(a - g.a))) < 1.5 / R) a = g.a + 1.7 / R;
+              if (Math.abs(Math.atan2(Math.sin(b - g.a), Math.cos(b - g.a))) < 1.5 / R) b = g.a - 1.7 / R;
+            }
+            while (b < a - Math.PI) b += Math.PI * 2;
+            while (b > a + Math.PI * 1.5) b -= Math.PI * 2;
+            if (b - a < 0.4 / R) continue;
+            ctx.moveTo(x + Math.cos(a) * r * s, y + Math.sin(a) * r * s);
+            ctx.arc(x, y, r * s, a, b);
+          }
+          ctx.stroke();
+        };
+        ctx.lineCap = 'round';
+        ctx.save();
+        ctx.globalAlpha *= Math.min(1, Math.max(0.3, (s - 6) / 10)); // fainter from farther off
+        // earth thrown up and trodden, then the ditch deepening to its bottom, and the lit far lip
+        band(R + 0.95, 1.25, `rgba(112,94,62,${0.2 * (1 - snow * 0.7)})`);
+        band(R + 0.95, 0.85, `rgba(78,66,42,${0.26 * (1 - snow * 0.5)})`);
+        band(R + 0.92, 0.55, `rgba(58,48,32,${0.28 * (1 - snow * 0.5)})`);
+        band(R + 0.88, 0.28, `rgba(34,28,20,${0.26 * (1 - snow * 0.5)})`);
+        band(R + 1.4, 0.09, snow > 0.3 ? 'rgba(250,252,255,0.35)' : 'rgba(206,188,140,0.18)');
+        ctx.restore();
+      }
+      // the way through each gate, trodden bare
+      ctx.lineCap = 'butt';
+      for (const g of L.gates) {
+        const c = Math.cos(g.a), d = Math.sin(g.a), w = TownWalls.GATE[g.main ? 'main' : 'side'].open * 1.7;
+        for (const [k, rgb, al] of [[1, '110,86,56', 0.5 - snow * 0.2], [0.72, '168,138,96', 0.7 - snow * 0.35]]) {
+          const x0 = x + c * (R - 1.6) * s, y0 = y + d * (R - 1.6) * s, x1 = x + c * (R + 2.4) * s, y1 = y + d * (R + 2.4) * s;
+          const gr = ctx.createLinearGradient(x0, y0, x1, y1); // it fades into the street and the grass at its ends
+          gr.addColorStop(0, `rgba(${rgb},0)`);
+          gr.addColorStop(0.25, `rgba(${rgb},${al})`);
+          gr.addColorStop(0.6, `rgba(${rgb},${al})`);
+          gr.addColorStop(1, `rgba(${rgb},0)`);
+          ctx.strokeStyle = gr;
+          ctx.lineWidth = w * k * s;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+      }
+      // the line of the wall to come: a dug footing, with stone laid ready beside it
+      ctx.lineCap = 'butt';
+      for (const [a, b] of L.trench) {
+        for (const [r, w, c] of [[R, 0.62, 'rgba(120,96,62,0.45)'], [R, 0.36, 'rgba(56,42,26,0.5)']]) {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = w * s;
+          ctx.beginPath();
+          ctx.arc(x, y, r * s, a, b);
+          ctx.stroke();
+        }
+        if (s < CLOSE * 0.6) continue;
+        const near = Math.min(b, a + 5 / R); // the masons' heaps, close to where they are working
+        for (let k = 0; k < 14; k++) {
+          const t = a + 0.6 / R + (near - a) * h(st.id, 500 + k), r = R - 0.75 - h(st.id, 520 + k) * 0.5, z = (0.09 + h(st.id, 540 + k) * 0.08) * s;
+          const px = x + Math.cos(t) * r * s, py = y + Math.sin(t) * r * s, v = Math.round(h(st.id, 560 + k) * 34);
+          rect(px - z, py - z * 0.6 + z * 0.5, z * 2, z * 1.3, 'rgba(40,32,22,0.5)');
+          rect(px - z, py - z * 0.7, z * 2, z * 1.3, `rgb(${146 + v},${140 + v},${128 + v})`);
+        }
+      }
+      ctx.lineCap = 'round';
+    }
+  }
+  // from the middle zoom, where houses are squares: the ring in two tones, with its towers and gates
+  function drawWallsFar(st, s, x, y) {
+    for (const L of wallRings(st)) {
+      const c = TownWalls.stoneOf(st.id), rgb = (d) => `rgb(${c.map((v) => Math.round(v + d - (L.old ? 16 : 0))).join(',')})`;
+      const lines = () => {
+        ctx.beginPath();
+        for (const sp of L.spans) {
+          ctx.moveTo(x + sp.p[0] * s, y + sp.p[1] * s);
+          ctx.lineTo(x + sp.q[0] * s, y + sp.q[1] * s);
+        }
+        ctx.stroke();
+      };
+      ctx.lineCap = 'butt';
+      ctx.save();
+      ctx.translate(0, Math.max(1, s * 0.2));
+      ctx.strokeStyle = rgb(-92);
+      ctx.lineWidth = Math.max(2.4, s * 0.72);
+      lines();
+      ctx.restore();
+      ctx.strokeStyle = snowNow > 0.3 ? '#dfe3e8' : rgb(14);
+      ctx.lineWidth = Math.max(1.4, s * 0.5);
+      lines();
+      const tower = (p, r, top) => {
+        circle(x + p[0] * s, y + p[1] * s + Math.max(1, r * 0.35), r, rgb(-92));
+        circle(x + p[0] * s, y + p[1] * s, r * 0.86, top);
+      };
+      for (const p of L.towers) tower(p.at, Math.max(1.8, s * 0.52), rgb(22));
+      for (const g of L.gates) for (const e of g.ends) tower(e, Math.max(g.main ? 2.2 : 1.5, s * (g.main ? 0.6 : 0.42)), g.main && !L.old ? TownWalls.roofOf(st.id)[0] : rgb(22));
+      ctx.lineCap = 'round';
+    }
+  }
+  // one piece of a wall from its kept picture (they share the homes' budget)
+  function wallPic(st, L, kind, o, i, s, shut) {
+    const snowQ = Math.round(snowNow * 12) / 12;
+    const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP)));
+    const B = o.box || (o.box = {}), b = B[kind] || (B[kind] = TownWalls.boxOf(kind, o)), id = `wall|${st.id}|${L.old ? 1 : 0}|${kind}|${i}`;
+    let e = homePics.get(id);
+    // a piece keeps its picture while its place in the ring stays the same (o is made anew with the layout)
+    const key = [b.map((v) => v.toFixed(2)), o.raw ? 1 : 0, shut ? 1 : 0, snowQ, sq.toFixed(2), glOn ? 1 : 0].join('|');
+    if (!e || e.key !== key) {
+      if (e) homePicBytes -= e.c.width * e.c.height * 4;
+      const cw = Math.max(2, Math.ceil((b[2] - b[0]) * sq)), ch = Math.max(2, Math.ceil((b[3] - b[1]) * sq));
+      const c = e && e.c.width === cw && e.c.height === ch ? e.c : document.createElement('canvas'); // the card's copy keeps its size
+      c.width = cw;
+      c.height = ch;
+      const g = c.getContext('2d');
+      g.setTransform(1, 0, 0, 1, -b[0] * sq, -b[1] * sq);
+      TownWalls.paint(g, kind, o, { q: sq, snow: snowQ, old: L.old, baked: !glOn, shut, seed: st.id });
+      e = { key, c, sq, ver: (e ? e.ver : 0) + 1 };
+      homePics.set(id, e);
+      homePicBytes += c.width * c.height * 4;
+    }
+    e.used = homePicFrame;
+    return e;
+  }
+  const besieged = (st) => (snap.sieges || []).some((q) => Math.hypot(q[0] - st.x, q[1] - st.y) < 1);
+  // the standing walls, up close. over: only what people walk beneath (the gatehouses), drawn after them
+  function drawWalls(s, t, over) {
+    for (const st of snap.settlements) {
+      if (!(st.wall && st.pop) && wallLayouts.delete(st.id)) wallVer++; // the walls of a dead town are gone
+      if (!wallsInView(st, s)) continue;
+      const x = sx(st.x), y = sy(st.y), shut = besieged(st);
+      for (const L of wallRings(st)) {
+        const put = (kind, o, i, tall) => {
+          const b = (o.box && o.box[kind]) || TownWalls.boxOf(kind, o);
+          const px = x + b[0] * s, py = y + b[1] * s, w = (b[2] - b[0]) * s, hh = (b[3] - b[1]) * s;
+          if (px > W || py > H || px + w < 0 || py + hh < 0) return;
+          const e = wallPic(st, L, kind, o, i, s, shut), dw = e.c.width / e.sq * s, dh = e.c.height / e.sq * s;
+          if (over) ctx.drawImage(e.c, px, py, dw, dh);
+          else stampPic(e, px, py, dw, dh);
+          if (tall) maskStamp((m) => m.drawImage(e.c, px, py, dw, dh), tall);
+        };
+        if (over) {
+          L.gates.forEach((g, i) => {
+            put('arch', g, i, 0);
+            if (g.main && !L.old) drawGateTrim(st, g, s, t, x, y);
+          });
+          continue;
+        }
+        L.spans.forEach((o, i) => put('span', o, i, 0.8));
+        const up = [...L.towers.map((o, i) => ['tower', o, i, 1.15]), ...L.gates.map((o, i) => ['gate', o, i, o.main ? 1.3 : 0.95])];
+        up.sort((a, b) => a[1].at[1] - b[1].at[1]);
+        for (const u of up) put(...u);
+      }
+    }
+  }
+  // what moves at a main gate: a pennant in the people's colour on each tower, and torches after dusk
+  function drawGateTrim(st, g, s, t, x, y) {
+    const col = clanColor(st.clan);
+    for (const [k, e] of g.ends.entries()) {
+      const px = x + e[0] * s, py = y + (e[1] - 0.28) * s, l = s * 0.62, top = py - s * 0.62;
+      ctx.strokeStyle = '#3a2a1a';
+      ctx.lineWidth = Math.max(1, s * 0.045);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px, top);
+      ctx.stroke();
+      const wv = (u) => Math.sin(t * 3.2 + k + g.a * 5 - u * 4) * s * 0.05 * u;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(px, top);
+      ctx.quadraticCurveTo(px + l * 0.5, top + s * 0.04 + wv(0.6), px + l, top + s * 0.13 + wv(1));
+      ctx.quadraticCurveTo(px + l * 0.5, top + s * 0.2 + wv(0.6), px, top + s * 0.27);
+      ctx.fill();
+    }
+    if (snap.hasFire && darkAt(snap.tod) > 0.15) for (const [px, py] of gateTorches(g)) {
+      const f = 0.85 + 0.15 * Math.sin(t * 11 + px * 9);
+      circle(x + px * s, y + py * s, s * 0.09 * f, '#ff9a3c');
+      circle(x + px * s, y + (py - 0.02) * s, s * 0.045 * f, '#ffe6a0');
+    }
+  }
+  // a torch beside the way on each side, just outside the gate
+  const gateTorches = (g) => [-1, 1].map((e) => [g.at[0] + Math.cos(g.a) * 0.62 - Math.sin(g.a) * 0.5 * e, g.at[1] + Math.sin(g.a) * 0.62 + Math.cos(g.a) * 0.5 * e]);
 
   // town plans: a square, streets out from it, rings around it, and walls round a city
   function drawPlans(s, alpha) {
@@ -6395,9 +6598,8 @@ const TribeMap = (() => {
       // market stalls round the square, once a people uses coins
       if (st.stalls && sqLv && s > 5) drawStalls(st, pl, s, x, y);
       if (st.wall) {
-        // the wall being built (or standing), and an outgrown older wall inside it until it comes down
-        drawWall(st, pl, st.wall.r, st.wall.f, s, x, y);
-        if (st.wall.old) drawWall(st, pl, st.wall.old, 1, s, x, y);
+        drawWallGround(st, s, x, y);
+        if (s < CLOSE * 0.6) drawWallsFar(st, s, x, y);
       }
     }
     ctx.restore();
@@ -10065,6 +10267,7 @@ const TribeMap = (() => {
       ensureFit();
       for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
+      drawWalls(s, t, false);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
     } else if (far < 1) {
@@ -10209,6 +10412,7 @@ const TribeMap = (() => {
     nameBoxes = [];
     trimPplPics();
     for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
+    drawWalls(s, t, true); // the gatehouses pass over the heads of those going through
     settleFresh();
     warAir(s, t); // dust, arrows and banners over the men
 
