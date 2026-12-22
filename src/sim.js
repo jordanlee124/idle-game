@@ -3271,6 +3271,11 @@ function feastGuests(s, c, st) {
   }
   return out;
 }
+// where someone stands at a feast: in a ring round the fire, wider for a bigger place
+function feastSpot(s, st) {
+  const a = rnd(s) * Math.PI * 2, r = 1.9 + Math.sqrt(rnd(s)) * (0.8 + Math.sqrt(st.pop) * 0.16);
+  return { x: st.x + Math.cos(a) * r, y: st.y + Math.sin(a) * r };
+}
 // While a people keeps its god's great feast, others who pray to the same god do not raid it
 const godsPeace = (s, a, b) => !!a.faith && a.faith === b.faith && feastsOf(godOf(s, a)).some((f) => f.great && f.season === seasonOf(s));
 // feasting now; and the good a feast does while people still talk about it (a thin one half as much)
@@ -10856,10 +10861,9 @@ function decide(s, p) {
     return { type: 'socialize', tx: h.x, ty: h.y, t: 60 };
   }
   // everyone gathers in the square on a festival day
-  if (feasting(s, st) && age >= 6 && rnd(s) < 0.6) {
-    // in a ring round the fire, wider for a bigger place
-    const a = rnd(s) * Math.PI * 2, r = 1.9 + Math.sqrt(rnd(s)) * (0.8 + Math.sqrt(st.pop) * 0.16);
-    return { type: 'socialize', tx: st.x + Math.cos(a) * r, ty: st.y + Math.sin(a) * r, t: 60 };
+  if (feasting(s, st) && st.feastSeason === 2 && age >= 6 && rnd(s) < 0.6) {
+    const f = feastSpot(s, st);
+    return { type: 'socialize', tx: f.x, ty: f.y, t: 60 };
   }
   if (age < 6) {
     const m = byId(s, p.mother);
@@ -10872,7 +10876,7 @@ function decide(s, p) {
   // town, by their own door) until it is time to sleep; reapers work on while the light lasts,
   // and those far afield camp where they are
   if (timeOfDay(s) >= DUSK && !reaping && !(p.job === 'herder' && summerOn(s, st)) && Math.hypot(st.x - p.x, st.y - p.y) < DUSK_REACH) {
-    const ev = eveningSpot(s, p, st);
+    const ev = feasting(s, st) ? feastSpot(s, st) : eveningSpot(s, p, st); // on a feast night supper is eaten round the great fire
     if (p.hunger < SUPPER && st.food >= 1) return { type: 'eat', tx: ev.x, ty: ev.y, supper: true };
     return { type: 'socialize', tx: ev.x, ty: ev.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), hearth: true };
   }
