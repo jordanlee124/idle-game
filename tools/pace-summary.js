@@ -23,7 +23,15 @@ const stats = (rs) => {
 const h = stats(head), b = stats(base);
 const line = (k, x) => (x ? `${k}: ${x.n} worlds, mean ${x.mean}, median ${x.median}, min ${x.min}, max ${x.max}, under 20: ${x.under20}, ${x.ms} ms/tick` : `${k}: no results`);
 const rows = Object.keys(head).sort((a, b) => a - b).map((k) => `${k}:${head[k].end}${base[k] ? '/' + base[k].end : ''}`).join(' ');
-const text = [line('head', h), b ? line('base', b) : null, `per seed (head${b ? '/base' : ''}): ${rows}`].filter(Boolean).join('\n');
+// what befell rulers, added up over all worlds (long runs)
+const ruleOf = (rs) => {
+  const o = {};
+  for (const r of Object.values(rs)) for (const [k, n] of Object.entries(r.rule || {})) o[k] = (o[k] || 0) + n;
+  return o;
+};
+const avg = (rs, k) => { const v = Object.values(rs); return v.length ? (v.reduce((a, r) => a + (r[k] || 0), 0) / v.length).toFixed(1) : '-'; };
+const whole = (k, rs) => `${k} world: ${avg(rs, 'world')} people, ${avg(rs, 'places')} places, ${avg(rs, 'groups')} peoples; rulers: ${JSON.stringify(ruleOf(rs))}`;
+const text = [line('head', h), b ? line('base', b) : null, whole('head', head), b ? whole('base', base) : null, `per seed (head${b ? '/base' : ''}): ${rows}`].filter(Boolean).join('\n');
 console.log(text);
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```\n' + text + '\n```\n');
 // one annotation per line, so the result can be read from the API without downloading logs

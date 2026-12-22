@@ -31,12 +31,19 @@ function render(snap) {
   if (!snap) return;
   $('pop').textContent = snap.pop;
   $('faith').textContent = Math.floor(snap.faith);
-  $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok));
+  $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok || u.gifts));
   const e = [...snap.log].reverse().find((x) => x.kind !== 'tally') || snap.log[snap.log.length - 1];
   const line = alertLine(snap) || battleLine(snap);
   $('event').textContent = line ? line.text : e ? e.text : '';
   $('event').title = $('event').textContent;
   $('event').className = 'w-event' + (line ? ` w-alert w-${line.kind}` : '');
+  // the milestone nearest to being reached: its name, and a thin bar along the bottom
+  const g = snap.ahead && snap.ahead.next[0];
+  $('wnext').classList.toggle('hidden', !g);
+  $('wgoal').textContent = g ? `★ Next: ${g.name} · ${goalEta(g) || goalCount(g)}` : '';
+  if (g) {
+    $('wbar').style.width = `${Math.round(g.f * 100)}%`;
+  }
   $('fire').classList.toggle('night', snap.night);
   $('wspeed').textContent = snap.speed === 0 ? 'paused' : snap.speed > 1 ? `${snap.speed}×` : '';
 }

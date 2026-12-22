@@ -1,7 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let last = null;
 let selectedId = null;
-let powersKey = '';
 let lastLogTick = -1;
 
 const KIND_ICON = { tally: '∑', birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', rule: '♛', legend: '☆', faith: '☼', mile: '★', info: '·' };
@@ -27,6 +26,7 @@ function render(snap) {
     $('weather').textContent = WX[snap.weather] || '';
     $('seasonBadge').className = `season-badge ${snap.seasonName} ${snap.weather || ''}`;
   }
+  renderAhead(snap.ahead);
   $('clock').textContent = snap.night ? '☾' : '☀';
   renderWarBar(snap);
   $('pop').textContent = snap.pop;
@@ -64,38 +64,7 @@ function render(snap) {
   TechTree.update(snap);
   $('extinct').classList.toggle('hidden', !snap.extinct);
 
-  // upgrades: build rows once, then update text and enabled state
-  const key = snap.upgrades.map((u) => u.id).join();
-  if (key !== powersKey) {
-    powersKey = key;
-    $('powers').innerHTML = '';
-    let headed = false;
-    for (const u of snap.upgrades) {
-      if (u.great && !headed) {
-        headed = true;
-        const hd = document.createElement('div');
-        hd.className = 'pw-head';
-        hd.textContent = 'Great blessings · for a grown people';
-        $('powers').appendChild(hd);
-      }
-      const b = document.createElement('button');
-      b.className = u.great ? 'power great' : 'power';
-      b.dataset.id = u.id;
-      b.innerHTML = '<div class="pw-top"><span class="pw-name"></span><span class="pw-lvl"></span></div><div class="pw-desc"></div><div class="pw-cost"></div>';
-      b.querySelector('.pw-name').textContent = u.name;
-      b.addEventListener('click', () => window.tribe.upgrade(u.id));
-      $('powers').appendChild(b);
-    }
-  }
-  for (const u of snap.upgrades) {
-    const b = $('powers').querySelector(`[data-id="${u.id}"]`);
-    b.disabled = !u.ok;
-    b.querySelector('.pw-lvl').textContent = u.level >= u.max ? 'MAX' : `${u.level}/${u.max}`;
-    b.querySelector('.pw-desc').textContent = u.next ? `Next: ${u.next}` : u.now;
-    b.querySelector('.pw-cost').textContent = u.lock || (u.cost === null ? '' : `${u.cost.toLocaleString()} faith`);
-    b.classList.toggle('locked', !!u.lock);
-    b.title = `Now: ${u.now}`;
-  }
+  Blessings.update(snap);
 
   // chronicle: newest first, only re-render when something new happened
   const newest = snap.log.length ? snap.log[snap.log.length - 1].tick * 1000 + snap.log.length : -1;
@@ -314,6 +283,7 @@ $('openTree').addEventListener('click', (e) => {
 $('techBox').addEventListener('click', () => TechTree.open());
 $('openEcon').addEventListener('click', () => Economy.open());
 $('histBtn').addEventListener('click', () => History.open());
+$('aheadPanel').addEventListener('click', () => History.open('miles'));
 $('stores').addEventListener('click', () => Economy.open());
 $('treeClose').addEventListener('click', () => TechTree.close());
 $('tree').addEventListener('click', (e) => e.target === $('tree') && TechTree.close());
@@ -388,6 +358,7 @@ function showAway(a) {
   if (a.mine.length) evList(a.mine, a.mineMore, a.mineKinds, a.mine);
   else body.appendChild(el('div', 'more', 'Quiet years: no wars, plagues, famines or new rulers among your own people.'));
   if (a.learned.length) body.appendChild(el('div', 'learned', `💡 Learned ${a.learned.length > 8 ? `${a.learned.slice(0, 7).join(', ')} and ${a.learned.length - 7} more` : a.learned.join(', ')}.`));
+  if (a.blessings && a.blessings.length) body.appendChild(el('div', 'learned', `✦ By your blessings: ${a.blessings.join('; ')}.`));
   if (a.world.length) {
     body.appendChild(el('h3', null, 'The wider world'));
     evList(a.world, a.worldMore, a.worldKinds, a.world);
@@ -400,14 +371,41 @@ function showAway(a) {
 }
 function goalRow(g) {
   const r = el('div', 'goal');
-  r.append(el('b', null, g.name), el('small', null, g.say[0].toUpperCase() + g.say.slice(1)));
-  if (g.goal > 1 && g.f > 0) {
-    const bar = el('div', 'progress'), i = el('i');
+  const how = g.how ? `. ${g.how}` : '';
+  const eta = goalEta(g);
+  r.append(el('b', null, g.name), el('span', 'n', goalCount(g)), el('small', null, `${g.say[0].toUpperCase() + g.say.slice(1)}${how}${eta ? ` · ${eta}` : ''}`));
+  const bar = el('div', 'progress'), i = el('i');
+  i.style.width = `${Math.round(g.f * 100)}%`;
+  bar.appendChild(i);
+  if (g.was != null && g.f - g.was >= 0.01) {
+    // the part won while away, in a lighter shade at the end of the bar
+    i.style.width = `${Math.round(g.was * 100)}%`;
+    const more = el('i', 'gain');
+    more.style.width = `${Math.round((g.f - g.was) * 100)}%`;
+    bar.appendChild(more);
+  }
+  r.append(bar);
+  return r;
+}
+// the goals nearest to being reached, always in sight beside the map
+let aheadKey = '';
+function renderAhead(a) {
+  if (!a) return;
+  const key = JSON.stringify(a);
+  if (key === aheadKey) return;
+  aheadKey = key;
+  $('aheadPanel').classList.toggle('hidden', !a.next.length);
+  $('aheadCount').textContent = `· ${a.done} of ${a.total}`;
+  const box = $('ahead');
+  box.innerHTML = '';
+  for (const g of a.next) {
+    const r = el('div', 'ah'), bar = el('div', 'progress'), i = el('i');
     i.style.width = `${Math.round(g.f * 100)}%`;
     bar.appendChild(i);
-    r.append(bar);
+    r.append(el('b', null, g.name), el('span', null, goalEta(g) || goalCount(g)), bar);
+    r.title = `${g.say[0].toUpperCase() + g.say.slice(1)}. ${g.how || goalCount(g)}`;
+    box.appendChild(r);
   }
-  return r;
 }
 $('awayHist').addEventListener('click', () => {
   $('away').classList.add('hidden');
