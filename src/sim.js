@@ -3090,7 +3090,7 @@ function driftDay(s) {
     const cluster = far.filter((t) => Math.hypot(t.x - core.x, t.y - core.y) < 25);
     const pop = cluster.reduce((n, t) => n + t.pop, 0);
     if (pop < 25) continue;
-    const hold = (c.techs.chiefdom ? 0.5 : 1) * (c.techs.roads ? 0.6 : 1) * (c.techs.law ? 0.6 : 1);
+    const hold = (c.techs.chiefdom ? 0.5 : 1) * (c.techs.roads ? 0.6 : 1) * (c.techs.law ? 0.6 : 1) * (cluster.some((t) => t.scouted && s.tick - t.founded < YEAR * 40) ? 0.4 : 1); // a young colony still looks to the people who sent it
     if (rnd(s) > 0.02 * hold) continue; // places drift apart over generations, not in a season
     const n = newClan(s, c.id);
     n.god = rnd(s) < 0.5 ? c.god : null; // some keep the old god, some find a new one
@@ -13994,7 +13994,7 @@ function splitAt(s, st) {
 
 // The most living places in a world. At forty, the land stopped filling after about eighty years with half of
 // it still empty and a third of the villages overcrowded.
-const MAX_PLACES = +(process.env.MAX_PLACES || 60);
+const MAX_PLACES = +(process.env.MAX_PLACES || 50);
 const TOWN_SETTLE_BELOW = +(process.env.TOWN_SETTLE_BELOW || 36);
 function splitSettlements(s) {
   // only so many living places (ruins do not count: deserted or sacked land can be settled again)
@@ -14045,7 +14045,7 @@ function splitSettlements(s) {
     for (const q of kx.sites) {
       const r = Math.hypot(q.x - st.x, q.y - st.y), v = landValue(s, q.x, q.y, kx.techs);
       if (r > SITE_FAR || v <= 0 || (!canBoat(kx) && regions(s)[idx(q.x, q.y)] !== regionAt(s, st.x, st.y))) continue;
-      const sc = v * 1.1 - r * 0.08 - Math.max(0, r - 48) * 0.05; // somebody has stood there and can lead the way
+      const sc = v * 1.1 - r * 0.08 - Math.max(0, r - 40) * 0.15; // somebody has stood there and can lead the way
       if (!best || sc > best.sc) best = { x: q.x, y: q.y, sc, site: q, r };
     }
     if (!best) continue;
@@ -15925,6 +15925,7 @@ const api = {
   _colonyYear: (s) => colonyYear(s),
   _isleYear: (s) => isleYear(s),
   _isleAt: isleAt,
+  _landing: landingFor,
   _knows: (s, c, x, y) => knows(s, c, x, y),
   _scoutsDay: (s) => scoutsDay(s),
   _shipsDay: (s) => shipsDay(s),

@@ -7879,6 +7879,15 @@ const TribeMap = (() => {
       for (let q = 1; q < v.way.length; q++) tot += Math.hypot(v.way[q][0] - v.way[q - 1][0], v.way[q][1] - v.way[q - 1][1]);
       const pts = [];
       for (let d = 0; d < 9; d += 0.7) pts.push(along(v.way, Math.max(0, Math.min(1, f + ((v.out ? -1 : 1) * d) / (tot || 1)))));
+      if (v.explore && v.mine && s < CLOSE) {
+        const lab = v.out ? `${v.lead}'s ship, exploring` : `${v.lead}'s ship, homeward`;
+        ctx.font = '600 11px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(0,0,0,0.65)';
+        ctx.fillText(lab, sx(x) + 1, sy(y) - 15);
+        ctx.fillStyle = '#ffe3a8';
+        ctx.fillText(lab, sx(x), sy(y) - 16);
+      }
       const z = Math.max(1, 15 / (s * BoatArt.KIND.trader.len));
       drawBoat('trader', x, y, v.out ? ang : ang + Math.PI, s, t, { z, v: 0.9, sail: 'plain', good: v.out ? 'food' : 'pots', pts, trav: (v.out ? f : 1 - f) * tot, k: i, crew: [[-0.4, 0.05], [0.36, -0.1]], alpha: 1 - Math.max(0, f - 0.85) / 0.15 });
     }
@@ -7888,7 +7897,7 @@ const TribeMap = (() => {
   // the cloud, and a marker with the name of the one who leads. The places they came home to tell of stand
   // on the map as little cairns until somebody settles there.
   function drawScouts(s, t, a) {
-    const far = s < CLOSE * 0.6;
+    const far = s < CLOSE;
     ctx.save();
     ctx.textAlign = 'center';
     if (far) for (const [x, y, by] of snap.sites || []) {
@@ -7920,17 +7929,19 @@ const TribeMap = (() => {
       const lead = (snap.people || []).find((p) => p[6] === 'scout' && Math.hypot(p[1] - q.x, p[2] - q.y) < 0.2);
       const at = lead ? personPos(lead[0], a) : q, px = sx(at.x), py = sy(at.y);
       // footprints, left and right of the way they went
-      ctx.fillStyle = 'rgba(70,44,20,0.85)';
       const pts = [...q.track, [at.x, at.y]], gap = Math.max(7, s * 0.9);
       let left = gap, side = 1;
       for (let i = 1; i < pts.length; i++) {
         const x0 = sx(pts[i - 1][0]), y0 = sy(pts[i - 1][1]), dx = sx(pts[i][0]) - x0, dy = sy(pts[i][1]) - y0, l = Math.hypot(dx, dy);
         if (!l) continue;
         for (; left < l; left += gap) {
-          const ux = dx / l, uy = dy / l;
-          ctx.beginPath();
-          ctx.ellipse(x0 + ux * left - uy * side * 2, y0 + uy * left + ux * side * 2, 2.1, 1.2, Math.atan2(uy, ux), 0, Math.PI * 2);
-          ctx.fill();
+          const ux = dx / l, uy = dy / l, fx = x0 + ux * left - uy * side * 2.2, fy = y0 + uy * left + ux * side * 2.2, an = Math.atan2(uy, ux);
+          for (const [g, col] of [[0.9, 'rgba(255,240,205,0.4)'], [0, '#3c2410']]) {
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.ellipse(fx, fy, 2.6 + g, 1.5 + g, an, 0, Math.PI * 2);
+            ctx.fill();
+          }
           side = -side;
         }
         left -= l;
@@ -9166,8 +9177,13 @@ const TribeMap = (() => {
     tradeLabels = [];
   }
   // where the world map's legend sits (see drawClanNames), so no name is written under it
+  // the peoples the map names: those with a place on known land (all of them, in a world from before own maps)
+  const metClans = () => {
+    const on = new Set(snap.settlements.filter((t) => t.pop && onMap(t.x, t.y)).map((t) => t.clan));
+    return snap.clans.filter((c) => c.pop > 0 && on.has(c.id));
+  };
   function legendBox() {
-    const n = snap.clans.filter((c) => c.pop > 0).length, rows = Math.min(n, LEGEND_MAX);
+    const n = metClans().length, rows = Math.min(n, LEGEND_MAX);
     return [W - 246, 4, W - 4, 36 + rows * 18];
   }
   const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
@@ -9181,7 +9197,7 @@ const TribeMap = (() => {
     ctx.font = '700 13px Segoe UI, sans-serif';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
     ctx.lineJoin = 'round';
-    const list = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    const list = metClans().sort((a, b) => b.pop - a.pop);
     for (const c of list) {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop && onMap(t.x, t.y));
       if (!sts.length) continue;
@@ -9214,7 +9230,7 @@ const TribeMap = (() => {
     if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
     ctx.textBaseline = 'alphabetic';
     // legend
-    const all = snap.clans.filter((c) => c.pop > 0).sort((a, b) => b.pop - a.pop);
+    const all = metClans().sort((a, b) => b.pop - a.pop);
     const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
     ctx.textAlign = 'left';
     ctx.globalAlpha = alpha * 0.92;
