@@ -479,6 +479,68 @@ test('people already ill in an older save get through it', () => {
   assert.ok(!q.sick && Number.isFinite(q.health) && t.people.includes(q));
 });
 
+// a small realm of three villages under a chief with a grown son and a brother
+function realm(seed) {
+  const s = S.newTribe(0, seed);
+  s.people = [];
+  s.deer = [];
+  const c = s.clans[0], base = s.settlements[0];
+  s.settlements = [0, 1, 2].map((i) => ({ ...JSON.parse(JSON.stringify(base)), id: i + 1, name: ['Ashford', 'Birchham', 'Coldwell'][i], clan: c.id, x: base.x + i * 14, y: base.y, nomad: false, food: 4000, pop: 40, parent: i ? 1 : null }));
+  s.clans = [c];
+  c.techs.chiefdom = true;
+  const man = (settle, age, sex = 'm') => {
+    const p = { id: s.nextId++, name: `P${s.nextId}`, sex, born: s.tick - age * S.YEAR, settle, x: s.settlements[settle - 1].x, y: base.y, hunger: 80, health: 100, children: 0, gen: 1, lore: 0, wealth: 5, partner: null, mother: null, father: null, home: null, task: null, carry: null };
+    s.people.push(p);
+    return p;
+  };
+  for (const st of s.settlements) for (let k = 0; k < 40; k++) man(st.id, 18 + (k % 30), k % 2 ? 'f' : 'm');
+  const chief = man(1, 50), son = man(1, 25), rival = man(3, 40);
+  son.father = chief.id;
+  c.ruler = chief.id;
+  c.rulerTitle = 'Chief';
+  c.rulerTrait = 'just';
+  c.house = chief.name;
+  c.hold = 20;
+  return { s, c, chief, son, rival };
+}
+
+test('a civil war splits a realm in two and ends with one ruler over the whole of it', () => {
+  let split = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const { s, c, chief, rival } = realm(seed);
+    if (!S._raiseBanner(s, c, rival, chief)) continue;
+    split++;
+    const w = s.wars[0], n = s.clans[w.a - 1];
+    assert.ok(w.civil && w.b === c.id);
+    assert.equal(n.ruler, rival.id);
+    assert.equal(s.settlements.filter((t) => t.clan === c.id).length + s.settlements.filter((t) => t.clan === n.id).length, 3);
+    // his cause dies with him
+    s.people = s.people.filter((p) => p !== rival);
+    S._warsDay(s);
+    assert.equal(s.wars.length, 0);
+    assert.ok(s.settlements.every((t) => t.clan === c.id), 'every place is back in the realm');
+    assert.equal(c.ruler, chief.id);
+  }
+  assert.ok(split >= 4, `${split} of 12 realms split`);
+});
+
+test('a claimant who wins the civil war rules the people under its old name', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const { s, c, chief, rival } = realm(seed), name = c.name;
+    if (!S._raiseBanner(s, c, rival, chief)) continue;
+    s.wars[0].score = 6;
+    S._warsDay(s);
+    assert.equal(s.wars.length, 0);
+    assert.equal(c.ruler, rival.id);
+    assert.equal(c.name, name);
+    assert.ok(s.settlements.every((t) => t.clan === c.id));
+    // and the save survives the trip
+    assert.equal(S.restore(JSON.parse(JSON.stringify(S.serialize(s)))).clans[0].ruler, rival.id);
+    return;
+  }
+  assert.fail('no realm split');
+});
+
 test('milestones tell a great fall and the way back, and only watch the world', () => {
   const s = S.newTribe(T0, 42);
   run(s, 480 * 3);
@@ -667,4 +729,56 @@ test('people find the long way round water: nobody is left on a spit of shore', 
   const s = S.newTribe(T0, 1);
   // a spit where the way home goes a long way round a lake (rounding used to lose it)
   assert.ok(S._findPath(s, 50.77, 72.32, 78, 56, false), 'there is a way');
+});
+
+test('a people whose god lets it down makes an offering, then turns to another god and keeps the old one', () => {
+  const s = S.newTribe(0, 5);
+  for (let i = 0; i < 4000; i++) S.step(s);
+  const c = s.clans.find((k) => k.id === s.settlements.find((t) => t.pop >= 8).clan);
+  Object.assign(c.techs, { fire: true, burial: true });
+  S._beliefDay(s);
+  const was = c.god;
+  s.tick = Math.ceil(s.tick / S.YEAR) * S.YEAR;
+  const seen = [];
+  for (let y = 0; y < 30 && c.god === was; y++) {
+    c.woes = { hunger: 50 };
+    S._beliefDay(s);
+    seen.push(...s.log.filter((l) => l.kind === 'faith').map((l) => l.text));
+    s.tick += S.YEAR;
+  }
+  assert.notEqual(c.god, was);
+  assert.ok(c.gods.includes(was));
+  assert.ok(seen.some((t) => /killed their best beasts/.test(t)));
+  assert.ok(seen.some((t) => /lost trust in/.test(t)));
+  const v = S.economyView(s, c.id).faiths;
+  assert.equal(v.god, c.god);
+  assert.ok(v.world.length >= 1);
+});
+
+test('two old gods in one town are no quarrel, a preached faith beside an old one is', () => {
+  const s = S.newTribe(0, 5);
+  for (let i = 0; i < 4000; i++) S.step(s);
+  const st = s.settlements.find((t) => t.pop >= 8);
+  st.nomad = false;
+  S._faithDay(s);
+  const c = s.clans[st.clan - 1], id = c.faith, other = s.faiths.length + 1;
+  s.faiths.push({ id: other, name: 'the worship of the Test Oak', god: 'the Test Oak', old: true });
+  st.fs = { [id]: 0.5, [other]: 0.5 };
+  S._faithDay(s);
+  assert.equal(st.faithClash, false);
+  s.faiths[other - 1] = { id: other, name: 'the Way of Oro', god: 'the One God', at: s.tick, prophet: 'Oro' };
+  st.fs = { [id]: 0.5, [other]: 0.5 };
+  S._faithDay(s);
+  assert.equal(st.faithClash, true);
+});
+
+test('feasts: a people keeps harvest home, midwinter and the feast of its own god', () => {
+  const { GODS, feastsOf, reckon } = require('../src/faiths');
+  for (const g of GODS) {
+    const f = feastsOf(g);
+    assert.equal(f.filter((q) => q.great).length, 1);
+    assert.ok(f.some((q) => q.season === 2) && f.some((q) => q.season === 3));
+  }
+  assert.ok(reckon('the Grey Wolf', 55, { war: 0.1 }).trust < reckon('the Green Man', 55, { war: 0.1 }).trust);
+  assert.ok(reckon('the Grey Wolf', 55, { war: 0 }).trust > 55);
 });

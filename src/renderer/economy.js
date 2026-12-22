@@ -182,6 +182,14 @@ const Economy = (() => {
       if (R.name) fact('Known as', `${R.trait} · ${R.years ? `${R.years} years` : 'this year'}`);
       if (R.house) fact('Ruling house', `the house of ${R.house}${R.reign > 1 ? ` · ${R.reign} rulers` : ''}`);
       if (R.tribute != null) fact('Tribute a day', `${R.tribute.toLocaleString()} to ${R.nobles} nobles`);
+      const K = R.crown;
+      if (K) {
+        fact('Hold on the realm', `${K.hold} · ${K.grip} in 100`);
+        fact('Next in line', K.heir ? `${K.heir.name}, ${K.heir.kin}, ${K.heir.age < 1 ? 'a baby' : K.heir.age}` : 'nobody: the rule will be fought over');
+        if (K.civil) fact('Civil war', `against ${K.civil.rival}${K.civil.at ? ` at ${K.civil.at}` : ''}, who has ${K.civil.people} people · ${K.civil.going}`);
+        if (K.exiles.length) fact('Rivals in exile', K.exiles.map((x) => `${x.name} at ${x.place}, among the ${x.among}`).join(' · '));
+        if (K.guests.length) fact('Exiles at this court', K.guests.map((x) => `${x.name}, who claims the ${x.of}`).join(' · '));
+      }
       fact('They worship', R.faith && R.faith.prophet ? `${R.god} · ${R.faith.name}, first preached ${R.faith.years ? `${R.faith.years} years ago` : 'this year'} in ${R.faith.home}` : R.god);
       fact('Devotion', R.piety == null ? '·' : `${R.piety} · ${R.piety >= 70 ? 'devout' : R.piety >= 45 ? 'faithful' : R.piety >= 25 ? 'lukewarm' : 'doubting'}`);
       fact('Shrines and temples', `${R.shrines} · ${R.priests} ${R.priests === 1 ? 'priest' : 'priests'}`);
@@ -200,6 +208,11 @@ const Economy = (() => {
       if (R.outlaws) fact('Outlaws', `${R.outlaws} in the woods, robbing travellers`);
       if (R.unrest) fact('Unrest', `${R.unrest.word} · worst in ${R.unrest.worst}${R.unrest.worstU >= 30 && R.unrest.why.length ? `, about ${R.unrest.why.join(' and ')}` : ''}${R.unrest.eased ? ' · dues eased' : ''}`);
       sr.appendChild(g);
+      if (K && K.line.length) {
+        const size = (k) => `${k.pop0} to ${k.pop}`;
+        sr.appendChild(table(['The line of rulers', 'Years', 'Came to rule', 'People', 'Battles', 'In the end'], K.line.map((k) => [`${k.name}, ${k.trait}`, `${k.from}–${k.to == null ? 'now' : k.to}`, k.how, size(k), k.won || k.lost ? `${k.won} won, ${k.lost} lost` : '·', k.end || 'rules now'])));
+        sr.appendChild(el('p', 'muted small-text', "A ruler's hold on the realm grows with long years, victories and quiet towns, and slips with defeats, hunger, unrest, a child on the throne or a crown taken by force. A ruler with a weak hold collects less and is defied more. When a ruler dies, a brother, a younger son or a great lord may dispute the heir: some are bought off with an estate, some flee to a foreign court, and one with towns behind him may start a civil war. An exile's host may bring him home with an army when the throne looks weak."));
+      }
       sr.appendChild(el('p', 'muted small-text', "Before Chiefdoms a group listens to its most respected elder. With Chiefdoms the chief's eldest child inherits, the chief's family becomes a noble house living on tribute from everyone's savings, and a chief who dies without a grown heir leaves a quarrel in which a far settlement may break away. A large group with Codes of law crowns a king or queen. Bold rulers raid more, cautious ones less; wise ones speed learning, greedy ones take double tribute, pious ones deepen belief and just ones make people content. Shrines, temples, priests and hard times make people devout; the spirit's faith comes from them, and each autumn every place with a shrine holds a harvest festival. Every place of a dozen or more people grows calm or angry with what it has to complain of: hunger, living on charity, debts and debt bondage, the wealth of a few, heavy dues and a greedy ruler, raids and sickness, hard lives. Festivals, feasts, a just ruler, laws and faith calm it. An angry place riots: the storehouse is looted, the rich are robbed and houses burn. Where many are bound for debt the debtors rise and wipe out every debt, and a just or wise ruler may ease the dues first. When the ruler's own seat boils over the ruler is overthrown, and the old house's land goes to the landless; a far place that is angry enough breaks away. A people with chiefs and bronze goes to war with an army: a quarter of the fighting men leave their fields. Walled towns are besieged until hunger makes them yield, the walls are stormed or the camp sickens and goes home. A people whose seat falls pays tribute every year after the harvest; when its overlord's ruler dies or its army is beaten, it may stop paying."));
       sr.appendChild(el('p', 'muted small-text', "Armies of farmers march in spring and summer and go home for the harvest, so a long siege needs soldiers paid in coin, and a winter camp kills with cold. The victors lead away captives, mostly women and children, who work for their masters' households and are set free in time (by law in the seventh year); where many are held they may rise and flee home. Ruling houses marry their children to each other's, which makes the two peoples allies; peoples with a common enemy swear to stand together, and the neighbours of a people grown too strong band together in a league against it. Allies send men to defend each other's towns and may come to break a siege. A conquered place keeps its own tongue and gods and resents rule by strangers; its children slowly take up the rulers' ways, but if it rises first it becomes its own people again. Peoples long parted grow tongues of their own. Out on the grasslands herders live in tents, trade with the farmers and raid them, and a horde may make itself master of a weak realm. The climate shifts for decades at a time, and a great realm worn down by failing harvests, hunger, anger, defeat and its own size may fall apart into several."));
       sr.appendChild(el('p', 'muted small-text', "A great ruler grants his places to lords with a share of their fields, and they bring their men to war; a lord who grows strong while his ruler is weak may refuse his dues, and must be broken or let go. Poor and desperate men may take to the woods as outlaws and rob the roads until the ruler's men hunt them down, and where there are laws they are tried first. When a town falls or starves, part of its people flee as refugees to kin and friends nearby, and many go home once it is safe. Once there are temples a prophet may found a new faith in a troubled place; it spreads to its neighbours, along the trade routes and with royal brides, and a ruler whose seat takes it up converts. Two strong faiths in one place come to blows. Salt, amber, dyes and horses come only from certain places and travel far by caravan, and every ruler along the way takes a toll."));
@@ -287,6 +300,7 @@ const Economy = (() => {
       if (t.cathedral != null) top.appendChild(el('span', 'muted', t.cathedral >= 100 ? 'its cathedral is the pride of its people' : `a cathedral is rising: ${t.cathedral}% built`));
       if (t.lord) top.appendChild(el('span', t.lord.defiant ? 'e-short' : 'muted', t.lord.defiant ? `Lord ${t.lord.name} defies the ruler: no men, no dues` : `the estate of Lord ${t.lord.name}${t.lord.fields ? ` · ${t.lord.fields} fields` : ''}${t.lord.free ? ' · keeps its own dues' : ''}`));
       if (t.faiths) top.appendChild(el('span', t.clash ? 'e-short' : 'muted', `faiths: ${t.faiths.map((f) => `${f.share}% ${f.name}`).join(', ')}${t.clash ? ' · they quarrel' : ''}`));
+      if (t.keeper) top.appendChild(el('span', 'muted', `${t.keeper} keeps its shrine${t.fest ? ` · holding ${t.fest} now` : ''}`));
       if (t.tradeTown) top.appendChild(el('span', 'muted', 'a trading town: caravans from far lands meet here'));
       if (t.salt) top.appendChild(el('span', 'muted', t.salt === 'sea' ? 'makes salt in pans by the sea' : 'boils salt at its spring'));
       if (t.rare && t.rare.length) top.appendChild(el('span', 'muted', t.rare.map((k) => (k === 'amber' ? 'gathers amber on its beach' : 'makes the costly dyes')).join(' · ')));
@@ -406,6 +420,38 @@ const Economy = (() => {
     box.appendChild(s);
   }
 
+  // what this people believes, its feasts and shrine keepers, and all the faiths of the world
+  function faiths(v, box) {
+    const F = v.faiths;
+    if (!F) return;
+    const s = section(`What the ${v.name} believe`);
+    const g = el('div', 'e-facts');
+    const fact = (k, val, bad) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', bad ? 'e-short' : '', val));
+      g.appendChild(d);
+    };
+    fact('They pray first to', F.name ? `${F.god} · ${F.name}` : F.god);
+    fact(`${F.god[0].toUpperCase() + F.god.slice(1)} is`, F.trustWord, F.trust < 45);
+    if (F.helps) fact('Asked for help against', F.helps.join(' and '));
+    if (F.others.length) fact(F.name ? 'The old gods, half remembered' : 'Also honoured', F.others.join(', '));
+    if (F.woe) fact('The last trouble held against the god', `${F.woe.what}, ${F.woe.years ? `${F.woe.years} year${F.woe.years > 1 ? 's' : ''} ago` : 'this year'}`);
+    if (F.turned) fact('Turned to another god', F.turned === 1 ? 'once' : `${F.turned} times`);
+    for (const q of F.stance) fact(q.ban ? 'Forbidden here' : 'Let be', `${q.name}${q.dead ? ` · ${q.dead} put to death` : ''}`, q.ban);
+    s.appendChild(g);
+    s.appendChild(table(['Feast', 'Season', ''], F.feasts.map((f) => [f.name[0].toUpperCase() + f.name.slice(1), f.season, `${f.great ? 'the greatest of their year' : ''}${f.now ? `${f.great ? ' · ' : ''}being held now` : ''}`])));
+    if (F.keepers.length) s.appendChild(el('p', 'muted small-text', `Shrine keepers: ${F.keepers.slice(0, 12).map((k) => `${k.name} (${k.place})`).join(', ')}${F.keepers.length > 12 ? ` and ${F.keepers.length - 12} more` : ''}.`));
+    s.appendChild(el('p', 'muted small-text', 'A people judges its god by how its troubles end. A god blamed for deaths gets a great offering first; if that does not help, the people turns to another god, often one its neighbours do well by, and keeps the old one in second place. To the great feast the neighbours are asked, and peoples who eat together are slower to quarrel.'));
+    box.appendChild(s);
+    const w = section('The faiths of the world');
+    w.appendChild(table(['Faith', 'Followers', 'Held by', 'Holy places'], F.world.map((f) => [
+      f.old ? f.name : `${f.name}, to ${f.god}. Preached by ${f.prophet}${f.home ? ` in ${f.home}` : ''}, ${f.years ? `${f.years} years ago` : 'this year'}${f.martyrs ? ` · ${f.martyrs} martyr${f.martyrs > 1 ? 's' : ''}` : ''}`,
+      `${f.people.toLocaleString()}\u00a0(${f.share}%)`, f.peoples.length ? f.peoples.map((n) => `the ${n}`).join(', ') : 'no ruler', f.holy.join(', ') || '·',
+    ])));
+    w.appendChild(el('p', 'muted small-text', 'Late in the age of temples prophets may preach new faiths. A ruler lets a new faith be or forbids it; those who die for it are remembered, and those who flee carry it further.'));
+    box.appendChild(w);
+  }
+
   async function refresh() {
     const v = await window.tribe.economy(clan);
     if (!v) return;
@@ -431,7 +477,7 @@ const Economy = (() => {
     const box = $('econBody');
     const scroll = box.scrollTop;
     box.innerHTML = '';
-    ({ people, towns, country })[tab](v, box);
+    ({ people, towns, country, faiths })[tab](v, box);
     box.scrollTop = scroll;
   }
   function open() {

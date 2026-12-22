@@ -9716,9 +9716,46 @@ const TribeMap = (() => {
   }
   // a feast: strings of coloured pennants round the square, and lanterns at dusk
   const PENNANT = ['#d8443a', '#e8b838', '#4a8ad0', '#f2efe4', '#5aa04a'];
-  function drawFeast(st, s, t) {
+  function drawFeast(st, s, t, midwinter) {
     const fx = sx(st.x), fy = sy(st.y), R = s * 2.2, n = 18;
     ctx.save();
+    if (midwinter) {
+      // the midwinter fire: a great blaze in the square, its light on the snow, sparks going up
+      const beat = 0.92 + 0.08 * Math.sin(t * 5 + st.id), g = ctx.createRadialGradient(fx, fy, 0, fx, fy, R * 1.9 * beat);
+      g.addColorStop(0, 'rgba(255,190,90,0.6)');
+      g.addColorStop(0.4, 'rgba(255,140,50,0.24)');
+      g.addColorStop(1, 'rgba(255,120,40,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(fx, fy, R * 1.9 * beat, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(1, s * 0.11);
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI;
+        ctx.strokeStyle = k % 2 ? '#4a3320' : '#5e422a';
+        ctx.beginPath();
+        ctx.moveTo(fx - Math.cos(a) * s * 0.55, fy - Math.sin(a) * s * 0.55);
+        ctx.lineTo(fx + Math.cos(a) * s * 0.55, fy + Math.sin(a) * s * 0.55);
+        ctx.stroke();
+      }
+      for (const [size, col] of [[0.62, '#d9541e'], [0.42, '#f59a2e'], [0.22, '#ffe08a']]) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        for (let k = 0; k <= 14; k++) {
+          const a = (k / 14) * Math.PI * 2, rr = s * size * (k % 2 ? 0.62 : 1) * (0.85 + 0.15 * Math.sin(t * 9 + k * 2.1 + size * 20));
+          ctx.lineTo(fx + Math.cos(a) * rr, fy + Math.sin(a) * rr);
+        }
+        ctx.fill();
+      }
+      for (let k = 0; k < 14; k++) {
+        const u = (t * 0.45 + h(st.id * 31 + k, 171)) % 1, a = h(k, 172) * Math.PI * 2 + t * 0.4;
+        ctx.fillStyle = `rgba(255,${190 - Math.round(u * 90)},80,${(1 - u) * 0.9})`;
+        ctx.fillRect(fx + Math.cos(a) * s * (0.4 + u * 1.5), fy + Math.sin(a) * s * (0.4 + u * 1.5) - u * s * 0.8, Math.max(1, s * 0.05), Math.max(1, s * 0.05));
+      }
+      ctx.restore();
+      return;
+    }
     ctx.strokeStyle = 'rgba(70,52,30,0.8)';
     ctx.lineWidth = Math.max(1, s * 0.03);
     ctx.beginPath();
@@ -10337,7 +10374,7 @@ const TribeMap = (() => {
 
     for (const st of snap.settlements) if (st.woe) {
       drawWoeGround(st, s, t);
-      if (st.woe.fest) drawFeast(st, s, t);
+      if (st.woe.fest) drawFeast(st, s, t, st.woe.fest === 2);
     }
     drawSickDoors(s, t);
     warGround(s, t); // camps, siege works and trampled ground
