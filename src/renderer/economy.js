@@ -153,6 +153,14 @@ const Economy = (() => {
       if (R.name) fact('Known as', `${R.trait} · ${R.years ? `${R.years} years` : 'this year'}`);
       if (R.house) fact('Ruling house', `the house of ${R.house}${R.reign > 1 ? ` · ${R.reign} rulers` : ''}`);
       if (R.tribute != null) fact('Tribute a day', `${R.tribute.toLocaleString()} to ${R.nobles} nobles`);
+      const K = R.crown;
+      if (K) {
+        fact('Hold on the realm', `${K.hold} · ${K.grip} in 100`);
+        fact('Next in line', K.heir ? `${K.heir.name}, ${K.heir.kin}, ${K.heir.age < 1 ? 'a baby' : K.heir.age}` : 'nobody: the rule will be fought over');
+        if (K.civil) fact('Civil war', `against ${K.civil.rival}${K.civil.at ? ` at ${K.civil.at}` : ''}, who has ${K.civil.people} people · ${K.civil.going}`);
+        if (K.exiles.length) fact('Rivals in exile', K.exiles.map((x) => `${x.name} at ${x.place}, among the ${x.among}`).join(' · '));
+        if (K.guests.length) fact('Exiles at this court', K.guests.map((x) => `${x.name}, who claims the ${x.of}`).join(' · '));
+      }
       fact('They worship', R.faith && R.faith.prophet ? `${R.god} · ${R.faith.name}, first preached ${R.faith.years ? `${R.faith.years} years ago` : 'this year'} in ${R.faith.home}` : R.god);
       fact('Devotion', R.piety == null ? '·' : `${R.piety} · ${R.piety >= 70 ? 'devout' : R.piety >= 45 ? 'faithful' : R.piety >= 25 ? 'lukewarm' : 'doubting'}`);
       fact('Shrines and temples', `${R.shrines} · ${R.priests} ${R.priests === 1 ? 'priest' : 'priests'}`);
@@ -171,6 +179,11 @@ const Economy = (() => {
       if (R.outlaws) fact('Outlaws', `${R.outlaws} in the woods, robbing travellers`);
       if (R.unrest) fact('Unrest', `${R.unrest.word} · worst in ${R.unrest.worst}${R.unrest.worstU >= 30 && R.unrest.why.length ? `, about ${R.unrest.why.join(' and ')}` : ''}${R.unrest.eased ? ' · dues eased' : ''}`);
       sr.appendChild(g);
+      if (K && K.line.length) {
+        const size = (k) => `${k.pop0} to ${k.pop}`;
+        sr.appendChild(table(['The line of rulers', 'Years', 'Came to rule', 'People', 'Battles', 'In the end'], K.line.map((k) => [`${k.name}, ${k.trait}`, `${k.from}–${k.to == null ? 'now' : k.to}`, k.how, size(k), k.won || k.lost ? `${k.won} won, ${k.lost} lost` : '·', k.end || 'rules now'])));
+        sr.appendChild(el('p', 'muted small-text', "A ruler's hold on the realm grows with long years, victories and quiet towns, and slips with defeats, hunger, unrest, a child on the throne or a crown taken by force. A ruler with a weak hold collects less and is defied more. When a ruler dies, a brother, a younger son or a great lord may dispute the heir: some are bought off with an estate, some flee to a foreign court, and one with towns behind him may start a civil war. An exile's host may bring him home with an army when the throne looks weak."));
+      }
       sr.appendChild(el('p', 'muted small-text', "Before Chiefdoms a group listens to its most respected elder. With Chiefdoms the chief's eldest child inherits, the chief's family becomes a noble house living on tribute from everyone's savings, and a chief who dies without a grown heir leaves a quarrel in which a far settlement may break away. A large group with Codes of law crowns a king or queen. Bold rulers raid more, cautious ones less; wise ones speed learning, greedy ones take double tribute, pious ones deepen belief and just ones make people content. Shrines, temples, priests and hard times make people devout; the spirit's faith comes from them, and each autumn every place with a shrine holds a harvest festival. Every place of a dozen or more people grows calm or angry with what it has to complain of: hunger, living on charity, debts and debt bondage, the wealth of a few, heavy dues and a greedy ruler, raids and sickness, hard lives. Festivals, feasts, a just ruler, laws and faith calm it. An angry place riots: the storehouse is looted, the rich are robbed and houses burn. Where many are bound for debt the debtors rise and wipe out every debt, and a just or wise ruler may ease the dues first. When the ruler's own seat boils over the ruler is overthrown, and the old house's land goes to the landless; a far place that is angry enough breaks away. A people with chiefs and bronze goes to war with an army: a quarter of the fighting men leave their fields. Walled towns are besieged until hunger makes them yield, the walls are stormed or the camp sickens and goes home. A people whose seat falls pays tribute every year after the harvest; when its overlord's ruler dies or its army is beaten, it may stop paying."));
       sr.appendChild(el('p', 'muted small-text', "Armies of farmers march in spring and summer and go home for the harvest, so a long siege needs soldiers paid in coin, and a winter camp kills with cold. The victors lead away captives, mostly women and children, who work for their masters' households and are set free in time (by law in the seventh year); where many are held they may rise and flee home. Ruling houses marry their children to each other's, which makes the two peoples allies; peoples with a common enemy swear to stand together, and the neighbours of a people grown too strong band together in a league against it. Allies send men to defend each other's towns and may come to break a siege. A conquered place keeps its own tongue and gods and resents rule by strangers; its children slowly take up the rulers' ways, but if it rises first it becomes its own people again. Peoples long parted grow tongues of their own. Out on the grasslands herders live in tents, trade with the farmers and raid them, and a horde may make itself master of a weak realm. The climate shifts for decades at a time, and a great realm worn down by failing harvests, hunger, anger, defeat and its own size may fall apart into several."));
       sr.appendChild(el('p', 'muted small-text', "A great ruler grants his places to lords with a share of their fields, and they bring their men to war; a lord who grows strong while his ruler is weak may refuse his dues, and must be broken or let go. Poor and desperate men may take to the woods as outlaws and rob the roads until the ruler's men hunt them down, and where there are laws they are tried first. When a town falls or starves, part of its people flee as refugees to kin and friends nearby, and many go home once it is safe. Once there are temples a prophet may found a new faith in a troubled place; it spreads to its neighbours, along the trade routes and with royal brides, and a ruler whose seat takes it up converts. Two strong faiths in one place come to blows. Salt, amber, dyes and horses come only from certain places and travel far by caravan, and every ruler along the way takes a toll."));
@@ -315,6 +328,37 @@ const Economy = (() => {
     box.appendChild(s);
   }
 
+  // trade between peoples: what goes each way, who depends on whom, and who lives by selling
+  function named(k) {
+    const name = el('span', 'e-cell'), d = el('i', 'dot');
+    d.style.background = k.color;
+    d.style.width = d.style.height = '8px';
+    d.style.borderRadius = '50%';
+    d.style.display = 'inline-block';
+    name.append(d, document.createTextNode(k.name));
+    return name;
+  }
+  function tradeSection(v, t, box) {
+    const good = (g) => (GOOD[g] || g).toLowerCase();
+    const list = (a) => (a.length ? a.map((x) => `${good(x.g)} ${n1(x.n)}`).join(', ') : '·');
+    const r = section('Trade with other peoples', 'a day, over about the last two years');
+    for (const n of t.needs)
+      r.appendChild(el('p', n.cut ? 'e-short' : '', n.cut ? `War has cut off the ${good(n.g)} the ${v.name} got from the ${n.on}.` : `The ${v.name} depend on the ${n.on} for ${good(n.g)}${n.years ? `, and have for ${n.years} year${n.years > 1 ? 's' : ''}` : ''}.`));
+    const who = new Map();
+    for (const f of t.feeds) (who.get(f.g) || who.set(f.g, []).get(f.g)).push('the ' + f.who);
+    for (const [g, names] of who) r.appendChild(el('p', '', `${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]} depend on the ${v.name} for ${good(g)}.`.replace(/^t/, 'T')));
+    if (t.partners.length)
+      r.appendChild(table(['Tribe group', 'We send', 'They send', 'Worth sent', 'Worth received', 'Owed'], t.partners.map((k) => [named(k), k.war ? el('span', 'e-short', 'at war: no trade') : list(k.sends), list(k.gets), n1(k.out), n1(k.back), k.owed > 0 ? `they owe ${k.owed}` : k.owed < 0 ? `we owe ${-k.owed}` : '·'])));
+    box.appendChild(r);
+    const w = section('Who lives by trade', 'all the peoples, by what each person earns from it a day');
+    w.appendChild(table(['Tribe group', 'Sells', 'Earned per person', 'Savings per person', 'People'], t.rank.map((k) => {
+      const nm = named(k);
+      if (k.me) nm.style.fontWeight = '600';
+      return [nm, k.sells.length ? k.sells.map(good).join(', ') : '·', k.earned ? k.earned.toFixed(2) : '·', k.rich.toLocaleString(), k.pop];
+    })));
+    box.appendChild(w);
+  }
+
   function country(v, box) {
     const c = v.country;
     if (!c) {
@@ -338,6 +382,7 @@ const Economy = (() => {
     fact('Trades with', c.partners.length ? c.partners.join(', ') : 'nobody yet');
     s.appendChild(g);
     s.appendChild(goodsTable(c));
+    if (c.trade && (c.trade.partners.length || c.trade.rank.some((k) => k.earned > 0))) tradeSection(v, c.trade, s);
     if (c.relations && c.relations.length) {
       const r = section('Neighbours', 'how things stand with the other tribe groups');
       const STATE_COL = { hostile: '#e06a5a', wary: '#e0a060', trading: '#8fc47a', 'at peace': '#9d9282' };
@@ -355,7 +400,7 @@ const Economy = (() => {
       })));
       s.appendChild(r);
     }
-    s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Groups that both know Barter and live close enough swap what each has spare for what the other lacks; roads and sails let them reach further.'));
+    s.appendChild(el('p', 'muted small-text', 'Brought in and sent out count trade with other tribe groups. Peoples who know Barter, live close enough and are not at war carry goods from where they are cheap to where they are dear, and split the gain, so whoever has what others lack is paid well for it. Timber and stone are too heavy to go far except by boat; salt, tin, amber and dyes go anywhere. What goods do not cover is owed until a later visit, or, between peoples who both reckon in silver, paid in it by the buying town\'s merchants, who sell the cargo at home. A place whose wares are wanted abroad makes more of them. Roads and sails let caravans reach further.'));
     box.appendChild(s);
   }
 

@@ -5565,6 +5565,7 @@ const TribeMap = (() => {
       glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
       glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
     }
+    for (const [, x, y] of snap.meets || []) glow(sx(x), sy(y), s * 6.5, '255,146,60', 0.75);
     for (const st of snap.settlements) {
       if (!frameClose || !wallsInView(st, s)) continue;
       for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.5);
@@ -7964,7 +7965,7 @@ const TribeMap = (() => {
   // across fords and bridges), and take to the water in boats where the way runs over it. The routes
   // are worked out here, only for the map: the simulation never sees them.
   const DAYT = 480; // ticks a day, as in the simulation
-  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30' };
+  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30', silver: '#dfe3e8' };
   let gtPrev = 0; // the game tick of the snapshot before this one, to move things smoothly between them
   const gameNow = (a) => (snap ? gtPrev + (snap.tick - gtPrev) * a : 0);
   let techSets = null, techSnap = null;
@@ -8249,6 +8250,8 @@ const TribeMap = (() => {
     }
   }
   let seenTrains = [];
+  // goods sent on trust have nothing coming back for them yet
+  const tradeWord = (ga, gb) => (ga === 'favours' ? `${gb} on trust` : gb === 'favours' ? `${ga} on trust` : `${ga} ⇄ ${gb}`);
   // the stretches of a route that run over water, as distances along it
   function wetRuns(r) {
     if (r.runs) return r.runs;
@@ -8327,6 +8330,7 @@ const TribeMap = (() => {
       const dur = Math.min(DAYT * 1.6, Math.max(DAYT * 0.3, r.len / 0.16));
       for (let dir = 0; dir < 2; dir++) {
         const from = dir ? B : A, good = dir ? gb : ga;
+        if (good === 'favours') continue;
         const n = 1 + (from.pop >= 80 ? 1 : 0) + (from.pop >= 250 ? 1 : 0);
         for (let k = 0; k < n; k++) {
           const u = (now - t0) / dur - (k * 2.4) / r.len;
@@ -8486,7 +8490,7 @@ const TribeMap = (() => {
         }
         ctx.setLineDash([]);
         const [lx, ly] = onRoute(r, r.len / 2);
-        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([`${ga} ⇄ ${gb}`, sx(lx), sy(ly), alpha]);
+        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([tradeWord(ga, gb), sx(lx), sy(ly), alpha]);
         continue;
       }
       const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
@@ -8519,7 +8523,7 @@ const TribeMap = (() => {
       // what goes each way: written after the place names, and only where it has room (see drawTradeLabels)
       if (len > 90) {
         const [lx, ly] = at(0.5);
-        tradeLabels.push([`${ga} ⇄ ${gb}`, lx, ly, alpha]);
+        tradeLabels.push([tradeWord(ga, gb), lx, ly, alpha]);
       }
     }
     ctx.restore();
@@ -10031,6 +10035,7 @@ const TribeMap = (() => {
       drawWalls(s, t, false);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
+      for (const [id, x, y] of snap.meets || []) drawFire({ id: -id, x, y, fire: true }, s, t, snap.night); // a fire two bands share for a night
     } else if (far < 1) {
       ctx.globalAlpha = 1 - far;
       for (const b of snap.buildings) if (b.built) {

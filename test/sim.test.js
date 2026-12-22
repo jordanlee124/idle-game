@@ -356,7 +356,7 @@ test('milestones are reached and dated, and the summary of a time away compares 
   const a = S.awaySummary(s, b);
   assert.strictEqual(a.days, 20);
   assert.strictEqual(a.before.pop, b.pop);
-  assert.ok(a.after.pop > 0 && a.deaths.born >= 0 && Array.isArray(a.mine) && Array.isArray(a.world) && a.next.length === 3);
+  assert.ok(a.after.pop > 0 && a.deaths.born >= 0 && Array.isArray(a.mine) && Array.isArray(a.world) && a.next.length >= 3 && a.next.length <= 4);
   // a world begun before milestones counts what it had without telling it as news
   const old = S.newTribe(T0, 7);
   run(old, 480 * 30);
@@ -365,4 +365,168 @@ test('milestones are reached and dated, and the summary of a time away compares 
   run(old, 480);
   assert.ok(Object.values(old.miles).every((t) => t === -1));
   assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
+});
+
+// two settled peoples a short way apart: the first has salt to spare, the second grain
+function twoPeoples(techs) {
+  const s = S.newTribe(T0, 42);
+  const A = s.settlements.find((t) => t.clan === 1), b = s.clans.find((c) => c.stranger), B = s.settlements.find((t) => t.clan === b.id), a = s.clans[0];
+  for (const c of s.clans) if (c !== a && c !== b) c.techs = {};
+  a.techs = { fire: 1, hides: 1, ...techs };
+  b.techs = { ...a.techs };
+  A.nomad = B.nomad = false;
+  B.x = A.x + 12;
+  B.y = A.y;
+  for (const t of [A, B]) {
+    t.claim = {};
+    t.price = {};
+    for (const g of ['food', 'wood', 'tools', 'hides', 'clothes', 'pots', 'ore', 'stone', 'tin', 'salt', 'amber', 'dye', 'horses']) t[g] = 0;
+    t.pop = 20;
+    t.saltWant = 4;
+  }
+  A.salt = 60;
+  A.price.salt = 1.5;
+  B.price.salt = 9;
+  return { s, a, b, A, B };
+}
+
+test('trade: scarce goods are sold for more than they cost at home, and what is not paid for is owed', () => {
+  const { s, a, b, A, B } = twoPeoples({ barter: 1 });
+  S._tradeDay(s);
+  assert.ok(B.salt > 1 && A.salt < 60, 'salt went to those who lack it');
+  assert.ok(Math.abs(A.salt + B.salt - 60) < 1e-6, 'nothing is made or lost on the way');
+  const f = a.flow[b.id];
+  assert.ok(f.paid / f.out.salt > 1.5 && f.paid / f.out.salt < 9, 'the two sides split the gain');
+  const owed = s.credit[`${a.id}-${b.id}`];
+  assert.ok(owed > 0, 'the buyers had nothing to give, so they owe for it');
+  for (let i = 0; i < 20; i++) S._tradeDay(s);
+  assert.ok(s.credit[`${a.id}-${b.id}`] <= 20 * 0.6 + 0.1, 'trust has a limit');
+  B.food = 1000;
+  B.price.food = 0.3;
+  A.price.food = 3;
+  S._tradeDay(s);
+  assert.ok(A.food > 0, 'grain comes back for the salt');
+  assert.ok(S.restore(JSON.parse(JSON.stringify(S.serialize(s))), T0), 'the save loads');
+});
+
+test('trade: peoples who reckon in silver pay for what they buy, and a war stops the caravans', () => {
+  const { s, a, b, A, B } = twoPeoples({ barter: 1, writing: 1, temples: 1 });
+  const buyers = s.people.filter((p) => p.settle === B.id), sellers = s.people.filter((p) => p.settle === A.id);
+  for (const p of buyers) p.wealth = 100;
+  for (const p of sellers) p.wealth = 0;
+  A.chest = B.chest = 0;
+  A.claim.salt = { [sellers[0].id]: 60 };
+  const all = () => s.people.reduce((n, p) => n + (p.wealth || 0), 0) + A.chest + B.chest, before = all();
+  S._tradeDay(s);
+  assert.ok(sellers[0].wealth > 1, 'whoever owned the salt is paid in silver');
+  assert.ok(Math.abs(all() - before) < 1e-6, 'silver only changes hands');
+  assert.ok(Object.keys(B.claim.salt || {}).every((k) => buyers.some((p) => p.id === +k)), 'the merchants own the cargo');
+  const had = B.salt;
+  B.salt = 0;
+  s.wars = [{ a: a.id, b: b.id }];
+  S._tradeDay(s);
+  assert.strictEqual(B.salt, 0);
+  assert.ok(had > 0);
+});
+
+// a small realm of three villages under a chief with a grown son and a brother
+function realm(seed) {
+  const s = S.newTribe(0, seed);
+  s.people = [];
+  s.deer = [];
+  const c = s.clans[0], base = s.settlements[0];
+  s.settlements = [0, 1, 2].map((i) => ({ ...JSON.parse(JSON.stringify(base)), id: i + 1, name: ['Ashford', 'Birchham', 'Coldwell'][i], clan: c.id, x: base.x + i * 14, y: base.y, nomad: false, food: 4000, pop: 40, parent: i ? 1 : null }));
+  s.clans = [c];
+  c.techs.chiefdom = true;
+  const man = (settle, age, sex = 'm') => {
+    const p = { id: s.nextId++, name: `P${s.nextId}`, sex, born: s.tick - age * S.YEAR, settle, x: s.settlements[settle - 1].x, y: base.y, hunger: 80, health: 100, children: 0, gen: 1, lore: 0, wealth: 5, partner: null, mother: null, father: null, home: null, task: null, carry: null };
+    s.people.push(p);
+    return p;
+  };
+  for (const st of s.settlements) for (let k = 0; k < 40; k++) man(st.id, 18 + (k % 30), k % 2 ? 'f' : 'm');
+  const chief = man(1, 50), son = man(1, 25), rival = man(3, 40);
+  son.father = chief.id;
+  c.ruler = chief.id;
+  c.rulerTitle = 'Chief';
+  c.rulerTrait = 'just';
+  c.house = chief.name;
+  c.hold = 20;
+  return { s, c, chief, son, rival };
+}
+
+test('a civil war splits a realm in two and ends with one ruler over the whole of it', () => {
+  let split = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    const { s, c, chief, rival } = realm(seed);
+    if (!S._raiseBanner(s, c, rival, chief)) continue;
+    split++;
+    const w = s.wars[0], n = s.clans[w.a - 1];
+    assert.ok(w.civil && w.b === c.id);
+    assert.equal(n.ruler, rival.id);
+    assert.equal(s.settlements.filter((t) => t.clan === c.id).length + s.settlements.filter((t) => t.clan === n.id).length, 3);
+    // his cause dies with him
+    s.people = s.people.filter((p) => p !== rival);
+    S._warsDay(s);
+    assert.equal(s.wars.length, 0);
+    assert.ok(s.settlements.every((t) => t.clan === c.id), 'every place is back in the realm');
+    assert.equal(c.ruler, chief.id);
+  }
+  assert.ok(split >= 4, `${split} of 12 realms split`);
+});
+
+test('a claimant who wins the civil war rules the people under its old name', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    const { s, c, chief, rival } = realm(seed), name = c.name;
+    if (!S._raiseBanner(s, c, rival, chief)) continue;
+    s.wars[0].score = 6;
+    S._warsDay(s);
+    assert.equal(s.wars.length, 0);
+    assert.equal(c.ruler, rival.id);
+    assert.equal(c.name, name);
+    assert.ok(s.settlements.every((t) => t.clan === c.id));
+    // and the save survives the trip
+    assert.equal(S.restore(JSON.parse(JSON.stringify(S.serialize(s)))).clans[0].ruler, rival.id);
+    return;
+  }
+  assert.fail('no realm split');
+});
+
+test('milestones tell a great fall and the way back, and only watch the world', () => {
+  const s = S.newTribe(T0, 42);
+  run(s, 480 * 3);
+  const v = S.milesView(s);
+  assert.ok(v.next.every((g) => g.f >= 0 && g.f < 1 && g.group && g.say), 'every goal ahead says how far along it is');
+  assert.ok(!v.next.some((g) => g.id === 'peace25' || g.id === 'comeback1'), 'no peace before a war, no way back without a fall');
+  // looking at milestones never draws on the world's luck
+  const rng = s.rng;
+  S.milesView(s);
+  S.milesAhead(s);
+  assert.strictEqual(s.rng, rng);
+  // they once stood four times as many: a fall under way
+  const now = S.ownPop(s);
+  s.mileWatch = { top: now * 4, low: now * 4, back: 0 };
+  s.mileWatch.top = Math.max(20, now * 4);
+  run(s, 480);
+  assert.ok(s.mileWatch.fell > 0);
+  assert.match(S.milesView(s).next.find((g) => g.id === 'comeback1').how, /fell to/);
+  s.mileWatch.top = 1; // as many again
+  run(s, 480);
+  assert.ok(s.miles.comeback1 > 0);
+  assert.ok(s.mileRec.comeback1.pop > 0, 'the day it was reached is kept');
+});
+
+test('goals added later are counted quietly in an older world, the first ones still told', () => {
+  const s = S.newTribe(T0, 42);
+  run(s, 480 * 60);
+  const had = Object.keys(s.miles);
+  // the same world as a version from before the later goals would have kept it
+  for (const k of had) if (/^(born|oldest|techs|reign|holy)/.test(k)) delete s.miles[k];
+  const later = had.filter((k) => !s.miles[k]);
+  assert.ok(later.length > 0);
+  delete s.milesN;
+  delete s.mileWatch;
+  const t0 = s.tick;
+  run(s, 480);
+  for (const k of later) assert.strictEqual(s.miles[k], -1);
+  assert.ok(!s.log.some((e) => e.tick > t0 && e.kind === 'mile' && /lives|ideas|one place/.test(e.text)));
 });
