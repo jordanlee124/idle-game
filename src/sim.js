@@ -642,6 +642,11 @@ const lodeView = (s) => lodesOf(s).list.map((m) => [m.x, m.y, m.kind]);
 // So these go far by trade: caravans carry them from one people to the next, and towns on the way
 // grow rich on it, while rulers take a toll from every caravan that crosses their land.
 const RARE_OK = { salt: (c) => c.techs.pottery, amber: (c) => c.techs.barter, dye: (c) => c.techs.weaving || c.techs.hides };
+// what the caravans bring to an ordinary market, from the places that see any
+function usualTrade(s) {
+  const all = s.settlements.filter((t) => t.pop && t.caravans > 20);
+  return all.length ? all.reduce((n, t) => n + t.caravans, 0) / all.length : 0;
+}
 function regionalMake(s, st, c, got) {
   const se = seasonOf(s);
   // salt pans on the sea shore (summer sun does the work), or brine boiled at a spring
@@ -669,11 +674,12 @@ function regionalMake(s, st, c, got) {
   }
   // a town on the caravan roads: trade from far lands meets in its market
   st.caravans = +((st.caravans || 0) * 0.97).toFixed(1);
-  if (!st.tradeTown && st.caravans >= 260 && st.pop >= 40) {
+  const usual = usualTrade(s); // far more caravans than other markets see
+  if (!st.tradeTown && st.caravans >= Math.max(260, usual * 1.6) && st.pop >= 40) {
     st.tradeTown = true;
     log(s, `${st.name} has become a trading town. Caravans from far lands meet in its market, and its merchants grow rich on what passes through.`, 'trade');
     histMark(s, 'found', `${st.name} a trading town`);
-  } else if (st.tradeTown && st.caravans < 80) st.tradeTown = false;
+  } else if (st.tradeTown && st.caravans < Math.max(80, usual * 0.8)) st.tradeTown = false;
 }
 
 // How good a place is to live, for a group that knows `techs`: fresh water, berries, timber,
@@ -1275,6 +1281,7 @@ function speedOf(s, p) {
   if (t === T.WATER) v *= canBoat(kx) ? 1 : 0.35; // paddling is as quick as walking
   else if (t === T.FORD) v *= 0.55; // wading
   else if (t === T.FERRY) v *= 0.8; // rowed over
+  if (p.task && p.task.type === 'march') v = Math.min(v, Wander.MARCH_PACE); // a band on the move keeps together
   return v;
 }
 
@@ -1941,13 +1948,13 @@ function jobTargets(s, st, adults) {
   // firewood is burned every night, so woodcutters keep pace with the hearths
   want.forester = st.wood < Math.max(20, st.pop * 2) + (st.smelt || 0) * 2 ? n * 0.16 : n * 0.07;
   // with the storerooms overflowing, a trade takes no one on until stocks come down
-  if (can('tailor')) want.tailor = (st.clothes || 0) < st.pop ? Math.max(1, n * 0.07) : glutted(st, 'clothes') ? 0 : n * 0.02;
-  if (can('potter')) want.potter = (st.pots || 0) < st.pop * 0.5 ? Math.max(1, n * 0.05) : glutted(st, 'pots') ? 0 : n * 0.02;
+  if (can('tailor')) want.tailor = (st.clothes || 0) < stockAim(st, 'clothes') ? Math.max(1, n * 0.07) : glutted(st, 'clothes') ? 0 : n * 0.02;
+  if (can('potter')) want.potter = (st.pots || 0) < stockAim(st, 'pots') ? Math.max(1, n * 0.05) : glutted(st, 'pots') ? 0 : n * 0.02;
   const lode = st.lodes || {}, digs = (lode.copper && c.techs.copper) || (lode.iron && c.techs.iron), tins = lode.tin && c.techs.bronze;
-  if (can('miner') && c.techs.copper && digs) want.miner = (st.ore || 0) < st.pop * 0.3 ? Math.max(1, n * 0.05) : glutted(st, 'ore') ? 0 : n * 0.02;
+  if (can('miner') && c.techs.copper && digs) want.miner = (st.ore || 0) < stockAim(st, 'ore') ? Math.max(1, n * 0.05) : glutted(st, 'ore') ? 0 : n * 0.02;
   if (can('miner') && tins) want.miner = (want.miner || 0) + ((st.tin || 0) < Math.max(4, st.pop * 0.3) ? Math.max(1, n * 0.03) : glutted(st, 'tin') ? 0 : n * 0.01);
   if (can('miner') && c.techs.masonry && (st.stone || 0) < (st.stoneWant || 0)) want.miner = (want.miner || 0) + Math.min(3, 1 + (st.stoneWant || 0) / 40);
-  if (can('toolmaker')) want.toolmaker = glutted(st, 'tools') ? 0 : Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 ? n * 0.08 : n * 0.03);
+  if (can('toolmaker')) want.toolmaker = glutted(st, 'tools') ? 0 : Math.max(n >= 4 ? 1 : 0, (st.tools || 0) < st.pop * 0.6 + abroadAim(st, 'tools') ? n * 0.08 : n * 0.03);
   if (can('healer')) want.healer = st.pop >= 8 ? 1 + Math.floor(st.pop / 30) : 0;
   if (can('herder')) want.herder = Math.max(1, (st.herd || 0) / HERD_PER);
   if (can('priest') && st.pop >= 15 && (hasCivic(s, st, 'shrine') || hasCivic(s, st, 'temple'))) want.priest = 1 + Math.floor(st.pop / 60) + (st.monk ? 2 : 0);
@@ -4645,7 +4652,7 @@ function conflictDay(s) {
       const tinPlace = (x, y) => x.techs.bronze && !x.techs.iron && !x.tinOk && s.settlements.some((t) => t.clan === y.id && t.pop && t.lodes && t.lodes.tin);
       // herders covet the farmers' grain and goods, the more so when the grass is thin
       const horde = (a.steppe && !b.steppe) || (b.steppe && !a.steppe) ? 0.04 + (s.climate && s.climate.kind !== 'wet' ? 0.04 : 0) : 0;
-      let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? 0.06 : 0);
+      let dt = 0.03 + horde + (hungry(A) || hungry(B) ? 0.05 : 0) + (tinPlace(a, b) || tinPlace(b, a) ? 0.03 : 0) + (Math.max(pa, pb) > 1.6 * Math.min(pa, pb) ? 0.03 : 0) - (trading ? tradeCalm(a, b, pa, pb) : 0) + covets(a, b, pa, pb);
       dt *= (rulerTemper(s, a) + rulerTemper(s, b)) / 2;
       if ((a.regent || b.regent || civilOf(s, a) || civilOf(s, b)) && dt > 0) dt *= 1.3; // a child on the throne, or a realm at war with itself, tempts the neighbours
       if (a.techs.law && b.techs.law) dt -= 0.02; // agreed ways of settling quarrels
@@ -11121,22 +11128,11 @@ function settleMarket(s, st) {
   st.almsToday = 0;
   st.unpaidToday = 0;
 }
-// goods swapped with another people: the owners of what went out own what came in, worth for worth
-function swapClaims(st, gOut, nOut, gIn, nIn) {
-  const stock = st[gOut] || 0;
-  if (!(stock > 0) || !(nOut > 0)) return;
-  const f = Math.min(1, nOut / stock), out = (st.claim && st.claim[gOut]) || {};
-  for (const k of Object.keys(out)) {
-    const lost = out[k] * f;
-    out[k] -= lost;
-    addClaim(st, gIn, k, (nIn * lost) / nOut);
-  }
-}
 // how much a settlement wants to keep of each good before it has any to spare
 // the stock a place's makers work toward; prices are fair around it
 function stockAim(st, g) {
   const n = st.pop;
-  return { food: n * 6, wood: Math.max(20, n * 2) + (st.smelt || 0) * 2, tools: n * 1.2, hides: n * 0.3, clothes: n, pots: n * 0.5, ore: n * 0.3, stone: st.stoneWant || n * 0.2, tin: st.tinWant || 0, salt: st.saltWant || 0, amber: (st.eliteN || 0) * 0.4, dye: (st.eliteN || 0) * 0.4, horses: st.horseWant || 0 }[g];
+  return abroadAim(st, g) + { food: n * 6, wood: Math.max(20, n * 2) + (st.smelt || 0) * 2, tools: n * 1.2, hides: n * 0.3, clothes: n, pots: n * 0.5, ore: n * 0.3, stone: st.stoneWant || n * 0.2, tin: st.tinWant || 0, salt: st.saltWant || 0, amber: (st.eliteN || 0) * 0.4, dye: (st.eliteN || 0) * 0.4, horses: st.horseWant || 0 }[g];
 }
 const glutted = (st, g) => (st[g] || 0) > Math.max(stockAim(st, g), 2) * 3;
 function keepOf(st, g) {
@@ -12626,87 +12622,363 @@ function countryDay(s) {
         log(s, `People of ${A.name} and ${B.name} met and exchanged gifts. The ${a.name} and the ${b.name} part as friends.`, 'trade');
       }
     }
-  // trade between tribe groups that both know barter and live near enough to meet
+  tradeDay(s);
+}
+// ---- trade between peoples ----
+// Once a day each pair of peoples that knows barter, can reach each other and is not at war may strike
+// one bargain, between the two places where it pays best. What is cheap here and dear there is worth
+// carrying, less what the way costs: a porter's load of grain is half eaten in fifty miles, so timber and
+// stone hardly travel by land, while salt, tin, amber and dyes go anywhere, and boats carry everything
+// cheaply. The two sides split the difference, so whoever has what others lack gets a good price for it.
+// Goods pay for goods. Peoples who reckon in silver make up the rest in silver: the merchants of the
+// buying town buy the cargo and sell it at home at the going price, and that is how they grow rich.
+// Those who swap in kind trust each other for a little, and it is made good on a later visit.
+const FAR_GOODS = new Set(['tin', 'salt', 'amber', 'dye', 'horses']);
+const LOAD = { food: 1, wood: 1.5, tools: 0.6, hides: 0.5, clothes: 0.5, pots: 1, ore: 1.2, stone: 3, tin: 0.6, salt: 0.6, amber: 0.1, dye: 0.1, horses: 0.8 }; // how hard each is to carry, a basket of grain being 1
+const MAP_CARAVANS = 20; // caravans a day drawn on the map
+const TRADE_REACH = 70, FAR_REACH = 70; // how far caravans go for common goods, and how much farther for rare ones
+const FLOW_KEEP = 0.9; // trade is remembered over about two years
+const tradeReach = (a, b) => TRADE_REACH + (a.techs.roads && b.techs.roads ? 30 : 0) + (a.techs.sailing || b.techs.sailing ? 20 : 0);
+// what a people has a use for: nobody buys ore who cannot smelt it, or cloth they do not wear
+function tradeWants(c, st, g) {
+  if (g === 'ore') return !!(c.techs.copper && c.techs.mining);
+  if (g === 'stone') return (st.stoneWant || 0) > 0;
+  if (g === 'pots') return !!c.techs.fire;
+  return true;
+}
+// what the makers of a place can turn out more of when it is asked for
+const CRAFTED = { tools: 'knapping', clothes: 'hides', pots: 'pottery' };
+function canMake(c, st, g) {
+  if (CRAFTED[g]) return !!c.techs[CRAFTED[g]];
+  const L = st.lodes || {};
+  if (g === 'ore') return !!(c.techs.mining && ((L.copper && c.techs.copper) || (L.iron && c.techs.iron)));
+  return g === 'tin' && !!(L.tin && c.techs.bronze);
+}
+// the goods worth sending from X to Y, the most profitable first: [{ g, n, u, gain }], u = the price agreed for one
+function cargo(s, a, b, X, Y, far, asks) {
+  const out = [], way = haulLoss(s, a, X, Y).loss, f = a.flow && a.flow[b.id];
+  for (const g of GOODS) {
+    if (far && !FAR_GOODS.has(g)) continue;
+    if (!tradeWants(b, Y, g)) continue;
+    if (f && (f.in[g] || 0) > (f.out[g] || 0)) continue; // nobody sells back what they have just been buying from them
+    const spare = (X[g] || 0) - keepOf(X, g) * 1.3;
+    const keep = keepOf(Y, g), lack = keep - (Y[g] || 0);
+    const from = priceOf(X, g) + way * LOAD[g], to = priceOf(Y, g);
+    if (to < from * 1.2) continue;
+    if (spare < lack && canMake(a, X, g)) {
+      // they would buy more than there is: word of it reaches the makers
+      const k = X.id + g, n = Math.min(lack, X.pop * 0.3);
+      if (!(asks.get(k) >= n)) asks.set(k, n);
+    }
+    if (spare * BASE_PRICE[g] < 2) continue;
+    const n = Math.min(spare, Math.max(lack, keep * 0.3));
+    if (n * BASE_PRICE[g] < 1) continue;
+    out.push({ g, n, u: (from + to) / 2, gain: (to - from) * n });
+  }
+  return out.sort((p, q) => q.gain - p.gain).slice(0, 3);
+}
+const worthOf = (list) => list.reduce((v, k) => v + k.n * k.u, 0);
+const shrinkTo = (list, v) => {
+  const w = worthOf(list);
+  if (w > v) for (const k of list) k.n *= v / w;
+};
+// the merchants of a place: its traders, and the few richest, who put their savings into cargoes
+function merchantsOf(s, st) {
+  const adults = s.people.filter((p) => p.settle === st.id && !p.unfree && !p.outlaw && ageYears(s, p) >= 16);
+  const rich = adults.slice().sort((p, q) => (q.wealth || 0) - (p.wealth || 0) || p.id - q.id).slice(0, 4);
+  return [...new Set([...adults.filter((p) => p.job === 'trader'), ...rich])];
+}
+const purseOf = (p) => Math.max(0, (p.wealth || 0) - 15) * 0.25; // nobody stakes all they have on one caravan
+// Goods leave a place: their owners give them up, and are owed their worth. Returns who is owed what
+// (key 0 is the common store, which owns what nobody else does).
+function giveUp(st, list) {
+  const owed = { 0: 0 };
+  for (const { g, n, u } of list) {
+    const stock = st[g] || 0, f = stock > 0 ? Math.min(1, n / stock) : 0, own = (st.claim && st.claim[g]) || {};
+    let left = n;
+    for (const k of Object.keys(own)) {
+      const x = own[k] * f;
+      own[k] -= x;
+      left -= x;
+      owed[k] = (owed[k] || 0) + x * u;
+    }
+    owed[0] += Math.max(0, left) * u;
+  }
+  return owed;
+}
+function tradeDay(s) {
   const live = livingClans(s).filter((c) => c.techs.barter);
-  for (let i = 0; i < live.length; i++) {
+  const own = new Map(live.map((c) => [c.id, s.settlements.filter((t) => t.clan === c.id && t.pop && (!t.nomad || t.steppe) && !gatesShut(s, t))]));
+  for (const c of s.clans) {
+    if (!c.flow) continue;
+    for (const k in c.flow) {
+      const f = c.flow[k];
+      let sum = 0;
+      for (const way of ['in', 'out'])
+        for (const g in f[way]) {
+          f[way][g] = +(f[way][g] * FLOW_KEEP).toFixed(3);
+          if (f[way][g] < 0.02) delete f[way][g];
+          else sum++;
+        }
+      f.paid = +((f.paid || 0) * FLOW_KEEP).toFixed(2);
+      if (!sum) delete c.flow[k];
+    }
+  }
+  for (const st of s.settlements) if (st.abroad) for (const g in st.abroad) if ((st.abroad[g] *= FLOW_KEEP) < 0.02) delete st.abroad[g];
+  for (let i = 0; i < live.length; i++)
     for (let j = i + 1; j < live.length; j++) {
       const a = live[i], b = live[j];
-      const pair = closestPair(s, a, b);
-      const reach = 70 + (a.techs.roads && b.techs.roads ? 30 : 0) + (a.techs.sailing || b.techs.sailing ? 20 : 0);
-      // only what is worth carrying far goes the long way: salt, tin, amber, dyes, horses
-      if (!pair || pair.d > reach + 70) continue;
-      const far = pair.d > reach;
-      // each sells what it has most to spare of, for what it lacks most, at fair value
-      const [A, B] = pair.st;
-      if (gatesShut(s, A) || gatesShut(s, B)) continue; // the gates are shut against the sickness
-      const best = (from, to, only) => {
-        let g = null, v = 0, score = 1.25;
-        for (const k of GOODS) {
-          if (only && !FAR_GOODS.has(k)) continue;
-          const spare = ((from[k] || 0) - keepOf(from, k) * 1.3) * BASE_PRICE[k];
-          if (spare < 2) continue;
-          // what is cheap here and dear there: shortages first, then the best price gap
-          const lack = (keepOf(to, k) - (to[k] || 0)) * BASE_PRICE[k];
-          const gain = priceOf(to, k) / priceOf(from, k) + (lack > 2 ? 1 : 0);
-          if (gain > score) {
-            score = gain;
-            g = k;
-            v = Math.min(spare, lack > 2 ? lack : keepOf(to, k) * 0.3 * BASE_PRICE[k]);
-          }
-        }
-        return g ? { g, v } : null;
-      };
-      let ab = best(A, B, far), ba = best(B, A);
-      if (far && !ab) {
-        ab = best(A, B);
-        ba = best(B, A, true);
+      if (warBetween(s, a, b)) continue; // no caravan crosses to an enemy
+      const near = closestPair(s, a, b), reach = tradeReach(a, b);
+      if (!near || near.d > reach + FAR_REACH) continue;
+      const deal = bestDeal(s, a, b, own.get(a.id), own.get(b.id), near.d, reach);
+      if (deal) strike(s, a, b, deal);
+    }
+  // the map shows the day's biggest caravans; dozens of small ones would only clutter it
+  const today = (s.trades || []).filter((t) => t[4] === s.tick).sort((p, q) => q[5] - p[5]);
+  for (const t of today.slice(MAP_CARAVANS)) t[6] = 0;
+  needsDay(s);
+}
+// which two places have the most to gain from each other
+function bestDeal(s, a, b, as, bs, dMin, reach) {
+  const boats = a.techs.canoes || b.techs.canoes;
+  let best = null;
+  const asks = new Map();
+  for (const A of as)
+    for (const B of bs) {
+      const d = Math.hypot(A.x - B.x, A.y - B.y);
+      if (d > Math.min(reach + FAR_REACH, dMin + 35)) continue; // they go to the border markets, or a little beyond
+      if (!boats && regionAt(s, A.x, A.y) !== regionAt(s, B.x, B.y)) continue;
+      const ab = cargo(s, a, b, A, B, d > reach, asks), ba = cargo(s, b, a, B, A, d > reach, asks);
+      if (!ab.length && !ba.length) continue;
+      const gain = ab.reduce((n, k) => n + k.gain, 0) + ba.reduce((n, k) => n + k.gain, 0);
+      if (!best || gain > best.gain) best = { A, B, ab, ba, gain, d };
+    }
+  for (const X of [...as, ...bs])
+    for (const g of GOODS) {
+      const n = asks.get(X.id + g);
+      if (n) (X.abroad = X.abroad || {})[g] = (X.abroad[g] || 0) + n * 0.1 * (1 - FLOW_KEEP);
+    }
+  return best;
+}
+function strike(s, a, b, { A, B, ab, ba, d }) {
+  const key = relKey(a, b), rel = (s.rel || {})[key];
+  const ma = merchantsOf(s, A), mb = merchantsOf(s, B);
+  const traders = ma.filter((p) => p.job === 'trader').length + mb.filter((p) => p.job === 'trader').length;
+  const both = Math.min(econStage(a), econStage(b));
+  // how much one caravan carries: more with carts and roads, more traders, coins and bills of exchange,
+  // and little between peoples who distrust each other
+  const cap = Math.min(tradeCap(a), tradeCap(b)) * 3 * (1 + Math.min(1, traders * 0.15))
+    * (both === 3 ? 1 + 0.5 * Math.pow(Math.min(coinOf(a), coinOf(b)), 3) : 1) * (a.techs.banking && b.techs.banking ? 1.2 : 1)
+    * (rel && rel.t >= 0.6 && !rel.ally ? 0.4 : 1);
+  shrinkTo(ab, cap);
+  shrinkTo(ba, cap);
+  let va = worthOf(ab), vb = worthOf(ba);
+  // what goods do not cover is paid in silver, or, where all is swapped in kind, owed until next time
+  let silver = 0; // from B to A if positive
+  s.credit = s.credit || {};
+  if (both >= 2) {
+    const purse = (m) => m.reduce((n, p) => n + purseOf(p), 0);
+    if (va > vb) silver = Math.min(va - vb, purse(mb));
+    else if (vb > va) silver = -Math.min(vb - va, purse(ma));
+    shrinkTo(ab, vb + Math.max(0, silver));
+    shrinkTo(ba, va + Math.max(0, -silver));
+  } else {
+    // s.credit[key]: what the people with the higher id owes the other, in grain
+    const flip = a.id < b.id ? 1 : -1, was = (s.credit[key] || 0) * flip, most = Math.min(A.pop, B.pop) * 0.6;
+    const net = Math.max(-most, Math.min(most, was + va - vb)) - was;
+    if (va - vb > net) shrinkTo(ab, Math.max(0, vb + net));
+    else if (va - vb < net) shrinkTo(ba, Math.max(0, va - net));
+  }
+  va = worthOf(ab);
+  vb = worthOf(ba);
+  if (va + vb < 2) return;
+  if (both < 2) {
+    s.credit[key] = +((s.credit[key] || 0) + (va - vb) * (a.id < b.id ? 1 : -1)).toFixed(1);
+    if (Math.abs(s.credit[key]) < 0.5) delete s.credit[key];
+  }
+  const oa = giveUp(A, ab), ob = giveUp(B, ba);
+  const takers = tollTakers(s, a, b, A, B);
+  settleSide(s, A, oa, ba, va, Math.max(0, silver), Math.max(0, -silver), ma);
+  settleSide(s, B, ob, ab, vb, Math.max(0, -silver), Math.max(0, silver), mb);
+  ship(s, a, b, A, B, ab, takers, d);
+  ship(s, b, a, B, A, ba, takers, d);
+  // for the map: who traded with whom, and the chief thing that went each way
+  const chief = (list, coin) => (list.length ? list.reduce((p, q) => (q.n * q.u > p.n * p.u ? q : p)).g : coin ? 'silver' : 'favours');
+  const ga = chief(ab, silver < 0), gb = chief(ba, silver > 0);
+  s.trades = (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && !(t[0] === A.id && t[1] === B.id));
+  s.trades.push([A.id, B.id, ga, gb, s.tick, Math.round(va + vb), 1]);
+  (a.partnersToday = a.partnersToday || []).push(b.name);
+  (b.partnersToday = b.partnersToday || []).push(a.name);
+  a.tradeWith = a.tradeWith || {};
+  if (!a.tradeWith[b.id]) {
+    a.tradeWith[b.id] = true;
+    log(s, `The ${a.name} and the ${b.name} began to trade: ${ga === 'favours' ? `${B.name} sent ${gb} to ${A.name} on trust, to be repaid another year` : gb === 'favours' ? `${A.name} sent ${ga} to ${B.name} on trust, to be repaid another year` : `${ga} from ${A.name} for ${gb} from ${B.name}`}.`, 'trade');
+  } else if (rnd(s) < 0.04 && gb !== 'favours') log(s, `Traders from ${B.name} brought ${gb} to ${A.name} and left with ${ga === 'favours' ? 'the thanks of its people' : ga}.`, 'trade');
+}
+// One place's side of the bargain. Those who gave up goods share what came in for them, worth for worth,
+// and the silver; what was bought with silver belongs to the merchants who paid. A tenth goes to the
+// traders who made the journey.
+function settleSide(s, st, owed, list, sent, got, paid, merchants) {
+  const due = Object.values(owed).reduce((n, v) => n + v, 0);
+  if (got > 0 && due > 0)
+    for (const k in owed) {
+      const v = (got * owed[k]) / due, q = +k && byId(s, +k);
+      if (q) earn(q, v);
+      else st.chest = (st.chest || 0) + v;
+    }
+  const purse = merchants.reduce((n, p) => n + purseOf(p), 0), stake = merchants.map((p) => [p, purse > 0 ? purseOf(p) / purse : 0]);
+  for (const [p, f] of stake) p.wealth = (p.wealth || 0) - paid * f;
+  const worth = worthOf(list), bought = worth > 0 ? Math.min(1, paid / worth) : 0;
+  const men = merchants.filter((p) => p.job === 'trader');
+  for (const { g, n } of list) {
+    for (const [p, f] of stake) if (f > 0) addClaim(st, g, p.id, n * bought * f);
+    let rest = n * (1 - bought);
+    if (men.length) {
+      for (const p of men) addClaim(st, g, p.id, (rest * 0.1) / men.length);
+      rest *= 0.9;
+    }
+    if (due > 0) for (const k in owed) if (+k) addClaim(st, g, k, (rest * owed[k]) / due);
+  }
+}
+function ship(s, cf, ct, from, to, list, takers, d) {
+  cf.expToday = cf.expToday || {};
+  ct.impToday = ct.impToday || {};
+  const v = worthOf(list), fo = flowOf(cf, ct), fi = flowOf(ct, cf);
+  for (const { g, n, u } of list) {
+    from[g] -= n;
+    // every ruler whose land or market the caravan passes takes a share at the toll gate
+    let kept = 0;
+    for (const tk of takers) {
+      const x = n * tk.rate;
+      tk.seat[g] = (tk.seat[g] || 0) + x;
+      tally(tk.seat, 'im', g, x);
+      tk.c.tollToday = (tk.c.tollToday || 0) + x * BASE_PRICE[g];
+      kept += x;
+      if (!tk.via) continue;
+      // and in a town halfway the caravan rests and trades: its merchants take their cut
+      const cut = n * 0.05, men = merchantsOf(s, tk.via);
+      tk.via[g] = (tk.via[g] || 0) + cut;
+      tally(tk.via, 'im', g, cut);
+      for (const p of men) addClaim(tk.via, g, p.id, cut / men.length);
+      kept += cut;
+    }
+    to[g] = (to[g] || 0) + n - kept;
+    tally(from, 'ex', g, n);
+    tally(to, 'im', g, n - kept);
+    cf.expToday[g] = (cf.expToday[g] || 0) + n;
+    ct.impToday[g] = (ct.impToday[g] || 0) + n - kept;
+    fo.out[g] = +((fo.out[g] || 0) + n * (1 - FLOW_KEEP)).toFixed(3);
+    fi.in[g] = +((fi.in[g] || 0) + (n - kept) * (1 - FLOW_KEEP)).toFixed(3);
+    fo.paid = +((fo.paid || 0) + n * u * (1 - FLOW_KEEP)).toFixed(2);
+    from.abroad = from.abroad || {};
+    from.abroad[g] = (from.abroad[g] || 0) + n * (1 - FLOW_KEEP);
+  }
+  from.caravans = (from.caravans || 0) + v;
+  for (const tk of takers) if (tk.via) tk.via.caravans = (tk.via.caravans || 0) + v * 0.5;
+}
+// c.flow[partner id] = { in, out: goods a day over about the last two years, paid: worth sent a day }
+function flowOf(c, o) {
+  c.flow = c.flow || {};
+  return (c.flow[o.id] = c.flow[o.id] || { in: {}, out: {}, paid: 0 });
+}
+// Who lives on whose goods. A people that gets most of something from one other people, and has no
+// source of it in its own land, depends on them; when war cuts it off, everyone feels it. (Pots or cloth
+// it merely buys because they are cheap it could make again, so those do not count.)
+function hasSource(s, c, g) {
+  if (g === 'food') return false; // grain: only the share brought in tells
+  if (g === 'wood' || g === 'hides' || g === 'stone') return true;
+  return s.settlements.some((t) => t.clan === c.id && t.pop && (canMake(c, t, g) || (g === 'salt' && t.saltSrc) || (g === 'horses' && t.steppe) || ((g === 'amber' || g === 'dye') && t.lodes && t.lodes[g])));
+}
+const NEED_WORD = { food: 'grain', wood: 'timber', dye: 'costly dye' };
+const needWord = (g) => NEED_WORD[g] || g;
+function needsOf(c) {
+  const out = {}, avg = c.madeAvg || {};
+  for (const g of GOODS) {
+    let all = 0, most = 0, from = 0;
+    for (const k in c.flow || {}) {
+      const n = c.flow[k].in[g] || 0;
+      all += n;
+      if (n > most) [most, from] = [n, +k];
+    }
+    if (all <= 0) continue;
+    const share = all / (all + (avg[g] || 0));
+    out[g] = { from, share, part: most / all, worth: all * BASE_PRICE[g] };
+  }
+  return out;
+}
+function needsDay(s) {
+  for (const c of livingClans(s)) {
+    if (!c.techs.barter) continue;
+    const avg = (c.madeAvg = c.madeAvg || {}), made = (c.econ && c.econ.made) || {};
+    for (const g of GOODS) if (avg[g] || made[g]) avg[g] = +((avg[g] == null ? made[g] || 0 : avg[g] * FLOW_KEEP) + (avg[g] == null ? 0 : (made[g] || 0) * (1 - FLOW_KEEP))).toFixed(3);
+    const pop = s.settlements.reduce((n, t) => n + (t.clan === c.id ? t.pop || 0 : 0), 0);
+    const needs = needsOf(c), dep = (c.dep = c.dep || {});
+    for (const g of GOODS) {
+      const n = needs[g], was = dep[g];
+      if (was) {
+        const o = s.clans[was.on - 1], war = o && warBetween(s, c, o);
+        if (war && !was.cut) {
+          was.cut = s.tick;
+          log(s, `War with the ${o.name} has stopped the caravans that brought the ${c.name} their ${needWord(g)}, and it grows dear.`, 'trade');
+        } else if (!war) was.cut = 0;
+        if (!war && (!n || n.share < (g === 'food' ? 0.15 : 0.35) || n.from !== was.on || hasSource(s, c, g))) delete dep[g];
+        continue;
       }
-      if (!ab || !ba) continue;
-      const v = Math.min(ab.v, ba.v, tradeCap(a) * 3, tradeCap(b) * 3) * (econStage(a) === 3 && econStage(b) === 3 ? 1 + 0.5 * Math.pow(Math.min(coinOf(a), coinOf(b)), 3) : 1) * (a.techs.banking && b.techs.banking ? 1.2 : 1); // coins make trade easier, and bills of exchange easier still
-      if (v < 2) continue;
-      const takers = tollTakers(s, a, b, A, B);
-      const move = (from, to, g, cf, ct) => {
-        const n = v / BASE_PRICE[g];
-        from[g] -= n;
-        // every ruler whose land or market the caravan passes takes a share at the toll gate
-        let kept = 0;
-        for (const tk of takers) {
-          const x = n * tk.rate;
-          tk.seat[g] = (tk.seat[g] || 0) + x;
-          tally(tk.seat, 'im', g, x);
-          tk.c.tollToday = (tk.c.tollToday || 0) + x * BASE_PRICE[g];
-          kept += x;
-          if (tk.via) tk.via.caravans = (tk.via.caravans || 0) + v * 0.5;
-        }
-        to[g] = (to[g] || 0) + n - kept;
-        tally(from, 'ex', g, n);
-        tally(to, 'im', g, n - kept);
-        from.caravans = (from.caravans || 0) + v;
-        cf.expToday[g] = (cf.expToday[g] || 0) + n;
-        ct.impToday[g] = (ct.impToday[g] || 0) + n;
-      };
-      a.expToday = a.expToday || {};
-      a.impToday = a.impToday || {};
-      b.expToday = b.expToday || {};
-      b.impToday = b.impToday || {};
-      swapClaims(A, ab.g, v / BASE_PRICE[ab.g], ba.g, v / BASE_PRICE[ba.g]);
-      swapClaims(B, ba.g, v / BASE_PRICE[ba.g], ab.g, v / BASE_PRICE[ab.g]);
-      move(A, B, ab.g, a, b);
-      move(B, A, ba.g, b, a);
-      // for the map: who traded with whom, and what went each way
-      s.trades = (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && !(t[0] === A.id && t[1] === B.id));
-      s.trades.push([A.id, B.id, ab.g, ba.g, s.tick]);
-      (a.partnersToday = a.partnersToday || []).push(b.name);
-      (b.partnersToday = b.partnersToday || []).push(a.name);
-      a.tradeWith = a.tradeWith || {};
-      if (!a.tradeWith[b.id]) {
-        a.tradeWith[b.id] = true;
-        log(s, `The ${a.name} and the ${b.name} began to trade: ${ab.g} from ${A.name} for ${ba.g} from ${B.name}.`, 'trade');
-      } else if (rnd(s) < 0.04) log(s, `Traders from ${B.name} brought ${ba.g} to ${A.name} and left with ${ab.g}.`, 'trade');
+      if (!n || n.share < (g === 'food' ? 0.25 : 0.6) || n.part < 0.5 || n.worth < pop * 0.002 || hasSource(s, c, g)) continue;
+      const o = s.clans[n.from - 1];
+      dep[g] = { on: n.from, at: s.tick, cut: 0 };
+      // told the first time a people sells it so, when many have come to need it, and always of the first people
+      const told = (o.depTold = o.depTold || {}), many = s.clans.filter((q) => q.dep && q.dep[g] && q.dep[g].on === o.id).length;
+      if (many >= 3 && !told[g + '*']) {
+        told[g + '*'] = 1;
+        log(s, `${many} peoples now get their ${needWord(g)} from the ${o.name}, who have grown used to naming their price.`, 'trade');
+        continue;
+      }
+      if (told[g] && !(c.id === 1 && !told[g + 1])) continue;
+      told[g] = 1;
+      if (c.id === 1) told[g + 1] = 1;
+      log(s, `${g === 'food' ? `The ${c.name} no longer feed themselves: much of their grain comes from the ${o.name}.` : `The ${c.name} have no ${needWord(g)} of their own and now get ${n.part > 0.9 ? 'all' : 'most'} of it from the ${o.name}.`}`, 'trade');
     }
   }
 }
-const FAR_GOODS = new Set(['tin', 'salt', 'amber', 'dye', 'horses']);
+// what a place's makers should have in store beyond their own needs, because others come to buy it
+const abroadAim = (st, g) => (st.abroad && st.abroad[g] ? Math.min(st.abroad[g] * 8, 10 + st.pop) : 0);
+// for the economy screen: what goes to and comes from each partner, who depends on whom, and who grows rich
+function tradeView(s, c, live) {
+  const by = new Map(live.map((k) => [k.id, k]));
+  const top = (o) => Object.entries(o || {}).filter(([, n]) => n >= 0.05).sort((p, q) => q[1] * BASE_PRICE[q[0]] - p[1] * BASE_PRICE[p[0]]).slice(0, 4).map(([g, n]) => ({ g, n: +n.toFixed(1) }));
+  const partners = Object.keys(c.flow || {}).map((k) => by.get(+k)).filter(Boolean).map((o) => {
+    const f = c.flow[o.id], back = (o.flow || {})[c.id] || { paid: 0 }, debt = ((s.credit || {})[relKey(c, o)] || 0) * (c.id < o.id ? 1 : -1);
+    return { name: o.name, color: o.color, sends: top(f.out), gets: top(f.in), out: +(f.paid || 0).toFixed(1), back: +(back.paid || 0).toFixed(1), owed: Math.round(debt), war: !!warBetween(s, c, o) };
+  }).sort((p, q) => q.out + q.back - p.out - p.back);
+  const needs = Object.entries(c.dep || {}).filter(([, d]) => by.has(d.on)).map(([g, d]) => ({ g, on: by.get(d.on).name, cut: !!d.cut, years: Math.floor((s.tick - d.at) / YEAR) }));
+  const feeds = live.flatMap((o) => Object.entries(o.dep || {}).filter(([, d]) => d.on === c.id).map(([g, d]) => ({ g, who: o.name, cut: !!d.cut })));
+  const rank = live.map((o) => {
+    const sts = s.settlements.filter((t) => t.clan === o.id && t.pop), pop = Math.max(1, sts.reduce((n, t) => n + t.pop, 0)), out = {};
+    let earned = 0;
+    for (const k in o.flow || {}) {
+      earned += o.flow[k].paid || 0;
+      for (const g in o.flow[k].out) out[g] = (out[g] || 0) + o.flow[k].out[g];
+    }
+    return { name: o.name, color: o.color, me: o === c, rich: Math.round(sts.reduce((n, t) => n + (t.wealth || 0), 0) / pop), earned: +(earned / pop).toFixed(2), sells: top(out).slice(0, 3).map((x) => x.g), pop };
+  }).sort((p, q) => q.earned - p.earned);
+  return { partners, needs, feeds, rank };
+}
+// Trade keeps the peace as far as it matters: a few pots a year hold nobody back, a living made from it does
+// (peoples who only give each other gifts are friends all the same)
+function tradeCalm(a, b, pa, pb) {
+  const f = a.flow && a.flow[b.id], g = b.flow && b.flow[a.id];
+  if (!f && !g) return 0.06;
+  return 0.015 + 0.045 * Math.min(1, ((f ? f.paid : 0) + (g ? g.paid : 0)) / Math.max(1, Math.min(pa, pb)) / 0.3);
+}
+// those who depend on another people think twice before a quarrel, unless they are much the stronger:
+// then they would sooner own the mines and the salt than pay for them
+function covets(a, b, pa, pb) {
+  const one = (x, y, px, py) => (leansOn(x, y) ? (px > py * 1.5 ? 0.03 : -0.015) : 0);
+  return one(a, b, pa, pb) + one(b, a, pb, pa);
+}
+const leansOn = (a, b) => Object.values(a.dep || {}).some((d) => d.on === b.id);
 // who takes a toll from a caravan between A and B: the rulers of both ends at their markets, and any
 // ruler whose land lies on the way between
 function tollTakers(s, a, b, A, B) {
@@ -12865,6 +13137,8 @@ function decide(s, p) {
     if (isNight(s)) return { type: 'sleep', tx: st.summer.x + 0.5 + j(1.5), ty: st.summer.y + 0.5 + j(1.5) };
     if (p.hunger < 45 && st.food >= 1) return { type: 'eat', tx: st.summer.x + 0.5 + j(1.5), ty: st.summer.y + 0.5 + j(1.5) };
   }
+  const together = (st.march || st.hunt || st.meet) && Wander.taskFor(s, p, st, age, isNight(s));
+  if (together) return together;
   if (isNight(s)) {
     const h = homeSpot(s, p);
     return { type: 'sleep', tx: h.x, ty: h.y };
@@ -13277,6 +13551,9 @@ function act(s, p, task) {
       else if (dryAt(m.x, m.y)) walk(s, p, m.x, m.y);
       return (task.t -= STRIDE) <= 0;
     }
+    case 'march':
+    case 'drive':
+      return Wander.act(s, p, st, task, walk);
     case 'pray':
       if (!walk(s, p, task.tx, task.ty)) return false;
       if ((task.t -= STRIDE) > 0) return false;
@@ -14922,6 +15199,10 @@ const DEAR_RATION = 20; // in a dearth everyone eats short unless the store hold
 const dearAt = (s, st) => !!(s.dearths && s.dearths.length && s.dearths.some((d) => d.until > s.tick && Math.hypot(d.x - st.x, d.y - st.y) < d.r));
 
 // ---------- the wandering band ----------
+const Wander = require('./wander')({
+  DAY, YEAR, T, nightStart: NIGHT_START, hash, rnd, ageYears, clanOfSt, regionAt, bankAt, log, histMark, relKey, openOf, learn, kin, cancel, scatterWild, herdHunted, gameOf, blockOf, canHunt, hurtNow, tiedHome, isMine, wayFit, wound, lifeAdd,
+  idx: (x, y) => idx(x, y), inMap: (x, y) => inMap(x, y), crossWay: (s, x, y, i) => crossWay(s, x, y, i),
+});
 const SETTLE_POP = 12; // a band this big stops wandering and builds a home
 function wildFood(s, x, y, r) {
   let n = 0;
@@ -14944,13 +15225,14 @@ function moveBands(s) {
     const want = kx.stranger ? 26 : SETTLE_POP;
     // nobody settles for good in sight of another people's village: they move on first, unless they are many
     if (st.pop >= want && (!s.peopled || st.pop >= want * 1.5 || (!othersNear(s, st, st.x, st.y, KEEP_APART * 0.8)))) {
+      const road = Wander.settled(s, st);
       st.nomad = false;
       st.founded = s.tick;
       st.settledPop = st.pop;
       Culture.recall(s, kx, 'home', { at: st.name, n: st.pop });
       if (kx.stranger) log(s, `The ${kx.name} have grown to ${st.pop}. They stop wandering and settle at ${st.name}.`, 'found');
       else {
-        log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.`, 'found');
+        log(s, `The band has grown to ${st.pop}. They stop wandering and settle for good at ${st.name}.${road}`, 'found');
         histMark(s, 'found', `The band settled at ${st.name}`);
         grainHome(s, st, kx);
       }
@@ -14958,7 +15240,8 @@ function moveBands(s) {
     }
     const days = (s.tick - (st.lastMove || 0)) / DAY;
     // move on when the berries nearby run low, or after a few days in one place
-    if (days < 2 || (days < 5 && wildFood(s, st.x, st.y, 8) > st.pop * 4)) continue;
+    const picked = wildFood(s, st.x, st.y, 8) <= st.pop * 4;
+    if (days < 2 || (days < 5 && !picked)) continue;
     const here = regionAt(s, st.x, st.y), bk = s.rivers ? banks(s) : null, myBank = bk ? bankAt(s, st.x, st.y) : -1;
     let best = null;
     for (let k = 0; k < 40; k++) {
@@ -14972,17 +15255,16 @@ function moveBands(s) {
       const back = (st.trail || []).slice(-3).some((t) => Math.hypot(t.x - x, t.y - y) < 8) ? 0.5 : 1;
       // wide stands of wild grain feed a band for weeks: they come back to them, and in time they stay
       // and a band keeps clear of the camps and villages of other peoples
-      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1) * (kx.habitat ? 0.3 + habitatAt(s, x, y, kx.habitat) * 2 : 1);
+      const sc = (v + wildFood(s, x, y, 8) * 1.5) * back * grainPull(s, x, y) * (s.peopled && othersNear(s, st, x, y, KEEP_APART) ? 0.15 : 1) * (kx.habitat ? 0.3 + habitatAt(s, x, y, kx.habitat) * 2 : 1) * Wander.campPull(s, kx, x, y);
       if (!best || sc > best.sc) best = { x, y, sc };
     }
     if (!best) continue;
     st.trail = st.trail || [];
-    st.trail.push({ x: st.x, y: st.y });
+    st.trail.push({ x: st.x, y: st.y, ...Wander.setOff(s, st, { x: best.x + 0.5, y: best.y + 0.5 }, picked) });
     if (st.trail.length > 40) st.trail.shift();
     st.x = best.x + 0.5;
     st.y = best.y + 0.5;
     st.lastMove = s.tick;
-    if (st.trail.length <= 2 || rnd(s) < 0.3) log(s, `The band moved on to fresh ground${kx.techs.fire ? ' and lit a new fire' : ''}.`, 'info');
   }
 }
 
@@ -15408,6 +15690,7 @@ function dailyEvents(s) {
   justiceDay(s);
   estateDay(s);
   moveBands(s);
+  Wander.day(s);
   splitSettlements(s);
   wildDay(s);
 }
@@ -15885,7 +16168,7 @@ function countSettlements(s) {
     st.peak = Math.max(st.peak, st.pop);
     if (!st.pop) continue;
     const after = tierOf(s, st);
-    if (st.tierName && RANK[after] > RANK[st.tierName]) {
+    if (st.tierName && RANK[after] > RANK[st.tierName] && !st.nomad) {
       const how = after === 'town' ? ' Streets are laid out from a central square.' : after === 'city' ? ' Its streets spread wide' : '';
       log(s, `${st.name} has grown into a ${after}.${how}${after === 'city' ? (clanOfSt(s, st).techs.masonry ? ' and stone walls rise around it.' : '.') : ''}`, 'build');
     }
@@ -16161,6 +16444,7 @@ function die(s, p, cause, quiet) {
     c.research.progress -= lost;
     if (lost > r.cost * 0.02) log(s, `Part of what the ${c.name} were learning about ${r.name} was lost with ${p.name}.`, 'death');
   }
+  if (home && home.nomad && !home.steppe) (home.graves = home.graves || []).push({ name: p.name, tick: s.tick });
   c.deathsToday = (c.deathsToday || 0) + 1;
   const woe = woeOfDeath(cause);
   if (woe) (c.woes = c.woes || {})[woe] = (c.woes[woe] || 0) + 1;
@@ -17133,6 +17417,7 @@ function step(s) {
   }
 
   robTick(s);
+  Wander.tick(s);
   seaTick(s);
   battlesTick(s);
   hostsTick(s);
@@ -17565,7 +17850,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire', court: 'Hearing a case before the judges',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the sick and hurt', nurse: 'Nursing the sick', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
+  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -17727,6 +18012,7 @@ function economyView(s, clanId) {
           const trade = c.econ.partners.includes(k.name);
           return { name: k.name, color: k.color, tension: Math.round(r.t * 100), raids: r.raids, taken: r.taken, state: r.t >= 0.6 ? 'hostile' : r.t >= 0.35 ? 'wary' : trade ? 'trading' : s.ownMaps && !(c.met && c.met[k.id]) && !r.raids ? 'never met' : 'at peace' };
         }),
+        trade: tradeView(s, c, live),
         made: r1(c.econ.made), use: r1(c.econ.use), imp: r1(c.econ.imp), exp: r1(c.econ.exp), partners: [...new Set(c.econ.partners)], wealth: Math.round(c.econ.wealth), prosperity: c.econ.prosperity, barter: !!c.techs.barter, coin: !!c.techs.coinage, coinFine: c.techs.coinage ? Math.round(coinOf(c) * 100) : null, colonies: (s.colonies || []).filter((k) => k.clan === c.id && k.state !== 'lost').map((k) => ({ name: k.name, land: k.lname, pop: k.pop, towns: k.towns || 1, lead: k.lead || null, free: k.state === 'free', years: Math.round((s.tick - k.at) / YEAR) })), lands: landsView(s, c), debased: c.debased || 0, recoined: c.recoined || 0, cap: Math.round(tradeCap(c)), land: Math.round(c.cap || 0), pop: c.capPop || 0 }
       : null,
     goods: GOODS,
@@ -17991,7 +18277,7 @@ function snapshot(s) {
     food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith, faithRate: s.faithRate || 0,
     places: ownPlaces.filter((t) => t.pop).length,
     others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
-    settlements: s.settlements.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
+    settlements: s.settlements.map((t) => ({ gale: t.storm && s.tick - t.storm < DAY * 0.6 ? 1 : 0, id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
     // raids under way: from, to, fighting, kind (0 war band, 1 army, 2 siege), where the men are now (their middle), how many, whose
     raids: (() => {
       const live = (s.raids || []).filter((r) => !r.done);
@@ -18010,6 +18296,7 @@ function snapshot(s) {
         return [r.from, r.to, r.battle || r.siege ? 1 : 0, r.siege ? 2 : r.army ? 1 : 0, n ? +(x / n).toFixed(1) : null, n ? +(y / n).toFixed(1) : null, n, r.clan, r.host ? r.hold : null];
       });
     })(),
+    meets: Wander.fires(s), // fires two bands share for a night: id, x, y
     bands: (s.bands || []).map((b) => [+b.x.toFixed(1), +b.y.toFixed(1), b.men || 0]),
     sieges: (s.raids || []).filter((r) => r.siege && !r.done).map((r) => { const t = s.settlements[r.to - 1], as = r.siege.assault; return [t.x, t.y, ringOf(t) + 2.5, r.siege.day, as && s.tick < as.until ? as.a : null, as && s.tick < as.until && as.rams ? 1 : 0, +Math.min(1, t.food / Math.max(1, t.pop * 12)).toFixed(2), t.name, r.clan, ringOf(t)]; }),
     // wars going on: attackers, defenders, aim, target place id, its name, x, y, years, how it stands, the attackers' seat x, y
@@ -18031,7 +18318,7 @@ function snapshot(s) {
       const b = f.battle ? [f.battle.x, f.battle.y] : to ? [+(f.x + (to.x - f.x) * 0.55).toFixed(1), +(f.y + (to.y - f.y) * 0.55).toFixed(1)] : [f.x, f.y];
       return { x: f.x, y: f.y, ships: f.ships, men: f.men, stage: f.stage === 'landed' ? 0 : f.stage === 'fight' ? 1 : 2, p: +Math.max(0, Math.min(1, 1 - (f.t - s.tick) / dur)).toFixed(3), dur, b, paid: !!f.paid, won: !!f.won };
     }),
-    trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
+    trades: (s.trades || []).filter((t) => s.tick - t[4] < DAY * 2 && t[6] !== 0).map((t) => [t[0], t[1], t[2], t[3], +((s.tick - t[4]) / DAY).toFixed(2)]),
     clans: s.clans.map((c) => ({ id: c.id, name: c.name, color: c.color, art: c.art ? Culture.artView(s, c) : null, pop: s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0), settlements: s.settlements.filter((t) => t.clan === c.id && t.pop).length, rule: c.ruler ? ruleView(s, c) : null })),
     huts: s.buildings.filter((b) => b.built).length,
     jobs, jobIO, stores,
@@ -18193,6 +18480,7 @@ const api = {
   _careDay: (s) => careDay(s),
   _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _warsDay: (s) => warsDay(s),
+  _tradeDay: (s) => tradeDay(s),
   _raiseBanner: (s, c, p, heir) => raiseBanner(s, c, p, heir, 'a claimant'),
   _goExile: (s, c, p) => goExile(s, c, p, `${p.name} lost his claim.`),
   _exilesDay: (s) => exilesDay(s),

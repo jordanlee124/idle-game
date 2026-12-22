@@ -49,6 +49,8 @@ const TribeMap = (() => {
     return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
   }
 
+  GroundArt.use({ h, vnoise });
+
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
   // beaches and water blend instead of showing tile edges. Trees, bushes and fields are drawn on top.
@@ -86,6 +88,99 @@ const TribeMap = (() => {
   }
   const isPine = (x, y) => (tileAt(x, y) === T.TREE ? conifers[inY(y) * world.W + inX(x)] : 0);
   const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
+  // How sandy each land tile is, softened with its neighbours so a beach has no tile corners (the water counts as
+  // neither), and which tiles are near enough to sand to ask about at all. Kept up to date tile by tile.
+  let sandSoft = null, sandNear = null;
+  function softenSand(x0, y0, x1, y1) {
+    const w = world.W, n = w * world.H;
+    if (!sandSoft || sandSoft.length !== n) {
+      sandSoft = new Float32Array(n);
+      sandNear = new Uint8Array(n);
+    }
+    for (let y = Math.max(0, y0); y <= Math.min(world.H - 1, y1); y++)
+      for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+        let sum = 0, wt = 0, near = 0, all = 1;
+        for (let j = -2; j <= 2; j++)
+          for (let k = -2; k <= 2; k++) {
+            const t = tileAt(x + k, y + j);
+            if (t === T.SAND) near = 1;
+            else all = 0;
+            if (t === T.WATER || Math.abs(j) > 1 || Math.abs(k) > 1) continue;
+            const c = (j ? 1 : 2) * (k ? 1 : 2);
+            sum += t === T.SAND ? c : 0;
+            wt += c;
+          }
+        const i = y * w + x;
+        sandSoft[i] = wt ? sum / wt : 0;
+        sandNear[i] = near + all; // 2: nothing but sand all round
+      }
+  }
+  const sandyAt = (x, y) => sandSoft[inY(y) * world.W + inX(x)];
+  const nearSand = (fx, fy) => sandNear[inY(Math.floor(fy)) * world.W + inX(Math.floor(fx))];
+  const smooth = (a, b, v) => {
+    const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  // a tile changed: only a change to or from sand or water by a beach matters here
+  function sandChanged(x, y) {
+    const i = y * world.W + x;
+    if (!sandNear[i] && world.tiles[i] !== T.SAND) return;
+    softenSand(x - 2, y - 2, x + 2, y + 2);
+    bakeSand(x - 4, y - 4, x + 4, y + 4);
+  }
+  // The beach worked out ahead at SU samples a tile, as the shore is: how sandy each point is, pushed about by slow
+  // noise so its edge wanders, and the light on the low hummocks the wind heaps up.
+  let sandUp = null, sandHum = null;
+  function bakeSand(x0, y0, x1, y1) {
+    const uw = world.W * SU, n = uw * world.H * SU;
+    if (!sandUp || sandUp.length !== n) {
+      sandUp = new Float32Array(n);
+      sandHum = new Float32Array(n);
+    }
+    for (let y = Math.max(0, y0); y <= Math.min(world.H - 1, y1); y++)
+      for (let x = Math.max(0, x0); x <= Math.min(world.W - 1, x1); x++) {
+        // (one tile further than sand is asked about, as points are read between samples)
+        const any = sandNear[y * world.W + x] || nearSand(x - 1, y) || nearSand(x + 1, y) || nearSand(x, y - 1) || nearSand(x, y + 1) || nearSand(x - 1, y - 1) || nearSand(x + 1, y - 1) || nearSand(x - 1, y + 1) || nearSand(x + 1, y + 1);
+        for (let v = y * SU; v < (y + 1) * SU; v++)
+          for (let u = x * SU; u < (x + 1) * SU; u++) {
+            if (!any) {
+              sandUp[v * uw + u] = 0;
+              continue;
+            }
+            const fx = (u + 0.5) / SU, fy = (v + 0.5) / SU;
+            sandUp[v * uw + u] = field(fx + (vnoise(fx * 0.6, fy * 0.6, 83) - 0.5) * 1.5, fy + (vnoise(fx * 0.6, fy * 0.6, 84) - 0.5) * 1.5, sandyAt);
+            sandHum[v * uw + u] = (vnoise(fx * 0.95, fy * 1.25, 86) - vnoise(fx * 0.95 - 0.3, fy * 1.25 - 0.34, 86)) * 0.34;
+          }
+      }
+  }
+  // a point between those samples
+  function between(a, fx, fy) {
+    const uw = world.W * SU, uh = world.H * SU;
+    const gx = Math.max(0, Math.min(uw - 1.001, fx * SU - 0.5)), gy = Math.max(0, Math.min(uh - 1.001, fy * SU - 0.5));
+    const x0 = gx | 0, y0 = gy | 0, tx = gx - x0, ty = gy - y0, i = y0 * uw + x0;
+    return (a[i] * (1 - tx) + a[i + 1] * tx) * (1 - ty) + (a[i + uw] * (1 - tx) + a[i + uw + 1] * tx) * ty;
+  }
+  // how much sand lies at a point (0..1), with a frayed edge toward the grass; sd is the distance from the shore
+  function sandCover(fx, fy, sd, n2) {
+    const near = nearSand(fx, fy);
+    if (near !== 1) return near ? 1 : 0;
+    // sand reaches along the water's edge past the last sandy tile, so no sliver of grass is left there
+    let sf = between(sandUp, fx, fy);
+    if (sf < 0.04) return 0;
+    sf += (n2 - 0.5) * 0.22 + (sd > -1 ? smooth(-1, -0.25, sd) * 0.45 * smooth(0.04, 0.25, sf) : 0);
+    if (sf < 0.2) return 0;
+    if (sf > 0.74) return 1;
+    return smooth(0.34, 0.6, sf + (vnoise(fx * 3.1, fy * 3.1, 82) - 0.5) * 0.28);
+  }
+  // The bare rim by the water. By a beach it is wet sand; elsewhere a river bank: dark silt on rich land,
+  // gravel on poor. Leaves the colour in shoreRGB.
+  const shoreRGB = [0, 0, 0];
+  function shoreTone(fx, fy, n2, sandy) {
+    const stony = Math.max(0, Math.min(1, (0.62 - field(fx, fy, soilAt)) * 1.8 + (n2 - 0.5) * 0.9));
+    shoreRGB[0] = mix(mix(98, 142, stony), 168, sandy);
+    shoreRGB[1] = mix(mix(82, 130, stony), 148, sandy);
+    shoreRGB[2] = mix(mix(56, 104, stony), 106, sandy);
+  }
   // water with 5 fish or more looks full (the game only reports fish changes below that)
   const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(5, resAt(x, y)) / 5 : 1);
   const mix = (a, b, t) => a + (b - a) * t;
@@ -199,7 +294,7 @@ const TribeMap = (() => {
   function groundPixel(fx, fy, out, o) {
     const n1 = vnoise(fx * 0.18, fy * 0.18, 51), n2 = vnoise(fx * 0.7, fy * 0.7, 52), grain = (lattice(Math.floor(fx * TPX), Math.floor(fy * TPX), 53) - 0.5) * 0.06;
     const sd = shoreAt(fx, fy, n2);
-    let r, g, b, iceA = 0;
+    let r, g, b, iceA = 0, sand = 0;
     if (sd > 0) {
       // water: turquoise shallows by the shore, deep blue further out; fished-out water is greyer
       const d = Math.min(1, 0.12 + sd / 2.6), depth = d * (2 - d);
@@ -242,13 +337,27 @@ const TribeMap = (() => {
           b = mix(b, mix(mix(52, 54, pine), 44, moss) * lum, k);
         }
       }
-      // beaches: sand tiles, and a soft rim along every shore
-      const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
-      const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (sd + 0.3) / 0.22)));
+      // the bare rim along the water, here wide and there hardly any
+      sand = sandCover(fx, fy, sd, n2);
+      const rim = sd > -0.6 ? smooth(-0.16 - n1 * 0.42, -0.06 - n1 * 0.1, sd) : 0;
+      if (rim > 0 && sand < 1) {
+        shoreTone(fx, fy, n2, sand);
+        const k = rim * 0.92, l = 0.9 + vnoise(fx * 4.3, fy * 4.3, 85) * 0.2;
+        r = mix(r, shoreRGB[0] * l, k);
+        g = mix(g, shoreRGB[1] * l, k);
+        b = mix(b, shoreRGB[2] * l, k);
+      }
       if (sand > 0) {
-        r = mix(r, 204, sand);
-        g = mix(g, 186, sand);
-        b = mix(b, 134, sand);
+        // dry sand, paler or more golden from place to place, heaped by the wind into low hummocks lit from the
+        // top left; damp and darker toward the water, wet at its edge, with a line of weed at the last high water
+        const tone = n1 * 0.6 + n2 * 0.4;
+        const hum = sd < -0.5 ? between(sandHum, fx, fy) * smooth(-0.5, -1.4, sd) : 0;
+        const damp = smooth(-0.62, -0.3, sd + (n2 - 0.5) * 0.35), wet = smooth(-0.24, -0.08, sd + (n2 - 0.5) * 0.12);
+        const tide = Math.abs(sd + 0.66 + (n1 - 0.5) * 0.3 + (n2 - 0.5) * 0.12), weed = tide > 0.07 ? 0 : (1 - smooth(0.01, 0.07, tide)) * smooth(0.42, 0.66, vnoise(fx * 2.1, fy * 2.1, 87)) * smooth(0.35, 0.75, vnoise(fx * 8.3, fy * 8.3, 89)) * 0.36;
+        const l = (1 + hum) * (1 - weed);
+        r = mix(r, mix(mix(mix(224, 204, tone), 190, damp), 160, wet) * l, sand);
+        g = mix(g, mix(mix(mix(207, 183, tone), 168, damp), 140, wet) * l, sand);
+        b = mix(b, mix(mix(mix(163, 131, tone), 122, damp), 102, wet) * l, sand);
       }
     }
     if (gs) {
@@ -266,7 +375,7 @@ const TribeMap = (() => {
       } else {
         if (gs.autumn > 0) {
           // the grass yellows, and fallen leaves lie thick under the broadleaf trees
-          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
+          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
           r = mix(r, 168, lit);
           g = mix(g, 128, lit);
           b = mix(b, 58, lit);
@@ -288,9 +397,10 @@ const TribeMap = (() => {
       const edge = Math.max(0, Math.min(1, 1 - sd / 0.07));
       if (edge > iceA) {
         const k = edge > 0 ? (edge - iceA) / edge : 0;
-        r = mix(r, 172, k);
-        g = mix(g, 158, k);
-        b = mix(b, 116, k);
+        shoreTone(fx, fy, n2, sandCover(fx, fy, sd, n2));
+        r = mix(r, shoreRGB[0] * 0.9, k);
+        g = mix(g, shoreRGB[1] * 0.9, k);
+        b = mix(b, shoreRGB[2] * 0.9, k);
       }
       out[o] = r * (1 + grain);
       out[o + 1] = g * (1 + grain);
@@ -320,14 +430,18 @@ const TribeMap = (() => {
   // where a tree stands in its tile and how big it is (tile units), and whether it is a conifer
   function treeShape(x, y, i, r) {
     const conifer = conifers[i] === 1;
-    // conifers differ more in size: slim young ones under tall old ones
-    const rad = (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16) * (conifer ? 0.72 + h(i, 78) * 0.44 : 1); // a young or cut-back tree is smaller
-    // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
-    return [x + 0.5 + (h(i, 61) - 0.5) * 0.5, y + 0.5 + (h(i, 62) - 0.5) * 0.5, rad, conifer];
+    // sizes differ: slim young trees under tall old ones, and here and there a great spreading oak
+    const q = h(i, 78), rad = (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16) * (conifer ? 0.72 + q * 0.44 : 0.7 + q * 0.42 + (q > 0.9 ? 0.12 : 0)); // a young or cut-back tree is smaller
+    // Set well off the tile grid, so a wood doesn't stand in rows: slow noise pushes neighbours the same way, which
+    // bends the rows and opens and closes the wood, and each tree strays a little on its own. By the water less.
+    // (Never from what stands next to it that can change, or a tree would jump when its neighbour is felled.)
+    const cap = isWater(x - 1, y) || isWater(x + 1, y) || isWater(x, y - 1) || isWater(x, y + 1) ? 0.25 : 0.43;
+    const off = (n, k) => Math.max(-cap, Math.min(cap, (vnoise(x * 0.43, y * 0.43, n) - 0.5) * 0.9 + (h(i, k) - 0.5) * 0.8));
+    return [x + 0.5 + off(81, 61), y + 0.5 + off(82, 62), rad, conifer];
   }
   function drawTree(c, x, y, i, r, P = TPX) {
     const [tx, ty, tr, conifer] = treeShape(x, y, i, r), cx = tx * P, cy = ty * P, rad = tr * P;
-    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
+    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, BARE0 + ((h(i, 66) * BARE_N) | 0) * 131);
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
     c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
@@ -582,54 +696,74 @@ const TribeMap = (() => {
       return `rgb(${Math.round(mix(a[0], b[0], amt))},${Math.round(mix(a[1], b[1], amt))},${Math.round(mix(a[2], b[2], amt))})`;
     });
   }
-  // a broadleaf tree in winter: bare limbs spreading from the trunk, a twiggy haze, snow along the tops of the boughs
-  function drawBareTree(c, cx, cy, rad, i) {
-    c.fillStyle = 'rgba(30,40,55,0.12)';
-    c.beginPath();
-    c.ellipse(cx + rad * 0.35, cy + rad * 0.4, rad * 0.85, rad * 0.7, 0, 0, Math.PI * 2);
-    c.fill();
-    // the fine twigs read as a thin brown haze, in a few uneven clumps rather than one disc
-    c.fillStyle = 'rgba(104,86,72,0.2)';
-    for (let k = 0; k < 4; k++) {
-      const a = h(i, 90 + k) * 6.283, d = rad * 0.3;
-      c.beginPath();
-      c.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d, rad * (0.45 + h(i, 94 + k) * 0.2), 0, Math.PI * 2);
-      c.fill();
+  // The limbs of a bare tree seen from above, as line pieces [x0, y0, x1, y1] sorted by how far out they are (0 the
+  // great limbs .. 4 the twigs), for a crown of radius 1. They leave the trunk unevenly, bend, and fork into ever
+  // finer wood until they reach a ragged edge, so neighbouring crowns lace into each other.
+  const BARE_N = 16, BARE0 = 7001; // how many shapes of bare tree a wood is made of, and the first one's number
+  const limbSets = new Map();
+  function limbsOf(i, fine) {
+    const key = i * 8 + fine;
+    let out = limbSets.get(key);
+    if (out) return out;
+    if (limbSets.size > 600) limbSets.clear();
+    out = [[], [], [], [], []];
+    let k = 0;
+    const rnd = () => h(i, 900 + k++);
+    const lean = rnd() * 6.283; // the crown reaches further to one side
+    const grow = (x, y, a, L, d) => {
+      const steps = d < 2 ? 2 : 1;
+      for (let q = 0; q < steps; q++) {
+        a += (rnd() - 0.5) * 0.55;
+        const x1 = x + Math.cos(a) * L / steps, y1 = y + Math.sin(a) * L / steps;
+        out[d].push([x, y, x1, y1]);
+        x = x1;
+        y = y1;
+        // a side shoot part of the way along
+        if (d < fine && q < steps - 1 && rnd() < 0.8) grow(x, y, a + (rnd() < 0.5 ? -1 : 1) * (0.6 + rnd() * 0.5), L * (0.5 + rnd() * 0.2), d + 1);
+      }
+      if (d >= fine) return;
+      const n = d >= 2 && rnd() < 0.35 ? 3 : 2, open = 0.5 + rnd() * 0.45;
+      for (let q = 0; q < n; q++) grow(x, y, a + (q / (n - 1) - 0.5) * 2 * open * (0.6 + rnd() * 0.5), L * (0.56 + rnd() * 0.24), d + 1);
+    };
+    const n = 4 + ((rnd() * 3) | 0), turn = rnd() * 6.283;
+    for (let q = 0; q < n; q++) {
+      const a = turn + ((q + (rnd() - 0.5) * 0.7) / n) * 6.283;
+      grow(0, 0, a, (0.36 + rnd() * 0.14) * (1 + 0.22 * Math.cos(a - lean)), 0);
     }
-    // a few crooked limbs of uneven length, each forking once or twice
-    const n = 4 + ((h(i, 71) * 3) | 0), lw = Math.max(0.8, rad * 0.09);
-    c.strokeStyle = '#54453a';
+    limbSets.set(key, out);
+    return out;
+  }
+  // bark: great limbs, then twigs (oak and elm, ash, birch with its purple twigs, alder and hazel)
+  const BARK = [['#4b3e34', '#6b5a4c'], ['#5d544a', '#7c7064'], ['#a9a198', '#6d5058'], ['#43382f', '#76594a']];
+  const LIMB_W = [0.1, 0.06, 0.036, 0.022, 0.015];
+  function strokeLimbs(c, cx, cy, rad, sets, from, to, width) {
+    for (let d = from; d <= to; d++) {
+      c.lineWidth = width(d);
+      c.beginPath();
+      for (const [x0, y0, x1, y1] of sets[d]) {
+        c.moveTo(cx + x0 * rad, cy + y0 * rad);
+        c.lineTo(cx + x1 * rad, cy + y1 * rad);
+      }
+      c.stroke();
+    }
+  }
+  // a broadleaf tree in winter: limbs forking from the trunk into a lace of twigs, snow lying along the boughs
+  function drawBareTree(c, cx, cy, rad, i, shade = true) {
+    const fine = rad >= 24 ? 4 : rad >= 10 ? 3 : 2, sets = limbsOf(i, fine), bark = BARK[(h(i, 71) * 4) | 0];
     c.lineCap = 'round';
-    const snowy = [];
-    for (let k = 0; k < n; k++) {
-      const a = (k / n) * Math.PI * 2 + (h(i, 72 + k) - 0.5) * 1.1, L = rad * (0.55 + h(i, 80 + k) * 0.45);
-      const f = 0.35 + h(i, 98 + k) * 0.3, bend = (h(i, 102 + k) - 0.5) * 0.6;
-      const mx = cx + Math.cos(a + bend * 0.5) * L * f, my = cy + Math.sin(a + bend * 0.5) * L * f;
-      c.lineWidth = lw;
-      c.beginPath();
-      c.moveTo(cx, cy);
-      c.lineTo(mx, my);
-      c.stroke();
-      c.lineWidth = lw * 0.55;
-      c.beginPath();
-      const forks = h(i, 106 + k) < 0.5 ? [-0.5, 0.35] : [0.1];
-      for (const fo of forks) {
-        const b = a + bend + fo, r2 = L * (1 - f) * (0.8 + h(i, 110 + k) * 0.3), ex = mx + Math.cos(b) * r2, ey = my + Math.sin(b) * r2;
-        c.moveTo(mx, my);
-        c.lineTo(ex, ey);
-        snowy.push([mx, my, ex, ey]);
-      }
-      c.stroke();
+    if (shade) {
+      c.strokeStyle = 'rgba(40,52,76,0.2)';
+      strokeLimbs(c, cx + rad * 0.2, cy + rad * 0.24, rad, sets, 0, Math.min(2, fine), (d) => Math.max(0.6, rad * LIMB_W[d] * 1.3));
     }
+    c.globalAlpha = 0.72;
+    c.strokeStyle = bark[1];
+    strokeLimbs(c, cx, cy, rad, sets, 2, fine, (d) => Math.max(0.45, rad * LIMB_W[d]));
+    c.globalAlpha = 1;
+    c.strokeStyle = bark[0];
+    strokeLimbs(c, cx, cy, rad, sets, 0, 1, (d) => Math.max(0.7, rad * LIMB_W[d]));
     if (gs.snow > 0.05) {
-      c.strokeStyle = 'rgba(242,246,250,' + Math.min(1, gs.snow * 1.1).toFixed(2) + ')';
-      c.lineWidth = lw * 0.45;
-      c.beginPath();
-      for (const [mx, my, ex, ey] of snowy) {
-        c.moveTo(mx - lw * 0.25, my - lw * 0.3);
-        c.lineTo(mx + (ex - mx) * 0.6 - lw * 0.25, my + (ey - my) * 0.6 - lw * 0.3);
-      }
-      c.stroke();
+      c.strokeStyle = 'rgba(242,246,250,' + Math.min(0.9, gs.snow).toFixed(2) + ')';
+      strokeLimbs(c, cx - rad * 0.012, cy - rad * 0.014, rad, sets, 0, Math.min(2, fine), (d) => Math.max(0.35, rad * LIMB_W[d] * 0.45));
     }
     c.lineCap = 'butt';
   }
@@ -796,6 +930,36 @@ const TribeMap = (() => {
   }
   // What lies on the forest floor, seen close: ferns, fallen logs, mossy stones, cones and twigs, toadstools in
   // autumn, seedlings, thickest at the wood's sunny edge, where bracken spills out onto the grass
+  // ---- what lies on beaches and banks up close: dune grass where sand meets turf, driftwood, weed and shells by
+  // the high-water line, pebbles, sedge along the rivers ----
+  const DUNE = ['#7d8a48', '#a3a45e', '#5f7038'], DUNE_DRY = ['#a08c50', '#c0aa68', '#84713c'], SEDGE = ['#4c6e30', '#74903f', '#36521f'], SEDGE_DRY = ['#8c7638', '#a98f4c', '#6b5828'];
+  function drawStrand(c, x, y, i, P) {
+    let wet = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) wet++;
+    const beach = sandNear[i];
+    if (!beach && !wet) return;
+    const snow = gs ? gs.snow : 0, dry = (gs ? gs.autumn : 0) > 0.4 || snow > 0;
+    if (snow > 0.6) return;
+    for (let k = 0; k < 7; k++) {
+      const j = i * 7 + k, fx = x + h(j, 240), fy = y + h(j, 241), n2 = vnoise(fx * 0.7, fy * 0.7, 52), sd = shoreAt(fx, fy, n2), u = h(j, 242);
+      if (sd > -0.14) continue;
+      const cover = beach ? sandCover(fx, fy, sd, n2) : 0, X = fx * P, Y = fy * P;
+      if (cover > 0.12 && cover < 0.92) {
+        if (u < 0.75 && sd < -0.4) GroundArt.tuft(c, X, Y, P, j, dry ? DUNE_DRY : DUNE, 0.17 + h(j, 243) * 0.12);
+      } else if (cover >= 0.92) {
+        if (sd > -0.8 && sd < -0.5) {
+          if (u < 0.4) GroundArt.wrack(c, X, Y, P, j);
+          else if (u < 0.6) GroundArt.shell(c, X, Y, P, j);
+          else if (u < 0.68) GroundArt.driftwood(c, X, Y, P, j);
+        } else if (u < 0.05) GroundArt.pebbles(c, X, Y, P, j, 3 + ((h(j, 244) * 5) | 0));
+        else if (u < 0.09) GroundArt.shell(c, X, Y, P, j);
+        else if (u > 0.93 && sd < -0.9 && vnoise(fx * 0.5, fy * 0.5, 88) > 0.5) GroundArt.tuft(c, X, Y, P, j, dry ? DUNE_DRY : DUNE, 0.2 + h(j, 243) * 0.12);
+      } else if (sd > -0.45) {
+        if (u < 0.45) GroundArt.tuft(c, X, Y, P, j, dry ? SEDGE_DRY : SEDGE, 0.13 + h(j, 243) * 0.1);
+        else if (u < 0.7) GroundArt.pebbles(c, X, Y, P, j, 2 + ((h(j, 244) * 4) | 0));
+      }
+    }
+  }
   function drawFloor(c, x, y, i, P) {
     let out = 0;
     for (let d = 0; d < 4; d++) if (!isTree(x + [1, -1, 0, 0][d], y + [0, 0, 1, -1][d])) out++;
@@ -897,7 +1061,11 @@ const TribeMap = (() => {
     c.clip();
     if (P >= 20)
       for (let y = Math.max(0, y0 - 1); y <= Math.min(world.H - 1, y1 + 1); y++)
-        for (let x = Math.max(0, x0 - 1); x <= Math.min(world.W - 1, x1 + 1); x++) if (isTree(x, y)) drawFloor(c, x, y, y * world.W + x, P);
+        for (let x = Math.max(0, x0 - 1); x <= Math.min(world.W - 1, x1 + 1); x++) {
+          const i = y * world.W + x, t = world.tiles[i];
+          if (t === T.TREE) drawFloor(c, x, y, i, P);
+          else if (t === T.SAND || t === T.GRASS) drawStrand(c, x, y, i, P);
+        }
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
@@ -922,11 +1090,15 @@ const TribeMap = (() => {
   }
   function paintTile(i) {
     const x = i % world.W, y = Math.floor(i / world.W);
+    sandChanged(x, y);
     paintRegion(x - 1, y - 1, x + 1, y + 1);
     dirtyDetail(x, y);
+    if (wornLvl && wornLvl[i]) wornChanged(x, y); // crops hide more of the bare ground than grass does
   }
   function buildTerrain() {
     findConifers();
+    softenSand(0, 0, world.W - 1, world.H - 1);
+    bakeSand(0, 0, world.W - 1, world.H - 1);
     buildShoreRaw();
     buildShoreUp(0, 0, world.W - 1, world.H - 1);
     terrain = document.createElement('canvas');
@@ -1417,6 +1589,7 @@ const TribeMap = (() => {
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
   const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a', '#2b2723'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
+  const KID_CLOTH = ['#d9694a', '#5f93c4', '#a2b84e', '#c07cc0', '#e6b84c', '#4fae9c']; // children's, brighter, so they stand out small
 
   function nearWater(x, y) {
     if (!world || !world.tiles) return null;
@@ -1609,7 +1782,7 @@ const TribeMap = (() => {
   // atlas batch together). Everyone who looks the same shares the pictures. Far out, people stay a few circles.
   const PAGE = 512, PAGES_MAX = 20; // atlas pages of pictures, the oldest page reused past the budget
   const PPL_PAINTS = 60; // most pictures painted in one frame; past that, the nearest way of facing stands in
-  const PIC_MIN = 8; // device pixels a person's radius from which they are drawn from pictures
+  const PIC_MIN = 4.5; // device pixels a person's radius from which they are drawn from pictures
   const ND = 16; // ways of facing
   const DIRC = [], DIRS = [];
   for (let i = 0; i < ND; i++) { DIRC.push(Math.cos((i / ND) * Math.PI * 2)); DIRS.push(Math.sin((i / ND) * Math.PI * 2)); }
@@ -1619,10 +1792,6 @@ const TribeMap = (() => {
   const HAIR = ['#3b2618', '#1e1611', '#3b2618', '#1e1611', '#6a3a1e', '#8a6438'];
   const SCARF = ['#d8c8a0', '#a8443a', '#4e6a96', '#e6dccb', '#7a8a4a'];
   const WOOL = ['#9a7a5a', '#7e7c72', '#a08a62', '#8a5a48', '#6e7a64', '#b4a488'];
-  const shadeC = (c, k) => {
-    const [r, g, b] = hex(c), f = (v) => Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k);
-    return `rgb(${f(r)},${f(g)},${f(b)})`;
-  };
   function newPage() {
     let p;
     if (pages.length < PAGES_MAX) {
@@ -1723,297 +1892,64 @@ const TribeMap = (() => {
       pplLook.clear();
     }
   }
-  const ell = (g, x, y, rx, ry, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g.fill(); };
-  function paintBody(g, px1, L) {
-    const { cloth, band, sex, job, starving, cold, wool } = L;
-    const rq = px1, det = rq >= 7, kid = band < 2;
-    const robe = (sex === 'f' && !kid) || job === 14 || job === 9;
-    const top = cloth, dark = shadeC(top, -0.3), line = 1 / rq;
-    // the skirt, robe or tunic hem showing round the shoulders
-    const hx = robe ? 0.9 : kid ? 0.74 : 0.8, hy = robe ? 0.94 : kid ? 0.8 : 0.84;
-    ell(g, -0.06, 0, hx, hy, shadeC(cloth, -0.16));
-    if (det && robe) {
-      g.strokeStyle = shadeC(cloth, -0.34);
-      g.lineWidth = Math.max(line, 0.05);
-      g.beginPath(); g.ellipse(-0.06, 0, hx * 0.86, hy * 0.88, 0, 0.5, Math.PI * 2 - 0.5); g.stroke();
-    }
-    // shoulders and back: rounder than deep, lit in the middle and darker to the edge
-    const sw = kid ? 0.8 : band === 3 ? 0.9 : sex === 'f' ? 0.9 : 0.98, sd = kid ? 0.64 : 0.62;
-    const gr = g.createRadialGradient(0.05, 0, 0.05, 0, 0, sw);
-    gr.addColorStop(0, shadeC(top, 0.16));
-    gr.addColorStop(0.65, top);
-    gr.addColorStop(1, dark);
-    g.fillStyle = gr;
-    g.beginPath(); g.ellipse(0, 0, sd, sw, 0, 0, Math.PI * 2); g.fill();
-    if (det) {
-      // folds down the back, from the shoulder blades
-      g.strokeStyle = shadeC(top, -0.24);
-      g.lineWidth = Math.max(line, 0.045);
-      g.beginPath();
-      for (const sd2 of [-1, 1]) {
-        g.moveTo(-0.05, sd2 * 0.52);
-        g.quadraticCurveTo(-0.32, sd2 * 0.42, -0.5, sd2 * 0.2);
-      }
-      if (!kid) { g.moveTo(-0.2, 0); g.lineTo(-0.56, 0); }
-      g.stroke();
-    }
-    if (cold) {
-      // a wool cape over the shoulders, a fur collar round the neck and a pin at the throat
-      const cr = g.createRadialGradient(-0.1, 0, 0.05, -0.1, 0, sw * 0.85);
-      cr.addColorStop(0, shadeC(wool, 0.12));
-      cr.addColorStop(1, shadeC(wool, -0.2));
-      g.fillStyle = cr;
-      g.beginPath(); g.ellipse(-0.16, 0, sd * 0.72, sw * 0.8, 0, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = shadeC(wool, -0.4);
-      g.lineWidth = Math.max(line, 0.04);
-      g.stroke();
-      g.strokeStyle = '#e2d8c4';
-      g.lineWidth = 0.1;
-      g.beginPath(); g.ellipse(0.0, 0, 0.4, 0.5, 0, 0, Math.PI * 2); g.stroke();
-      if (det) ell(g, 0.4, 0.14, 0.06, 0.06, '#c8a048');
-    } else {
-      if (job === 2 || job === 6 || job === 5 || job === 15) {
-        // a hood thrown back
-        ell(g, -0.5, 0, 0.26, 0.42, dark);
-        if (det) ell(g, -0.47, 0, 0.14, 0.26, shadeC(top, -0.5));
-      }
-      if (job === 8 || job === 11 || job === 12) ell(g, 0.36, 0, 0.26, 0.5, '#6a4a30'); // a leather apron
-      if (job === 14) {
-        // a priest's pale stole down the front
-        g.strokeStyle = '#e8e0c8';
-        g.lineWidth = 0.13;
-        g.beginPath(); g.moveTo(0.05, -0.3); g.lineTo(0.58, -0.22); g.moveTo(0.05, 0.3); g.lineTo(0.58, 0.22); g.stroke();
-      }
-      if (job === 9 || job === 1) {
-        // a satchel strap across the chest
-        g.strokeStyle = '#5a3e26';
-        g.lineWidth = Math.max(line, 0.08);
-        g.beginPath(); g.moveTo(-0.45, 0.6); g.lineTo(0.5, -0.45); g.stroke();
-      }
-      if (det && !robe && !kid && job !== 8 && job !== 11 && job !== 12) {
-        // a belt round the waist, showing in front of the shoulders
-        g.strokeStyle = '#3e2a1a';
-        g.lineWidth = 0.08;
-        g.beginPath(); g.ellipse(0, 0, sd * 0.98, sw * 0.98, 0, -0.75, 0.75); g.stroke();
-        ell(g, sd * 0.98, 0, 0.06, 0.08, '#b8a070');
-      }
-    }
-    // a thin dark edge, so a figure reads against grass and against another
-    g.strokeStyle = starving ? 'rgba(40,30,20,0.8)' : 'rgba(30,20,12,0.4)';
-    g.lineWidth = starving ? 0.14 : Math.max(line * 0.9, 0.035);
-    g.beginPath(); g.ellipse(-0.06, 0, hx + (starving ? 0.1 : 0), hy + (starving ? 0.1 : 0), 0, 0, Math.PI * 2); g.stroke();
-  }
-  function paintHead(g, px1, L) {
-    const { skin, hair, style, scarf, band, sex, rank, hood: cold, wool, hat } = L;
-    const rq = px1, det = rq >= 7, fine = rq >= 12, kid = band < 2, line = 1 / rq;
-    const hr = kid ? 0.6 : 0.55;
-    const covered = cold || scarf; // cold: the hood is up
-    // long hair, a braid or a bun lying behind the head
-    if (!covered && sex === 'f' && band >= 1) {
-      if (style === 0 && band !== 3) ell(g, -hr * 0.75, 0, hr * 0.6, hr * 0.78, hair);
-      else if (style === 1 || band === 3) { ell(g, -hr * 0.95, 0, hr * 0.34, hr * 0.34, hair); }
-      else { ell(g, -hr * 0.9, 0, hr * 0.26, hr * 0.22, hair); ell(g, -hr * 1.3, 0, hr * 0.2, hr * 0.17, hair); }
-    }
-    // the face, a little lighter to the front
-    const gr = g.createRadialGradient(hr * 0.35, 0, 0, 0, 0, hr);
-    gr.addColorStop(0, shadeC(skin, 0.12));
-    gr.addColorStop(1, shadeC(skin, -0.12));
-    if (det && !covered && !hat) {
-      // ears
-      ell(g, 0.04, hr * 0.95, hr * 0.16, hr * 0.2, shadeC(skin, -0.1));
-      ell(g, 0.04, -hr * 0.95, hr * 0.16, hr * 0.2, shadeC(skin, -0.1));
-    }
-    g.fillStyle = gr;
-    g.beginPath(); g.arc(0, 0, hr, 0, Math.PI * 2); g.fill();
-    if (fine) {
-      // brows and eyes under them, and the nose
-      ell(g, hr * 0.7, hr * 0.3, hr * 0.07, hr * 0.09, '#2a1c14');
-      ell(g, hr * 0.7, -hr * 0.3, hr * 0.07, hr * 0.09, '#2a1c14');
-      ell(g, hr * 0.94, 0, hr * 0.12, hr * 0.1, shadeC(skin, -0.2));
-    } else if (det) {
-      ell(g, hr * 0.72, hr * 0.3, hr * 0.08, hr * 0.1, 'rgba(40,26,18,0.7)');
-      ell(g, hr * 0.72, -hr * 0.3, hr * 0.08, hr * 0.1, 'rgba(40,26,18,0.7)');
-    }
-    g.save();
-    g.beginPath(); g.arc(0, 0, hr * 1.06, 0, Math.PI * 2); g.clip();
-    if (covered) {
-      // a headscarf, or a hood pulled up against the cold, edged with fur, the face showing in front
-      const c = cold ? wool : scarf;
-      ell(g, -hr * 0.42, 0, hr * 1.02, hr * 1.12, c);
-      if (det) {
-        g.strokeStyle = cold ? '#d6cab4' : shadeC(c, -0.25);
-        g.lineWidth = cold ? hr * 0.14 : Math.max(line, hr * 0.08);
-        g.beginPath(); g.ellipse(-hr * 0.42, 0, hr * 0.99, hr * 1.08, 0, -1.15, 1.15); g.stroke();
-      }
-    } else if (sex === 'm' && band === 3 && style !== 0) {
-      // balding: hair round the back and sides, the crown bare
-      g.strokeStyle = hair;
-      g.lineWidth = hr * 0.36;
-      g.beginPath(); g.arc(0, 0, hr * 0.92, Math.PI * 0.45, Math.PI * 1.55); g.stroke();
-    } else {
-      const back = kid ? 0.32 : 0.4;
-      ell(g, -hr * back, 0, hr * 0.98, hr * 1.04, hair);
-      if (det) {
-        // a fringe over the brow
-        g.fillStyle = hair;
-        g.beginPath(); g.ellipse(hr * 0.5, 0, hr * 0.14, hr * 0.5, 0, 0, Math.PI * 2); g.fill();
-      }
-      if (det) {
-        // the parting, or a few strands combed back, lighter where the light catches the hair
-        g.strokeStyle = shadeC(hair, 0.22);
-        g.lineWidth = Math.max(line * 0.8, hr * 0.05);
-        g.beginPath();
-        if (sex === 'f' || style === 2) { g.moveTo(hr * 0.55, 0); g.lineTo(-hr * 0.9, 0); }
-        else if (style === 1) { g.moveTo(hr * 0.5, hr * 0.28); g.quadraticCurveTo(0, hr * 0.32, -hr * 0.85, hr * 0.22); }
-        else for (const k of [-0.4, 0, 0.4]) { g.moveTo(hr * 0.45, hr * k * 0.9); g.lineTo(-hr * 0.7, hr * k); }
-        g.stroke();
-      }
-    }
-    g.restore();
-    if (hat && !cold) {
-      // a broad straw hat
-      ell(g, 0, 0, hr * 1.45, hr * 1.45, '#d8b868');
-      if (det) {
-        g.strokeStyle = '#b8954a';
-        g.lineWidth = Math.max(line, hr * 0.06);
-        g.beginPath(); g.arc(0, 0, hr * 1.15, 0, Math.PI * 2); g.stroke();
-      }
-      ell(g, -hr * 0.05, 0, hr * 0.72, hr * 0.72, '#c8a454');
-      g.strokeStyle = '#8a5a2e';
-      g.lineWidth = hr * 0.12;
-      g.beginPath(); g.arc(-hr * 0.05, 0, hr * 0.72, 0, Math.PI * 2); g.stroke();
-    }
-    if (rank === 1) {
-      // a noble's gold band
-      g.strokeStyle = '#d8b048';
-      g.lineWidth = hr * 0.2;
-      g.beginPath(); g.arc(0, 0, hr * 0.86, 0, Math.PI * 2); g.stroke();
-    } else if (rank === 2) {
-      // the ruler's gold circlet, its three points to the front
-      g.strokeStyle = '#e8c048';
-      g.lineWidth = hr * 0.24;
-      g.beginPath(); g.arc(0, 0, hr * 0.86, 0, Math.PI * 2); g.stroke();
-      g.fillStyle = '#f2d060';
-      for (const a of [-0.6, 0, 0.6]) {
-        const ca = Math.cos(a), sa = Math.sin(a);
-        g.beginPath();
-        g.moveTo(ca * hr * 0.7 - sa * hr * 0.16, sa * hr * 0.7 + ca * hr * 0.16);
-        g.lineTo(ca * hr * 1.28, sa * hr * 1.28);
-        g.lineTo(ca * hr * 0.7 + sa * hr * 0.16, sa * hr * 0.7 - ca * hr * 0.16);
-        g.fill();
-      }
-    }
-    g.strokeStyle = 'rgba(30,20,12,0.4)';
-    g.lineWidth = Math.max(line * 0.9, 0.035);
-    g.beginPath(); g.arc(0, 0, (hat && !cold ? hr * 1.45 : hr) + 0.01, 0, Math.PI * 2); g.stroke();
-  }
-  function paintArm(g, px1, L) {
-    const top = L.cold ? L.wool : L.cloth;
-    // the sleeve, and the hand at its end, a little out from the side
-    ell(g, 0.1, 0.1, 0.2, 0.2, L.skin);
-    g.strokeStyle = 'rgba(30,20,12,0.35)';
-    g.lineWidth = Math.max(0.9 / px1, 0.03);
-    g.stroke();
-    ell(g, -0.04, 0, 0.34, 0.27, top);
-    g.stroke();
-  }
-  // what a worker carries in hand, along +x from the hand
-  function paintTool(g, px1, k) {
-    const wood = '#7a5a36', iron = '#9a9ca0', w = Math.max(1.1 / px1, 0.1);
-    const stick = (x0, x1, c, lw) => { g.strokeStyle = c; g.lineWidth = lw; g.beginPath(); g.moveTo(x0, 0); g.lineTo(x1, 0); g.stroke(); };
-    if (k === 'hoe') { stick(-0.5, 1.7, wood, w); g.fillStyle = iron; g.fillRect(1.6, -0.04, 0.16, 0.4); }
-    else if (k === 'axe') {
-      stick(-0.2, 1.15, wood, w * 1.1);
-      g.fillStyle = iron;
-      g.beginPath(); g.moveTo(0.85, 0); g.lineTo(0.95, 0.42); g.lineTo(1.2, 0.46); g.lineTo(1.15, 0); g.fill();
-    } else if (k === 'spear') {
-      stick(-0.9, 2.0, wood, w);
-      g.fillStyle = '#c8c4b8';
-      g.beginPath(); g.moveTo(1.95, -0.1); g.lineTo(2.4, 0); g.lineTo(1.95, 0.1); g.fill();
-    } else if (k === 'hammer') { stick(-0.05, 0.75, wood, w * 1.1); g.fillStyle = '#5a5a60'; g.fillRect(0.66, -0.2, 0.2, 0.4); }
-    else if (k === 'pick') {
-      stick(-0.1, 0.95, wood, w * 1.1);
-      g.strokeStyle = '#6a6a70'; g.lineWidth = w * 1.2;
-      g.beginPath(); g.moveTo(0.78, -0.42); g.quadraticCurveTo(1.0, 0, 0.78, 0.42); g.stroke();
-    } else if (k === 'staff' || k === 'stick') {
-      stick(-0.6, k === 'staff' ? 1.6 : 0.95, '#6e5236', w * 1.2);
-      ell(g, k === 'staff' ? 1.6 : 0.95, 0, 0.11, 0.11, '#5a4028');
-    } else if (k === 'crook') {
-      stick(-0.6, 1.55, '#6e5236', w);
-      g.beginPath(); g.arc(1.55, 0.18, 0.18, -Math.PI / 2, Math.PI / 2); g.stroke();
-    } else if (k === 'rod') {
-      stick(-0.3, 2.6, '#8a6a40', w * 0.7);
-      g.strokeStyle = 'rgba(230,230,220,0.7)'; g.lineWidth = w * 0.35;
-      g.beginPath(); g.moveTo(2.6, 0); g.quadraticCurveTo(2.7, 0.4, 2.5, 0.7); g.stroke();
-    } else if (k === 'basket') {
-      ell(g, 0.15, 0.1, 0.42, 0.36, '#9a7444');
-      ell(g, 0.15, 0.1, 0.32, 0.27, '#6e5030');
-      if (px1 >= 10) {
-        g.strokeStyle = '#b89060'; g.lineWidth = w * 0.4;
-        g.beginPath(); g.ellipse(0.15, 0.1, 0.38, 0.32, 0, 0, Math.PI * 2); g.stroke();
-      }
-      for (const [x, y, c] of [[0.08, 0.02, '#c83a3a'], [0.24, 0.14, '#8a2a4a'], [0.1, 0.2, '#c83a3a']]) ell(g, x, y, 0.08, 0.08, c);
-    }
-  }
-  const TASK_TOOL = { chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
+  const TASK_TOOL = { pilgrim: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
   const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1 };
-  // the pictures for one person's look, found again only when it changes
-  function personLook(pr, r, cloth, skin) {
-    const [id, , , sex, age, , , , , , job, sick, rank, starving] = pr;
-    const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
-    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2;
-    const cold = snowNow > 0.35 && band > 0 ? 1 : 0, hood = cold && h(id, 29) > 0.65 ? 1 : 0;
-    const sig = (((((qi * 16 + (job || 0)) * 2 + (sick ? 1 : 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold;
-    let e = pplLook.get(id);
-    if (e && e.sig === sig && e.cloth === cloth) return e;
-    const L = {
-      cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, cold, hood,
-      hair: band === 3 ? (h(id, 13) > 0.5 ? '#d8d8d8' : '#b8b4ac') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
-      style: Math.floor(h(id, 23) * 3),
+  // all that shows of one person: their build, clothes and gear (person-art.js paints it)
+  function lookOf(pr, cloth, skin, war) {
+    const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0;
+    const style = Math.floor(h(id, 23) * 3);
+    return {
+      cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, war: war ? 1 : 0, pilgrim: task === 'pilgrim' ? 1 : 0,
+      cold, hood: cold && band >= 2 && h(id, 29) > 0.5 ? 1 : 0, style,
+      hair: band === 3 ? (h(id, 13) > 0.5 ? '#e6e4de' : '#bdb9b0') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
+      beard: sex === 'm' && (band === 3 ? h(id, 30) < 0.8 : age >= 19 && h(id, 30) < 0.55),
       scarf: sex === 'f' && band >= 2 && h(id, 24) > 0.55 ? SCARF[Math.floor(h(id, 25) * SCARF.length)] : null,
+      scarfC: SCARF[1 + Math.floor(h(id, 25) * 2)],
+      apron: sex === 'f' && band === 2 && h(id, 31) < 0.45,
       wool: WOOL[Math.floor(h(id, 26) * WOOL.length)],
-      hat: job === 4 && h(id, 27) > 0.35,
     };
+  }
+  // the pictures for one person's look, found again only when it changes
+  function personLook(pr, r, cloth, skin, war) {
+    const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
+    const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0;
+    const sig = ((((((((qi * 16 + (job || 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold) * 2 + grown) * 2) + (war ? 1 : 0)) * 2 + (task === 'pilgrim' ? 1 : 0);
+    let e = pplLook.get(id);
+    if (e && e.sig === sig && e.cloth === cloth && e.skin === skin) return e;
+    const L = lookOf(pr, cloth, skin, war);
     const q = '|' + qi, rq = Math.pow(HOME_STEP, qi);
     const part = (k) => {
       let e = lookSets.get(k);
       if (!e) lookSets.set(k, (e = { L, qi, rq, pics: [], pics2: [] }));
       return e;
     };
+    // a trade's things are not worn by children, the great or men at war, so those share pictures whatever their trade
+    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex].join();
     const set = {
-      qi, rq,
-      body: part('b|' + cloth + band + sex + L.job + L.starving + cold + L.wool + q),
-      head: part('h|' + skin + L.hair + L.style + L.scarf + band + sex + L.rank + hood + L.wool + L.hat + q),
-      arm: part('a|' + cloth + skin + cold + L.wool + q),
+      qi, rq, L,
+      body: part(['b', cloth, wears, L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
+      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? L.wool : ''].join('|') + q),
+      arm: part(['a', cloth, skin, wears, cold, cold ? L.wool : ''].join('|') + q),
     };
     // the look they had (at the last zoom step, say) stands in while the new one's pictures are painted
-    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.set = set; } else pplLook.set(id, (e = { sig, cloth, set, prev: null }));
+    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, cloth, skin, set, prev: null }));
     return e;
   }
-  // body and head, each turned to way i of 16
-  function bodyPic(set, i, paint) {
-    const B = set.body;
-    return picAt(B.pics, i, ND, paint && ((i) => atlasPaint([-1.25, -1.25, 1.25, 1.25], B.rq, (g, rq) => {
-      g.transform(DIRC[i], DIRS[i], -DIRS[i], DIRC[i], 0, 0);
-      paintBody(g, rq, B.L);
-    })));
-  }
-  function headPic(set, i, paint) {
-    const H = set.head;
-    return picAt(H.pics, i, ND, paint && ((i) => atlasPaint([-0.85, -0.85, 0.85, 0.85], H.rq, (g, rq) => {
-      g.transform(DIRC[i], DIRS[i], -DIRS[i], DIRC[i], 0, 0);
-      paintHead(g, rq, H.L);
-    })));
-  }
-  function armPic(set, i, side, paint) {
-    const A = set.arm;
-    return picAt(side > 0 ? A.pics : A.pics2, i, ND, paint && ((i) => atlasPaint([-0.45, -0.45, 0.45, 0.45], A.rq, (g, rq) => {
+  // body, head and arms, each turned to way i of 16 (side -1, the right arm, is the left one mirrored), with the light
+  // of the top left of the screen worked out for that way of facing
+  function turnedPic(P, pics, i, side, box, paint) {
+    return picAt(pics, i, ND, paint && ((i) => atlasPaint([-box, -box, box, box], P.rq, (g, rq) => {
       const ca = DIRC[i], sa = DIRS[i];
       g.transform(ca, sa, -sa * side, ca * side, 0, 0);
-      paintArm(g, rq, A.L);
+      PersonArt[paint](g, rq, P.L, [-0.62 * ca - 0.78 * sa, (0.62 * sa - 0.78 * ca) * side]);
     })));
   }
+  const bodyPic = (set, i, own) => turnedPic(set.body, set.body.pics, i, 1, PersonArt.bodyBox(set.body.L), own && 'body');
+  const headPic = (set, i, own) => turnedPic(set.head, set.head.pics, i, 1, 1.05, own && 'head');
+  const armPic = (set, i, side, own) => turnedPic(set.arm, side > 0 ? set.arm.pics : set.arm.pics2, i, side, 0.45, own && 'arm');
   const dirOf = (x, y, n) => (Math.round((Math.atan2(y, x) / (Math.PI * 2)) * n) + n) % n;
   const BOND_COL = { mate: '#f08aa8', sweet: '#f08aa8', lost: '#b79ad6', friend: '#9ccf7a', foe: '#e8705a' };
   function heartAt(x, y, r, col) {
@@ -2028,7 +1964,7 @@ const TribeMap = (() => {
     const [id, , , sex, age, carry, task, asleep, name, boat0, job, sick, rank, starving, fled] = pr;
     const war = task === 'raid' || task === 'defend', foe = war ? foeDir(pr, x, y) : null, up = war ? storm.get(id) : null, boat = up && up.slot ? 0 : boat0;
     // men in the ranks stand close: drawn a little smaller there, so each can be told from the next
-    const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : foe || (up && up.slot) ? 0.31 : 0.36;
+    const size = age < 3 ? 0.19 : age < 12 ? 0.22 + age * 0.006 : foe || (up && up.slot) ? 0.31 : age < 17 ? 0.29 + (age - 12) * 0.012 : age > 55 ? 0.335 : sex === 'f' ? 0.345 : 0.37;
     const r = size * s;
     // off the view: nothing to draw (a margin for boats, oxen, tools and names)
     const cx0 = sx(x), cy0 = sy(y), mg = Math.max(40, r * 5);
@@ -2057,7 +1993,7 @@ const TribeMap = (() => {
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     // at war a man wears his people's colour, no two dyed quite alike, and mail dulls it
     const A = war || (task === 'homeward' && warSide.has(id)) ? armsFor(foe ? foe.B[foe.atk ? 7 : 8] : warSide.get(id), pr) : null;
-    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
     if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
     if (asleep === 3) {
@@ -2115,7 +2051,7 @@ const TribeMap = (() => {
     // close enough to be drawn from pictures: theirs, or while those are painted, their last ones; else circles
     let set = null, bodyE = null, headE = null, di = 0, own = true;
     if (r * pK >= PIC_MIN) {
-      const look = personLook(pr, r, cloth, skin);
+      const look = personLook(pr, r, cloth, skin, !!A);
       di = dirOf(fx, fy, ND);
       set = look.set;
       bodyE = bodyPic(set, di, true);
@@ -2148,13 +2084,14 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' && task !== 'scout' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
+      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'scout' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
-      if (limbs) {
+      if (limbs && r * pK >= 7) { // farther out the arms would be a pixel or two
         // arms swing against the legs; the right hand holds the tool still, or works it
+        const out = PersonArt.armOut(sex, band);
         for (const side of [1, -1]) {
           const f = tk && side === -1 ? r * (swinging ? 0.25 + 0.2 * Math.sin(t * 6 + id) : 0.3) : -side * sw * r * 0.42 * mv;
-          const ax = bx + lx * side * r * 0.86 + fx * f, ay = py + ly * side * r * 0.86 + fy * f + bob + r * 0.12, ae = armPic(set, di, side, own);
+          const ax = bx + lx * side * r * out + fx * f, ay = py + ly * side * r * out + fy * f + bob + r * 0.12, ae = armPic(set, di, side, own);
           if (ae) drawPic(ae, ax, ay, r);
           else {
             circle(ax, ay, r * 0.3, cloth);
@@ -2165,14 +2102,23 @@ const TribeMap = (() => {
       drawPic(bodyE, bx, py + bob, r);
       if (tk) {
         // long tools carried pointing ahead, worked ones raised and brought down
-        const long = tk === 'spear' || tk === 'staff' || tk === 'crook' || tk === 'rod' || tk === 'stick';
+        const reach = PersonArt.armOut(sex, band) + 0.08, long = tk === 'spear' || tk === 'staff' || tk === 'crook' || tk === 'rod' || tk === 'stick';
         const a0 = swinging ? -0.2 - 1.1 * Math.max(0, Math.sin(t * 6 + id)) : tk === 'basket' ? 0 : long ? -0.25 : -0.5;
         const ca = Math.cos(a0), sa = Math.sin(a0);
         // drawn as it is (a few strokes): it turns smoothly, and pictures of it at every angle would take room
         const tx = fx * ca + lx * sa, ty = fy * ca + ly * sa, k = pK * r * (long ? 0.66 : 0.85); // seen from above, a tool held upright looks short
-        ctx.setTransform(k * tx, k * ty, -k * ty, k * tx, pK * (bx - lx * r * 0.96 + fx * r * 0.32), pK * (py - ly * r * 0.96 + fy * r * 0.32 + bob + r * 0.12));
+        ctx.setTransform(k * tx, k * ty, -k * ty, k * tx, pK * (bx - lx * r * reach + fx * r * 0.32), pK * (py - ly * r * reach + fy * r * 0.32 + bob + r * 0.12));
         ctx.lineCap = 'round';
-        paintTool(ctx, k, tk);
+        PersonArt.tool(ctx, k, tk);
+        ctx.lineCap = 'butt';
+        ctx.setTransform(pK, 0, 0, pK, 0, 0);
+      }
+      if (carry) {
+        // what they carry, held or slung the way it would be
+        const k = pK * r;
+        ctx.setTransform(k * fx, k * fy, k * lx, k * ly, pK * bx, pK * (py + bob));
+        ctx.lineCap = 'round';
+        PersonArt.load(ctx, k, PersonArt.loadOf(carry, job, task));
         ctx.lineCap = 'butt';
         ctx.setTransform(pK, 0, 0, pK, 0, 0);
       }
@@ -2191,7 +2137,7 @@ const TribeMap = (() => {
           circle(bx + ox * 1.08 + fx * f * 1.25, py + oy * 1.08 + fy * f * 1.25 + bob + r * 0.22, hr, skin);
         }
       }
-      circle(bx, py + bob, r, cloth);
+      PersonArt.far(ctx, bx, py + bob, r, fx, fy, lookOf(pr, cloth, skin, !!A));
       if (starving) {
         // starving: a thin dark rim, and now and then the empty bowl over their head
         ctx.strokeStyle = 'rgba(40,30,20,0.8)';
@@ -2201,43 +2147,7 @@ const TribeMap = (() => {
         ctx.stroke();
         if (s > 16 && Math.sin(t * 1.7 + id) > 0.2) drawWoeMark('hunger', bx, py - r * 2.2, Math.max(4, r * 0.55), t);
       }
-      const hx = bx + (limbs ? fx * r * 0.12 : 0), hy = py + (limbs ? fy * r * 0.1 : 0); // the head leans the way they face
-      circle(hx, hy - r * 0.15 + bob, r * 0.55, skin);
-      // hair
-      ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
-      ctx.beginPath();
-      ctx.arc(hx, hy - r * 0.3 + bob, r * 0.5, Math.PI, 0);
-      ctx.fill();
-      if (sex === 'f' && age >= 12) {
-        ctx.fillRect(hx - r * 0.55, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
-        ctx.fillRect(hx + r * 0.37, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
-      }
-      if (rank === 2) {
-        // the ruler wears a gold circlet with three points
-        ctx.fillStyle = '#e8c048';
-        const cy = py - r * 0.75 + bob, w = r * 0.55;
-        ctx.beginPath();
-        ctx.moveTo(bx - w, cy + r * 0.12);
-        ctx.lineTo(bx - w, cy - r * 0.18);
-        ctx.lineTo(bx - w * 0.5, cy);
-        ctx.lineTo(bx, cy - r * 0.3);
-        ctx.lineTo(bx + w * 0.5, cy);
-        ctx.lineTo(bx + w, cy - r * 0.18);
-        ctx.lineTo(bx + w, cy + r * 0.12);
-        ctx.closePath();
-        ctx.fill();
-        // and is easy to pick out in a crowd: a crown floats over their head
-        drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55));
-      } else if (rank === 1) {
-        // nobles wear a gold band
-        ctx.fillStyle = '#d8b048';
-        ctx.fillRect(bx - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
-      }
-      if (job === 14 && !carry) {
-        // a priest's pale stole
-        ctx.fillStyle = '#e8e0c8';
-        ctx.fillRect(bx - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
-      }
+      if (rank === 2) drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55)); // the ruler is easy to pick out in a crowd
     }
     if (task === 'scout') {
       // a scout: a long spear to lean on, and a rolled hide and a food bag on the back
@@ -2258,7 +2168,7 @@ const TribeMap = (() => {
       ctx.fillStyle = '#d2b48a';
       ctx.fillRect(bx - r * 1.05, py - r * 0.72 + bob, r * 0.8, r * 0.3);
     }
-    if (task === 'pilgrim') {
+    if (task === 'pilgrim' && !pics) {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.16);
@@ -2273,18 +2183,9 @@ const TribeMap = (() => {
       ctx.fill();
     }
     if (war) drawArms(pr, bx, py + bob, r, t, x, y, fx, fy, A, bx + (limbs ? fx * r * 0.12 : 0), py - r * 0.15 + bob + (limbs ? fy * r * 0.1 : 0));
-    if (carry) {
-      const c = CARRY_COL[carry] || '#d8434e';
-      if (job === 13) {
-        // a trader's pack: a bigger bundle on the back, tied with a strap
-        ctx.fillStyle = '#6a4a2a';
-        ctx.fillRect(bx - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
-        ctx.fillStyle = c;
-        ctx.fillRect(bx - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
-      } else {
-        ctx.fillStyle = c;
-        ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
-      }
+    if (carry && !pics) {
+      ctx.fillStyle = CARRY_COL[carry] || '#d8434e';
+      ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
     }
     if (selected === id) {
       ctx.strokeStyle = '#ffd27a';
@@ -4639,7 +4540,7 @@ const TribeMap = (() => {
   // from afar: a red ring round the place, and the besiegers' tents dotted along it
   function drawSieges(s, t) {
     for (const g of snap.sieges || []) {
-      const [x, y, r, day, aa, , stores, name, clan] = g, px = sx(x), py = sy(y), R = Math.max(14, r * s);
+      const [x, y, r, , aa, , , , clan] = g, px = sx(x), py = sy(y), R = Math.max(24, r * s); // wide enough to go round the drawn town
       ctx.strokeStyle = 'rgba(220,50,40,0.85)';
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 5]);
@@ -4653,9 +4554,8 @@ const TribeMap = (() => {
         const a = ((k + 0.5 * h(k, 7)) / 12) * Math.PI * 2, d = R + z * (0.75 + 0.5 * h(k, 9));
         WarArt.stamp(ctx, WarArt.tent(k ? 'ridge' : 'pavilion', k, a, A, snowNow, z * dpr), px + Math.cos(a) * d, py + Math.sin(a) * d, z);
       }
-      if (s < CLOSE * 0.6) WarArt.standard(ctx, px + R * 0.72, py - R * 0.72, Math.max(20, s * 2.6), A, t, x);
+      if (s < CLOSE * 0.6) WarArt.standard(ctx, px - R * 0.72, py - R * 0.72, Math.max(20, s * 2.6), A, t, x);
       if (aa != null) circle(px + Math.cos(aa) * R, py + Math.sin(aa) * R, 6 + 2 * Math.sin(t * 8), 'rgba(255,90,40,0.75)'); // they storm the walls here
-      if (name) warLabel(`Siege of ${name}, day ${day}, stores ${Math.round(stores * 100)}%`, px, py - R - Math.max(20, z * 1.9), 12, '#ffd0b0');
     }
   }
   // A battle on the ground: two lines in their peoples' colours, the dust and glint of the press where
@@ -4822,7 +4722,7 @@ const TribeMap = (() => {
   // the wars going on, far out: a dark red line from the attackers' seat to what they want, and what it is
   const AIM_LABEL = { tin: 'for its tin', land: 'for its land', back: 'to win it back', tribute: 'for tribute', throne: 'for the throne', border: 'for the borderland' };
   function drawWarAims(s, t) {
-    for (const [ca, cb, goal, , name, tx, ty, , , ax, ay] of snap.wars || []) {
+    for (const [, , , , , tx, ty, , , ax, ay] of snap.wars || []) {
       const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty);
       ctx.strokeStyle = 'rgba(140,30,24,0.75)';
       ctx.lineWidth = 2;
@@ -4832,15 +4732,6 @@ const TribeMap = (() => {
       ctx.lineTo(x2, y2);
       ctx.stroke();
       ctx.setLineDash([]);
-      // crossed swords over the prize
-      ctx.font = '700 13px Segoe UI, sans-serif';
-      ctx.textAlign = 'center';
-      const lbl = `⚔ ${(snap.clans[ca - 1] || {}).name} against ${(snap.clans[cb - 1] || {}).name}, ${AIM_LABEL[goal]}`;
-      const lx = (x1 + x2) / 2, ly = (y1 + y2) / 2 - 6;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillText(lbl, lx + 1, ly + 1);
-      ctx.fillStyle = '#f4c0a8';
-      ctx.fillText(lbl, lx, ly);
     }
   }
   // the fields of famous battles: crossed swords and the battle's name, fading over the generations
@@ -4953,6 +4844,7 @@ const TribeMap = (() => {
       }
     }
     ctx.restore();
+    if (!close) drawNotes();
   }
 
   // Homes are drawn shape by shape (walls, roof courses, snow), the largest steady cost of a frame in town.
@@ -5542,8 +5434,8 @@ const TribeMap = (() => {
     if (sk === treeAtlasSK) return;
     treeAtlasSK = sk;
     treeMode = se.bare >= 0.5 ? 'bare' : se.autumn > 0 ? 'autumn' : 'summer';
-    // cells: 0 the shadow, 1 a conifer's, 2-17 conifers (4 kinds x 4 shapes), then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 6
-    const n = LEAF0 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : 6), cols = 10;
+    // cells: 0 the shadow, 1 a conifer's, 2-17 conifers (4 kinds x 4 shapes), then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 16 and the shadows of their limbs
+    const n = LEAF0 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : BARE_N * 2), cols = 10;
     const c = document.createElement('canvas');
     c.width = cols * TCELL;
     c.height = Math.ceil(n / cols) * TCELL;
@@ -5552,9 +5444,8 @@ const TribeMap = (() => {
     // the shadow: a soft dark pool, a crown's width
     {
       const [x, y] = at(0), gr = g.createRadialGradient(x, y, TR0 * 0.2, x, y, TR0 * 1.05);
-      const thin = treeMode === 'bare' ? 0.35 : 1; // bare limbs throw hardly any
-      gr.addColorStop(0, `rgba(10,25,10,${0.42 * thin})`);
-      gr.addColorStop(0.7, `rgba(10,25,10,${0.3 * thin})`);
+      gr.addColorStop(0, 'rgba(10,25,10,0.42)');
+      gr.addColorStop(0.7, 'rgba(10,25,10,0.3)');
       gr.addColorStop(1, 'rgba(10,25,10,0)');
       g.fillStyle = gr;
       g.fillRect(x - TCELL / 2, y - TCELL / 2, TCELL, TCELL);
@@ -5582,23 +5473,56 @@ const TribeMap = (() => {
     } else if (treeMode === 'autumn') {
       for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(LEAF0 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
     } else {
-      for (let k = 0; k < 6; k++) drawBareTree(g, ...at(LEAF0 + k), TR0, SHAPES[k]);
+      for (let k = 0; k < BARE_N; k++) {
+        drawBareTree(g, ...at(LEAF0 + k), TR0, BARE0 + k * 131, false);
+        // the limbs' own thin shadow on the snow
+        g.lineCap = 'round';
+        g.strokeStyle = 'rgba(38,50,76,0.34)';
+        strokeLimbs(g, ...at(LEAF0 + BARE_N + k), TR0, limbsOf(BARE0 + k * 131, 4), 0, 3, (d) => TR0 * LIMB_W[d] * 1.25);
+        g.lineCap = 'butt';
+      }
+      if (!woodsMade) woodsPicture(c, at); // once is enough: from afar the snow on the boughs hardly shows
     }
     gs = was;
     MapGL.setTreeAtlas(c, TCELL, n);
     treeAtlasVer++;
   }
+  // A piece of bare winter wood that repeats without a seam, WOODS_T tiles across, put together from the same trees
+  // as the close view: the GPU lays it over the broadleaf woods of the far map, whose baked trees are in leaf
+  const WOODS_T = 32, WOODS_P = 24;
+  let woodsMade = false;
+  function woodsPicture(atlas, at) {
+    const n = WOODS_T * WOODS_P, c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d'), k0 = WOODS_P / TR0;
+    for (const pass of [BARE_N, 0])
+      for (let q = 0; q < WOODS_T * WOODS_T * 1.5; q++) {
+        const cell = (h(q, 84) * BARE_N) | 0, a = h(q, 85) * 6.283, z = k0 * (0.4 + h(q, 86) * 0.42);
+        const X = ((q % WOODS_T) + 0.5 + (h(q, 87) - 0.5) * 0.95) * WOODS_P + (pass ? 4 : 0), Y = ((Math.floor(q / WOODS_T) % WOODS_T) + 0.5 + (h(q, 88) - 0.5) * 0.95) * WOODS_P + (pass ? 5 : 0);
+        const [ax, ay] = at(LEAF0 + pass + cell), R = TCELL * 0.71 * z;
+        for (const dx of [-n, 0, n]) for (const dy of [-n, 0, n]) {
+          if (X + dx < -R || Y + dy < -R || X + dx > n + R || Y + dy > n + R) continue;
+          g.setTransform(z * Math.cos(a), z * Math.sin(a), -z * Math.sin(a), z * Math.cos(a), X + dx, Y + dy);
+          g.drawImage(atlas, ax - TCELL / 2, ay - TCELL / 2, TCELL, TCELL, -TCELL / 2, -TCELL / 2, TCELL, TCELL);
+        }
+      }
+    MapGL.setWoods(c, WOODS_T);
+    woodsMade = true;
+  }
   function treeCell(x, y, i, conifer) {
     const shape = (h(i, 66) * 4) | 0;
     if (conifer) return 2 + coniferKind(x, y, i) * 4 + shape;
-    if (treeMode === 'bare') return LEAF0 + ((h(i, 66) * 6) | 0);
+    if (treeMode === 'bare') return LEAF0 + ((h(i, 66) * BARE_N) | 0);
     if (treeMode === 'autumn') return LEAF0 + (((h(i, 65) * 4) | 0) * 5 + autumnPick(x, y, i)) * 4 + shape;
     const [deep, k] = crownPick(x, y, i);
     return LEAF0 + (deep * 4 + k) * 4 + shape;
   }
   // the trees of the close-up squares that are painted (the others still show the baked map's trees)
   function gpuTrees(s) {
-    if (!detailWant(s)) return false;
+    if (!detailWant(s)) {
+      if (seasonAmounts().snow > 0) treeAtlas(); // the far map's bare woods are made from it
+      return false;
+    }
     treeAtlas();
     const [cx0, cx1, cy0, cy1] = detailRange(s), ready = [];
     for (let cy = cy0; cy <= cy1; cy++)
@@ -5619,19 +5543,37 @@ const TribeMap = (() => {
             const [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]);
             if (wallVer && onWall(tx, ty)) continue; // no tree grows through a wall or a gateway
             // each conifer a touch lighter or darker, bluer or browner than the next
-            const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80);
-            list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283, con ? 1 : 0, con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : 0xffffff]);
+            const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80), cell = treeCell(x, y, i, con), bare = treeMode === 'bare' && !con;
+            const tint = con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : bare ? (Math.round(l) * 0x10101) : 0xffffff;
+            // a bare tree is turned its own way, so no two look alike
+            list.push([tx, ty, tr * (bare ? 1.1 : 1), cell, h(i, 68) * 6.283, con ? 1 : bare ? cell + BARE_N : 0, tint, bare ? h(i, 69) * 6.283 : 0]);
+            // and saplings and hazel stems show between the big trees once the leaves are down
+            if (bare && h(i, 83) < 0.45) {
+              const sc = LEAF0 + ((h(i, 89) * BARE_N) | 0), sx_ = x + 0.12 + h(i, 91) * 0.76, sy_ = y + 0.12 + h(i, 92) * 0.76;
+              if (!(wallVer && onWall(sx_, sy_))) list.push([sx_, sy_, 0.2 + h(i, 93) * 0.16, sc, h(i, 94) * 6.283, sc + BARE_N, 0xf0ece8, h(i, 95) * 6.283]);
+            }
           }
       }
       MapGL.setTrees(list);
     }
     return true;
   }
+  // ---- the weather (sky.js), easing from one state of the sky to the next over a few seconds ----
+  let sky = null;
+  function stepSky(dt) {
+    const lies = snap.season === undefined ? 0 : seasonAmounts().snow;
+    const gale = snap.settlements.some((st) => st.gale && Math.hypot(st.x - cam.x, st.y - cam.y) < 45);
+    const to = window.__sky ? { rain: 0, snow: 0, fog: 0, wind: 0.35, storm: 0, ...window.__sky } : Sky.at(snap, lies, gale);
+    if (!sky) sky = { ...to };
+    else for (const k in to) sky[k] += Math.max(-dt * 0.3, Math.min(dt * 0.3, to[k] - sky[k]));
+  }
+  // how far the clouds hide the sun, 0 (clear) to 1
+  const gloom = () => (sky ? Math.min(1, Math.max(sky.rain * 0.9, sky.storm, sky.snow * 0.75, sky.fog * 0.6)) : 0);
   // where the light comes from for the lie of the land: opposite the shadows, fading at night and under rain
   function sunLight(tod) {
     const [dx, dy] = sunShadow(tod), l = Math.hypot(dx, dy) || 1, f = Math.max(0, Math.min(1, (tod - 0.06) / 0.64));
     const day = 1 - darkAt(tod);
-    return [-dx / l, -dy / l, Math.sin(Math.PI * f) * 0.8, (0.55 + 0.45 * day) * (snap.rain ? 0.6 : 1)];
+    return [-dx / l, -dy / l, Math.sin(Math.PI * f) * 0.8, (0.55 + 0.45 * day) * (1 - 0.6 * gloom())];
   }
   // which way the shadows fall (tile units for a crown of radius 1), from the time of day
   function sunShadow(tod) {
@@ -5697,6 +5639,7 @@ const TribeMap = (() => {
       glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
       glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
     }
+    for (const [, x, y] of snap.meets || []) glow(sx(x), sy(y), s * 6.5, '255,146,60', 0.75);
     for (const st of snap.settlements) {
       if (!frameClose || !wallsInView(st, s)) continue;
       for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.5);
@@ -5753,12 +5696,11 @@ const TribeMap = (() => {
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, pics: stillMode ? glPics : null, under: stillMode ? { canvas: underCanvas, fresh: stillMode === 1 } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
-      worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
-      cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
-      ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
-      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: snap.rain ? 1 : snap.weather === 'flood' ? 0.8 : 0,
-      snow: snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5) ? (snap.weather === 'harsh' ? 1 : 0.45) : 0,
+      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (1 - 0.65 * gloom()), wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      worldW: world.W, worldH: world.H, dark, warm: (frameClose ? warmAt(snap.tod) : 0) * (1 - 0.6 * gloom()),
+      cloud: 0.9 * (1 - 0.7 * gloom()), water: 1, vignette: frameClose ? 0.26 : 0.16,
+      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow,
+      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -6775,30 +6717,34 @@ const TribeMap = (() => {
     }
   }
 
+  // pictures of trodden earth, a few of each so neighbours differ: small for a yard, large for a whole village
+  const troddenPics = new Map();
+  function troddenPic(large, id) {
+    const k = (large ? 10 : 0) + ((h(id, 245) * (large ? 3 : 6)) | 0);
+    let c = troddenPics.get(k);
+    if (!c) troddenPics.set(k, (c = large ? GroundArt.trodden(384, 26, k) : GroundArt.trodden(128, 3.4, k)));
+    return c;
+  }
   // bare, trodden earth around each lived-in place, growing with its people
   function drawGround(s) {
     ctx.save();
-    ctx.globalAlpha = 1 - Math.min(1, snowNow * 1.1); // trodden earth lies under the snow in winter
+    const lie = 1 - Math.min(1, snowNow * 1.1); // trodden earth lies under the snow in winter
+    if (lie <= 0) return ctx.restore();
+    ctx.imageSmoothingEnabled = true;
     for (const st of snap.settlements) {
       if (!st.pop || st.nomad) continue;
       const r = (3 + Math.sqrt(st.pop) * 1.3) * s, x = sx(st.x), y = sy(st.y);
       if (x < -r || y < -r || x > W + r || y > H + r) continue;
-      const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
-      g.addColorStop(0, 'rgba(128,104,70,0.22)');
-      g.addColorStop(0.6, 'rgba(128,104,70,0.1)');
-      g.addColorStop(1, 'rgba(128,104,70,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      ctx.globalAlpha = lie * 0.34;
+      ctx.drawImage(troddenPic(true, st.id), x - r * 1.1, y - r * 1.1, r * 2.2, r * 2.2);
     }
     // a worn yard in front of every finished building
-    ctx.fillStyle = 'rgba(120,98,66,0.28)';
+    ctx.globalAlpha = lie * 0.5;
     for (const b of snap.buildings) {
       if (!b.built) continue;
       const x = sx(b.x + 0.5), y = sy(b.y + 0.5);
       if (x < -s * 3 || y < -s * 3 || x > W + s * 3 || y > H + s * 3) continue;
-      ctx.beginPath();
-      ctx.ellipse(x, y + s * 0.5, s * 1.2, s * 0.9, 0, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.drawImage(troddenPic(false, b.id), x - s * 1.7, y - s * 0.9, s * 3.4, s * 2.8);
     }
     ctx.restore();
   }
@@ -6843,26 +6789,51 @@ const TribeMap = (() => {
     }
     return (lanes = out);
   }
-  // land that has lost its soil: washed-out, pale and stony, laid over the terrain
-  let erodeCanvas = null;
+  // Land that has lost its soil or gone white with salt, laid over the terrain. The game sends the whole list each
+  // day, but few tiles change their level, so only those are painted again: in a picture of the whole world at
+  // WPX pixels a tile, and in sharp squares of CH tiles for the close view, painted when first seen.
+  const WPX = 4;
+  let wornLvl = null, wornFar = null, wornAny = false;
+  const wornSquares = new Map(); // square key -> { c (null where no land is worn), P, dirty, used }
   function setErode(list) {
     if (!world) return;
-    groundVer++;
-    const c = document.createElement('canvas');
-    c.width = world.W;
-    c.height = world.H;
-    const g = c.getContext('2d');
-    const img = g.createImageData(world.W, world.H);
-    const A = [0, 55, 90, 125, 60, 95, 130];
-    for (let k = 0; k < list.length; k += 2) {
-      const i = list[k], l = list[k + 1];
-      // bare, washed-out earth showing through; or (4-6) a pale crust of salt (from afar a wash, not a stain)
-      img.data.set(l >= 4 ? [226, 222, 206, A[l]] : [156, 124, 88, A[l]], i * 4);
-    }
-    g.putImageData(img, 0, 0);
-    erodeCanvas = list.length ? c : null;
+    const n = world.W * world.H, next = new Uint8Array(n);
+    for (let k = 0; k < list.length; k += 2) next[list[k]] = list[k + 1];
     erodeList = list;
+    if (!wornFar || wornFar.width !== world.W * WPX || wornFar.height !== world.H * WPX) {
+      wornFar = document.createElement('canvas');
+      wornFar.width = world.W * WPX;
+      wornFar.height = world.H * WPX;
+      wornLvl = null;
+    }
+    const was = wornLvl || new Uint8Array(n), changed = [];
+    wornLvl = next;
+    wornAny = list.length > 0;
+    for (let i = 0; i < n; i++) if (was[i] !== next[i]) changed.push(i);
+    if (!changed.length) return;
     glMatDirty = true;
+    for (const i of changed) wornChanged(i % world.W, (i / world.W) | 0);
+  }
+  const wornAt = (x, y) => (x < 0 || y < 0 || x >= world.W || y >= world.H ? 0 : wornLvl[y * world.W + x]);
+  const wornImage = (g, x0, y0, nw, nh, P) => GroundArt.worn(g, x0, y0, nw, nh, P, wornAt, (x, y) => tileAt(x, y) === T.FIELD, (fx, fy) => shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)));
+  const wornFarDirty = new Set(); // blocks of 4 tiles to paint again in the far picture
+  function wornChanged(x, y) {
+    groundVer++;
+    for (let by = Math.max(0, y - 2) >> 2; by <= Math.min(world.H - 1, y + 2) >> 2; by++) for (let bx = Math.max(0, x - 2) >> 2; bx <= Math.min(world.W - 1, x + 2) >> 2; bx++) wornFarDirty.add(by * 4096 + bx);
+    for (let cy = Math.floor((y - 2) / CH); cy <= Math.floor((y + 2) / CH); cy++)
+      for (let cx = Math.floor((x - 2) / CH); cx <= Math.floor((x + 2) / CH); cx++) {
+        const e = wornSquares.get(cy * 4096 + cx);
+        if (e) e.dirty = true;
+      }
+  }
+  function paintWornFar() {
+    if (!wornFarDirty.size) return;
+    const g = wornFar.getContext('2d');
+    for (const k of wornFarDirty) {
+      const x0 = (k % 4096) * 4, y0 = Math.floor(k / 4096) * 4;
+      g.putImageData(wornImage(g, x0, y0, Math.min(4, world.W - x0), Math.min(4, world.H - y0), WPX), x0 * WPX, y0 * WPX);
+    }
+    wornFarDirty.clear();
   }
   let erodeList = [];
   // where metal lies: green copper ore, pale tin stone and rusty iron ore, as heaps of broken rock
@@ -8085,145 +8056,66 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
-  // Worn-out land: from afar a soft wash, one pixel a tile; close up, ragged bare patches in each worn tile
-  // (raw reddish subsoil, or a white crust of salt), so it reads as ground and not as a glow.
-  const ERODE_A = [0, 0.32, 0.44, 0.56, 0.5, 0.62, 0.74];
-  // repeating textures for worn ground up close (40 px = one tile): salt dries into white blooms and crazed
-  // plates with grey earth between; washed-out soil shows pebbles and darker runnels
-  let erodeTex = null;
-  function erodeTextures() {
-    if (erodeTex) return erodeTex;
-    const N = 160, mk = (paint) => {
-      const c = document.createElement('canvas');
-      c.width = c.height = N;
-      paint(c.getContext('2d'));
-      return ctx.createPattern(c, 'repeat');
-    };
-    const blob = (g, x, y, r, k) => {
-      g.beginPath();
-      for (let a = 0; a < 9; a++) {
-        const an = (a / 9) * 6.283, rr = r * (0.65 + h(k * 9 + a, 171) * 0.6);
-        // wrap round the tile so the texture repeats without a seam
-        g.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr);
-      }
-      g.closePath();
-      g.fill();
-    };
-    const wrap = (g, x, y, r, k) => {
-      for (const ox of [-N, 0, N]) for (const oy of [-N, 0, N]) if (x + ox > -r && x + ox < N + r && y + oy > -r && y + oy < N + r) blob(g, x + ox, y + oy, r, k);
-    };
-    const salt = mk((g) => {
-      g.fillStyle = '#8a8270';
-      g.fillRect(0, 0, N, N);
-      for (let k = 0; k < 46; k++) {
-        g.fillStyle = h(k, 172) < 0.5 ? '#e4e0d4' : '#c8c2b0';
-        wrap(g, h(k, 173) * N, h(k, 174) * N, 4 + h(k, 175) * 11, k);
-      }
-      g.fillStyle = 'rgba(255,255,255,0.8)';
-      for (let k = 0; k < 220; k++) g.fillRect(h(k, 176) * N, h(k, 177) * N, 1.5, 1.5);
-      g.strokeStyle = 'rgba(120,110,96,0.45)';
-      g.lineWidth = 1;
-      g.beginPath();
-      for (let k = 0; k < 26; k++) {
-        let x = h(k, 178) * N, y = h(k, 179) * N;
-        g.moveTo(x, y);
-        for (let j = 0; j < 3; j++) {
-          x += (h(k * 3 + j, 180) - 0.5) * 30;
-          y += (h(k * 3 + j, 181) - 0.5) * 30;
-          g.lineTo(x, y);
+  // stones the rain has washed clean, and the last tufts of dry grass, where the soil is gone
+  function wornStones(g, x0, y0, nw, nh, P) {
+    g.save();
+    g.translate(-x0 * P, -y0 * P);
+    for (let y = y0 - 1; y <= y0 + nh; y++)
+      for (let x = x0 - 1; x <= x0 + nw; x++) {
+        const l = wornAt(x, y), i = y * world.W + x;
+        if (!l || tileAt(x, y) !== T.GRASS || besideWater(x, y)) continue;
+        for (let k = 0; k < 3; k++) {
+          const j = i * 3 + k, u = h(j, 250), X = (x + h(j, 251)) * P, Y = (y + h(j, 252)) * P;
+          if (l < 4 && u < 0.1 + l * 0.13) GroundArt.pebbles(g, X, Y, P, j, 2 + l + ((h(j, 253) * 3) | 0));
+          else if (u > (l < 4 ? 0.86 : 0.8)) GroundArt.tuft(g, X, Y, P, j, DUNE_DRY, 0.13 + h(j, 254) * 0.08);
         }
       }
-      g.stroke();
-    });
-    const soil = mk((g) => {
-      g.fillStyle = 'rgba(0,0,0,0)';
-      for (let k = 0; k < 40; k++) {
-        g.fillStyle = h(k, 182) < 0.5 ? 'rgba(120,84,54,0.35)' : 'rgba(176,138,98,0.3)';
-        wrap(g, h(k, 183) * N, h(k, 184) * N, 8 + h(k, 185) * 16, k + 100);
-      }
-      for (let k = 0; k < 90; k++) {
-        g.fillStyle = h(k, 186) < 0.5 ? 'rgba(150,140,124,0.9)' : 'rgba(104,90,74,0.9)';
-        g.beginPath();
-        g.arc(h(k, 187) * N, h(k, 188) * N, 0.8 + h(k, 189) * 1.6, 0, 6.283);
-        g.fill();
-      }
-    });
-    return (erodeTex = { salt, soil });
+    g.restore();
   }
+  const besideWater = (x, y) => {
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) return true;
+    return false;
+  };
+  // Worn-out land: from afar the picture of the whole world; close up, sharp squares over it as they are painted
+  // (at most one a frame; until then the far picture stands in)
   function drawErosion(s) {
-    if (!erodeCanvas) return;
-    const near = Math.max(0, Math.min(1, (s - 9) / 4));
+    if (!wornAny || !wornFar) return;
+    paintWornFar();
     const under = snap.season === undefined ? 1 : 1 - seasonAmounts().snow * 0.85; // snow lies over it
     ctx.save();
-    if (near < 1) {
-      ctx.globalAlpha = (1 - near) * under;
-      ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(erodeCanvas, sx(0), sy(0), world.W * s, world.H * s);
-    }
-    if (near > 0) {
-      // up close, worn land is a flat patch with a ragged edge: neighbouring worn tiles share their corner points,
-      // so they join into one patch. Washed-out soil is cut by little gullies; salted land is a crazed white crust.
-      const x0 = cam.x - W / 2 / s - 1, x1 = cam.x + W / 2 / s + 1, y0 = cam.y - H / 2 / s - 1, y1 = cam.y + H / 2 / s + 1;
-      const VW = world.W * 2 + 1;
-      const vx = (gx, gy) => sx(gx / 2 + (h(gy * VW + gx, 150) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
-      const vy = (gx, gy) => sy(gy / 2 + (h(gy * VW + gx, 151) - 0.5) * (gx & 1 || gy & 1 ? 0.55 : 0.3));
-      const RING = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];
-      const patch = [null, new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-      const marks = new Path2D(), cracks = new Path2D(), seen = [];
-      for (let k = 0; k < erodeList.length; k += 2) {
-        const i = erodeList[k], l = erodeList[k + 1], x = i % world.W, y = (i / world.W) | 0;
-        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        seen.push(i, l);
-        const p = patch[l];
-        RING.forEach(([a, b], n) => (n ? p.lineTo : p.moveTo).call(p, vx(x * 2 + a, y * 2 + b), vy(x * 2 + a, y * 2 + b)));
-        p.closePath();
-        if (l >= 4) {
-          // the crust dries into plates: a few cracks meeting at odd angles
-          const cxp = sx(x + 0.3 + h(i, 152) * 0.4), cyp = sy(y + 0.3 + h(i, 153) * 0.4);
-          for (let c = 0; c < 3; c++) {
-            const an = h(i, 154 + c) * 6.283 + c * 2.1, L = s * (0.3 + h(i, 157 + c) * 0.25);
-            cracks.moveTo(cxp, cyp);
-            const mx = cxp + Math.cos(an) * L * 0.5 + (h(i, 160 + c) - 0.5) * s * 0.1, my = cyp + Math.sin(an) * L * 0.5;
-            cracks.lineTo(mx, my);
-            cracks.lineTo(cxp + Math.cos(an + 0.3) * L, cyp + Math.sin(an + 0.3) * L);
+    ctx.globalAlpha = under;
+    ctx.imageSmoothingEnabled = true;
+    const want = s * dpr;
+    if (want < 9) ctx.drawImage(wornFar, sx(0), sy(0), world.W * s, world.H * s);
+    else {
+      const P = want < 20 ? 12 : 24, [cx0, cx1, cy0, cy1] = detailRange(s);
+      let left = 1;
+      for (let cy = cy0; cy <= cy1; cy++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const k = cy * 4096 + cx, x0 = cx * CH, y0 = cy * CH, nw = Math.min(CH, world.W - x0), nh = Math.min(CH, world.H - y0);
+          let e = wornSquares.get(k);
+          if (!e || e.dirty || e.P !== P) {
+            let any = false;
+            for (let y = y0 - 2; y < y0 + nh + 2 && !any; y++) for (let x = x0 - 2; x < x0 + nw + 2; x++) if (wornAt(x, y)) { any = true; break; }
+            if (!any) wornSquares.set(k, (e = { c: null, P }));
+            else if (left > 0) {
+              left--;
+              const c = document.createElement('canvas');
+              c.width = nw * P;
+              c.height = nh * P;
+              const g = c.getContext('2d');
+              g.putImageData(wornImage(g, x0, y0, nw, nh, P), 0, 0);
+              if (P >= 24) wornStones(g, x0, y0, nw, nh, P);
+              wornSquares.set(k, (e = { c, P }));
+            } else groundBusy = true;
           }
-        } else {
-          // rain has run off it in little gullies, all one way down the slope
-          const an = vnoise(x * 0.12, y * 0.12, 162) * 6.283, ca = Math.cos(an), sa = Math.sin(an);
-          for (let c = 0; c < l; c++) {
-            const off = (c - (l - 1) / 2) * 0.3 + (h(i, 163 + c) - 0.5) * 0.15, bx = x + 0.5 - sa * off, by = y + 0.5 + ca * off;
-            const L = 0.35 + h(i, 166 + c) * 0.2, bend = (h(i, 169 + c) - 0.5) * 0.3;
-            marks.moveTo(sx(bx - ca * L), sy(by - sa * L));
-            marks.quadraticCurveTo(sx(bx - sa * bend), sy(by + ca * bend), sx(bx + ca * L), sy(by + sa * L));
-          }
+          if (e) {
+            e.used = detailFrame;
+            if (e.c) ctx.drawImage(e.c, sx(x0), sy(y0), nw * s, nh * s);
+          } else ctx.drawImage(wornFar, x0 * WPX, y0 * WPX, nw * WPX, nh * WPX, sx(x0), sy(y0), nw * s, nh * s);
         }
-      }
-      if (seen.length) {
-        const SUB = ['', '#a47450', '#9a6844', '#8e5c3a'];
-        const tex = erodeTextures(), m = new DOMMatrix([s / 40, 0, 0, s / 40, sx(0), sy(0)]);
-        tex.salt.setTransform(m);
-        tex.soil.setTransform(m);
-        for (let l = 1; l <= 6; l++) {
-          ctx.globalAlpha = near * under * ERODE_A[l];
-          // a soft rim (the edge thins out into the grass), then the textured crust or bare earth
-          ctx.save();
-          ctx.shadowColor = l >= 4 ? 'rgba(150,144,126,0.7)' : 'rgba(150,112,76,0.8)';
-          ctx.shadowBlur = Math.max(2, s * 0.35);
-          ctx.fillStyle = l >= 4 ? '#968e7c' : SUB[l];
-          ctx.fill(patch[l]);
-          ctx.restore();
-          ctx.fillStyle = l >= 4 ? tex.salt : tex.soil;
-          ctx.fill(patch[l]);
-        }
-        ctx.globalAlpha = near * under;
-        ctx.lineWidth = Math.max(0.8, s * 0.03);
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = 'rgba(112,78,52,0.4)';
-        ctx.stroke(marks);
-        ctx.lineWidth = Math.max(0.8, s * 0.03);
-        ctx.strokeStyle = 'rgba(150,144,128,0.8)';
-        ctx.stroke(cracks);
-      }
+      // forget squares not looked at for a while
+      if (wornSquares.size > 160) for (const [k, e] of wornSquares) if (e.used < detailFrame - 60) wornSquares.delete(k);
     }
     ctx.restore();
   }
@@ -8233,7 +8125,7 @@ const TribeMap = (() => {
   // across fords and bridges), and take to the water in boats where the way runs over it. The routes
   // are worked out here, only for the map: the simulation never sees them.
   const DAYT = 480; // ticks a day, as in the simulation
-  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30' };
+  const GOOD_COL = { food: '#d6b25e', wood: '#8a5a2b', tools: '#9aa0a8', hides: '#a8784a', clothes: '#c8574a', pots: '#b0603a', ore: '#6a5a52', stone: '#bab4a6', tin: '#c8ccd2', salt: '#f2efe6', amber: '#e89a2a', dye: '#7a3a8a', horses: '#6a4a30', silver: '#dfe3e8' };
   let gtPrev = 0; // the game tick of the snapshot before this one, to move things smoothly between them
   const gameNow = (a) => (snap ? gtPrev + (snap.tick - gtPrev) * a : 0);
   let techSets = null, techSnap = null;
@@ -8518,6 +8410,8 @@ const TribeMap = (() => {
     }
   }
   let seenTrains = [];
+  // goods sent on trust have nothing coming back for them yet
+  const tradeWord = (ga, gb) => (ga === 'favours' ? `${gb} on trust` : gb === 'favours' ? `${ga} on trust` : `${ga} ⇄ ${gb}`);
   // the stretches of a route that run over water, as distances along it
   function wetRuns(r) {
     if (r.runs) return r.runs;
@@ -8596,6 +8490,7 @@ const TribeMap = (() => {
       const dur = Math.min(DAYT * 1.6, Math.max(DAYT * 0.3, r.len / 0.16));
       for (let dir = 0; dir < 2; dir++) {
         const from = dir ? B : A, good = dir ? gb : ga;
+        if (good === 'favours') continue;
         const n = 1 + (from.pop >= 80 ? 1 : 0) + (from.pop >= 250 ? 1 : 0);
         for (let k = 0; k < n; k++) {
           const u = (now - t0) / dur - (k * 2.4) / r.len;
@@ -8757,7 +8652,7 @@ const TribeMap = (() => {
         }
         ctx.setLineDash([]);
         const [lx, ly] = onRoute(r, r.len / 2);
-        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([`${ga} ⇄ ${gb}`, sx(lx), sy(ly), alpha]);
+        if (Math.hypot(sx(B.x) - sx(A.x), sy(B.y) - sy(A.y)) > 90) tradeLabels.push([tradeWord(ga, gb), sx(lx), sy(ly), alpha]);
         continue;
       }
       const x1 = sx(A.x), y1 = sy(A.y), x2 = sx(B.x), y2 = sy(B.y);
@@ -8790,7 +8685,7 @@ const TribeMap = (() => {
       // what goes each way: written after the place names, and only where it has room (see drawTradeLabels)
       if (len > 90) {
         const [lx, ly] = at(0.5);
-        tradeLabels.push([`${ga} ⇄ ${gb}`, lx, ly, alpha]);
+        tradeLabels.push([tradeWord(ga, gb), lx, ly, alpha]);
       }
     }
     ctx.restore();
@@ -9054,65 +8949,46 @@ const TribeMap = (() => {
   }
 
   // Territories split the land: a spot belongs to the settlement it lies deepest inside
-  // (reach minus distance), so neighbours share a border instead of overlapping.
-  const TERR_PX = 3;
-  let terr = null, terrKey = '', terrAt = 0;
+  // (reach minus distance), so neighbours share a border instead of overlapping. The places of one people
+  // make one land; its border is a smooth line (see FarArt.borders), red against a people it is at war with.
+  let terr = null, terrKey = '', terrAt = 0, lands = null, landsVer = 0, reachWob = null;
   function buildTerritories() {
-    const key = snap.settlements.map((t) => `${t.x},${t.y},${t.pop},${t.clan}`).join(';');
-    if (terr && (key === terrKey || performance.now() - terrAt < 2000)) return;
+    const reach = (t) => Math.round(radiusOf(t) * 2) / 2; // in half tiles, so a birth or two doesn't move the border
+    const live = snap.settlements.filter((t) => t.pop).map((t) => ({ x: t.x, y: t.y, r: reach(t), clan: t.clan }));
+    const foes = new Set((snap.wars || []).flatMap(([a, b]) => [`${a},${b}`, `${b},${a}`]));
+    const key = live.map((t) => `${t.x},${t.y},${t.r},${t.clan}`).join(';') + '|' + [...foes].join(';');
+    if (terr && (key === terrKey || performance.now() - terrAt < 4000)) return;
     terrKey = key;
     terrAt = performance.now();
-    const live = snap.settlements.filter((t) => t.pop).map((t) => ({ st: t, r: radiusOf(t), rgb: hexRgb(clanColor(t.clan)) }));
-    const w = world.W * TERR_PX, hh = world.H * TERR_PX;
-    if (!terr) {
+    landsVer++;
+    // out on wide water, not on a river or a pond
+    const open = (x, y) => {
+      let wet = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) wet += isWater(Math.floor(x) + dx, Math.floor(y) + dy);
+      return wet > 14;
+    };
+    // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
+    const wob = (x, y) => 1 + (vnoise(x * 0.14, y * 0.14, 301) - 0.5) * 0.35;
+    if (!reachWob) reachWob = FarArt.samples(world.W, world.H);
+    lands = FarArt.borders(world.W, world.H, live, wob, reachWob, (a, b) => foes.has(`${a},${b}`), open);
+    const { w, h: hh, Q, c1, depth } = lands;
+    if (!terr || terr.width !== w || terr.height !== hh) {
       terr = document.createElement('canvas');
       terr.width = w;
       terr.height = hh;
     }
-    const g = terr.getContext('2d');
-    const img = g.createImageData(w, hh), d = img.data;
-    const own = new Int16Array(w * hh).fill(-1), deep = new Float32Array(w * hh);
-    for (let k = 0; k < live.length; k++) {
-      const { st, r } = live[k];
-      const x0 = Math.max(0, Math.floor((st.x - r) * TERR_PX)), x1 = Math.min(w - 1, Math.ceil((st.x + r) * TERR_PX));
-      const y0 = Math.max(0, Math.floor((st.y - r) * TERR_PX)), y1 = Math.min(hh - 1, Math.ceil((st.y + r) * TERR_PX));
-      for (let py = y0; py <= y1; py++)
-        for (let px = x0; px <= x1; px++) {
-          const fx = (px + 0.5) / TERR_PX, fy = (py + 0.5) / TERR_PX;
-          // the reach wobbles with the lie of the land (the same for every place, so shared borders stay put)
-          const wob = 1 + (vnoise(fx * 0.14, fy * 0.14, 301) - 0.5) * 0.35;
-          const depth = r * wob - Math.hypot(fx - st.x, fy - st.y);
-          if (depth <= 0) continue;
-          const i = py * w + px, cur = own[i];
-          if (cur >= 0) {
-            const o = live[cur];
-            if (o.r * wob - Math.hypot(fx - o.st.x, fy - o.st.y) >= depth) continue;
-          }
-          own[i] = k;
-          deep[i] = depth;
-        }
+    const g = terr.getContext('2d'), img = g.createImageData(w, hh), d = img.data, rgb = new Map();
+    for (let py = 0; py < hh; py++) for (let px = 0; px < w; px++) {
+      const i = py * w + px, deep = c1[i] ? depth(i) : 0;
+      if (deep <= 0) continue;
+      let c = rgb.get(c1[i]);
+      if (!c) rgb.set(c1[i], (c = hexRgb(clanColor(c1[i]))));
+      d[i * 4] = c[0];
+      d[i * 4 + 1] = c[1];
+      d[i * 4 + 2] = c[2];
+      // a band of colour inside the border, fading towards the middle, rather than a flat patch; none on the water
+      if (!isWater(Math.floor(px / Q), Math.floor(py / Q))) d[i * 4 + 3] = 255 * (0.07 + 0.3 * Math.exp(-deep / 1.7));
     }
-    for (let py = 0; py < hh; py++)
-      for (let px = 0; px < w; px++) {
-        const i = py * w + px, k = own[i];
-        if (k < 0) continue;
-        const c = live[k].rgb;
-        let edge = 0;
-        for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const nx = px + a, ny = py + b;
-          const n = nx < 0 || ny < 0 || nx >= w || ny >= hh ? -1 : own[ny * w + nx];
-          if (n === k) continue;
-          // between two places of one people only a faint seam; a hard line only against another people or the wild
-          edge = Math.max(edge, n >= 0 && live[n].st.clan === live[k].st.clan ? 0.12 : n >= 0 ? 0.85 : 0.6);
-        }
-        d[i * 4] = c[0];
-        d[i * 4 + 1] = c[1];
-        d[i * 4 + 2] = c[2];
-        const wet = world.tiles[Math.floor(py / TERR_PX) * world.W + Math.floor(px / TERR_PX)] === T.WATER;
-        // a band of colour inside the border, fading towards the middle, rather than a flat disc
-        const band = 0.04 + 0.14 * Math.max(0, 1 - deep[i] / 2.5);
-        d[i * 4 + 3] = Math.round(255 * Math.max(edge * (wet ? 0.5 : 1), wet ? 0.03 : band));
-      }
     g.putImageData(img, 0, 0);
   }
   function hexRgb(hex) {
@@ -9124,48 +9000,29 @@ const TribeMap = (() => {
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(terr, sx(0), sy(0), world.W * s, world.H * s);
+    const half = 0.5 / lands.Q;
+    ctx.drawImage(terr, sx(-half), sy(-half), (lands.w / lands.Q) * s, (lands.h / lands.Q) * s);
+    // the lines themselves, a steady width on the screen whatever the zoom
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    const px = 1 / s, thick = s > 6 ? 1.25 : 1;
+    const each = (kind, wide, a, col) => {
+      ctx.lineWidth = wide * thick * px;
+      ctx.globalAlpha = alpha * a;
+      for (const l of lands.lines) if (l.paths[kind]) {
+        ctx.strokeStyle = col || clanColor(l.clan);
+        ctx.stroke(l.paths[kind]);
+      }
+    };
+    each(0, 2.6, 0.3, '#1a140c');
+    each(1, 3.4, 0.5, '#1a140c');
+    each(2, 6, 0.4, '#e0301e');
+    each(2, 3.4, 0.6, '#3a0a06');
+    each(0, 1.2, 0.75);
+    each(1, 1.7, 1);
+    each(2, 1.7, 1);
     ctx.restore();
-  }
-
-  function drawSettlementIcon(st, x, y, size, color) {
-    const tier = TIER_ICON[st.tier];
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    ctx.beginPath();
-    ctx.arc(x + 1, y + 1, size * 0.75, 0, Math.PI * 2);
-    ctx.fill();
-    if (tier === 0) {
-      ctx.strokeStyle = '#8a8070';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(x - size / 2, y - size / 2);
-      ctx.lineTo(x + size / 2, y + size / 2);
-      ctx.moveTo(x + size / 2, y - size / 2);
-      ctx.lineTo(x - size / 2, y + size / 2);
-      ctx.stroke();
-      return;
-    }
-    ctx.fillStyle = '#2a241c';
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(x, y, size * 0.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = color;
-    // little roofs: one per tier
-    for (let k = 0; k < tier; k++) {
-      const a = (k / tier) * Math.PI * 2 - Math.PI / 2;
-      const off = tier === 1 ? 0 : size * 0.3;
-      const hx = x + Math.cos(a) * off, hy = y + Math.sin(a) * off + size * 0.1;
-      const r = size * (tier === 1 ? 0.35 : 0.22);
-      ctx.beginPath();
-      ctx.moveTo(hx - r, hy + r * 0.6);
-      ctx.lineTo(hx, hy - r);
-      ctx.lineTo(hx + r, hy + r * 0.6);
-      ctx.closePath();
-      ctx.fill();
-    }
   }
 
   // a small gold crown, centred on (x, y)
@@ -9188,66 +9045,189 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  const nameRoom = FarArt.room();
+  let labelBoxes = [], farNotes = [], panels = [], panelsAt = 0;
+  // the game's own panels lying over the map (the season, a person's card and so on): nothing is written under them
+  function panelBoxes() {
+    const now = performance.now();
+    if (now - panelsAt > 400) {
+      panelsAt = now;
+      const m = canvas.getBoundingClientRect();
+      panels = [...canvas.parentElement.children].filter((e) => e.tagName !== 'CANVAS').map((e) => e.getBoundingClientRect())
+        .filter((b) => b.width > 0 && b.height > 0).map((b) => [b.left - m.left - 4, b.top - m.top - 4, b.right - m.left + 4, b.bottom - m.top + 4]);
+    }
+    return panels.map((b) => b.slice());
+  }
+  const placeFont = (st) => (st.pop ? { city: '700 13px', town: '600 12.5px' }[st.tier] || '600 11.5px' : 'italic 500 11px') + ' Segoe UI, sans-serif';
+  // The places by name. From far off each is a little drawn town on its people's colour; nearer, where the houses
+  // themselves can be seen, a shield and the name beside them. Names take whichever side of the place has room,
+  // the biggest first; one that finds none is left out until you zoom in.
   function drawLabels(s, alpha, world) {
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.textAlign = 'center';
-    labelBoxes = world ? [legendBox()] : [];
-    // the biggest places are named first; a smaller place whose name would sit on top of one already
-    // written keeps its mark but loses its name (zoom in to read it)
-    const order = snap.settlements.slice().sort((a, b) => (TIER_ICON[b.tier] || 0) - (TIER_ICON[a.tier] || 0) || b.pop - a.pop);
-    for (const st of order) {
-      if (world && st.tier === 'camp' && !st.nomad) continue;
-      if (!onMap(st.x, st.y)) continue;
-      const x = sx(st.x), y = sy(st.y);
-      if (x < -60 || y < -40 || x > W + 60 || y > H + 40) continue;
-      const size = world ? 8 + TIER_ICON[st.tier] * 2.5 : 14 + TIER_ICON[st.tier] * 2;
-      const rich = st.woe && st.woe.rich;
+    labelBoxes = panelBoxes();
+    labelBoxes.push([0, H - 26, 290, H]); // the hint in the corner
+    if (world) labelBoxes.push(legendBox());
+    nameRoom.start(labelBoxes);
+    const order = snap.settlements.filter((st) => onMap(st.x, st.y) && !(world && st.tier === 'camp' && !st.nomad))
+      .map((st) => ({ st, x: sx(st.x), y: sy(st.y) })).filter((o) => o.x > -80 && o.y > -60 && o.x < W + 80 && o.y < H + 60)
+      .sort((a, b) => (TIER_ICON[b.st.tier] || 0) - (TIER_ICON[a.st.tier] || 0) || b.st.pop - a.st.pop || a.st.id - b.st.id);
+    if (world) drawFarPlaces(order, s, alpha);
+    else drawNearPlaces(order, s, alpha);
+    ctx.restore();
+  }
+  function drawFarPlaces(order, s, alpha) {
+    const t = performance.now() / 1000, snow = snowNow > 0.6 ? 1 : snowNow > 0.25 ? 0.5 : 0;
+    for (const o of order) {
+      const { st } = o;
+      o.pic = FarArt.place({ tier: st.tier, style: st.style, color: clanColor(st.clan), walled: st.wall && st.wall.f >= 0.5 ? (st.style === 'stone' ? 2 : 1) : 0, steppe: st.steppe, snow, night: !!snap.night }, dpr);
+    }
+    // places too close together step apart a little, the smaller giving way
+    for (let pass = 0; pass < 3; pass++) for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) {
+      const a = order[i], b = order[j], dx = b.x - a.x, dy = b.y - a.y, need = (a.pic.half + b.pic.half) * 0.82, d = Math.hypot(dx, dy * 1.5) || 1;
+      if (d >= need) continue;
+      const push = Math.min(4, (need - d) * 0.6);
+      b.x += (dx / d) * push || push;
+      b.y += (dy / d) * push;
+    }
+    for (const o of order) {
+      const { st, x, y, pic } = o;
+      labelBoxes.push([x - pic.half, y - pic.up - (st.seat ? 11 : 0), x + pic.half, y + pic.down]);
+      o.marks = woeMarks(st);
+      o.mx = x + pic.half * 0.85;
+      o.my = y - pic.up * 0.62;
+      if (o.marks.length) labelBoxes.push([o.mx - 7, o.my - 8, o.mx + 7 + (o.marks.length - 1) * 13, o.my + 8]);
+    }
+    // where the places' own names would like to stand, just below them: a people's name keeps off these if it can
+    nameSpots = order.map(({ st, x, y, pic }) => [x - st.name.length * 3.4, y + pic.down, x + st.name.length * 3.4, y + pic.down + 14]);
+    planNotes(s, true);
+    if (alpha > 0) drawClanNames(s, alpha);
+    // the farthest back first, so a nearer place stands in front
+    for (const { st, x, y, pic, marks, mx, my } of order.slice().sort((a, b) => a.y - b.y)) {
+      ctx.globalAlpha = alpha * (st.pop ? 1 : 0.75);
+      const rich = st.woe && st.woe.rich > 0;
+      ctx.drawImage(pic.c, x - pic.ax, y - pic.ay, pic.w, pic.h);
       if (rich) {
-        // a rich place wears a gold ring; a poor one a broken grey one
-        ctx.save();
-        ctx.strokeStyle = rich > 0 ? '#e8c45a' : 'rgba(150,140,125,0.9)';
-        ctx.lineWidth = rich > 0 ? 2.5 : 1.5;
-        if (rich < 0) ctx.setLineDash([3, 3]);
+        // a rich place has a gold rim
+        ctx.strokeStyle = '#ffd766';
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(x, y, size * 0.7 + 3.5, 0, Math.PI * 2);
+        ctx.ellipse(x, y, pic.half + 1, pic.down - 1, 0, 0.15, Math.PI - 0.15);
         ctx.stroke();
-        ctx.restore();
       }
-      drawSettlementIcon(st, x, y, size, clanColor(st.clan));
-      ctx.font = `600 ${world ? 11 : 13}px Segoe UI, sans-serif`;
-      const tw = ctx.measureText(st.name).width, box = [x - tw / 2 - 2, y - size - 16, x + tw / 2 + 2, y + size];
-      // the marks of what it suffers sit just under its icon, and are never left out
-      const marks = drawWoeRow(st, x, y + size + (world ? 10 : 35), world ? 7.5 : 9, performance.now() / 1000);
-      const named = !labelHit(box);
-      if (named) labelBoxes.push(box);
-      if (marks) labelBoxes.push([x - marks * (world ? 8.6 : 10.4), y + size + 2, x + marks * (world ? 8.6 : 10.4), y + size + (world ? 18 : 44)]);
-      if (!named) continue;
-      ctx.fillStyle = 'rgba(0,0,0,0.6)';
-      ctx.fillText(st.name, x + 1, y - size - 3);
-      ctx.fillStyle = st.pop ? '#fff' : '#a09888';
-      ctx.fillText(st.name, x, y - size - 4);
+      if (st.seat) drawCrown(x, y - pic.up - 5, 6); // where the people's crowned ruler lives
+      marks.forEach((k, i) => drawWoeMark(k, mx + i * 13, my, 6.5, t));
+    }
+    ctx.globalAlpha = alpha;
+    ctx.textAlign = 'center';
+    for (const { st, x, y, pic } of order) {
+      ctx.font = placeFont(st);
+      const tw = ctx.measureText(st.name).width, up = y - pic.up - (st.seat ? 11 : 0), lo = y + pic.down, side = pic.half + 4;
+      const at = (cx, base) => [[cx - tw / 2 - 2, base - 11, cx + tw / 2 + 2, base + 3], cx, base];
+      const spot = nameRoom.find(st.id, [at(x, lo + 11), at(x, up - 3), at(x + side + tw / 2, y + 3), at(x - side - tw / 2, y + 3), at(x + side * 0.6 + tw / 2, lo + 8), at(x - side * 0.6 - tw / 2, lo + 8), at(x - side * 0.6 - tw / 2, up), at(x + side * 0.6 + tw / 2, up),
+        // a little to one side, then a step further off, where it is crowded
+        ...[0.22, -0.22, 0.4, -0.4].flatMap((k) => [at(x + tw * k, lo + 11), at(x + tw * k, up - 3)]), ...[0, 0.3, -0.3].flatMap((k) => [at(x + tw * k, lo + 18), at(x + tw * k, up - 10)])]);
+      if (spot) FarArt.write(ctx, st.name, spot[1], spot[2], st.pop ? (st.tier === 'village' || st.tier === 'camp' ? '#f1e9d8' : '#ffffff') : '#c2b8a4');
+    }
+  }
+  function drawNearPlaces(order, s, alpha) {
+    const t = performance.now() / 1000;
+    planNotes(s, false);
+    ctx.textAlign = 'left';
+    for (const { st, x, y } of order) {
+      const marks = woeMarks(st), taker = st.conquered && snap.clans[st.conquered - 1];
+      const what = st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins';
+      const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? st.sick : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join(' · ');
+      const nameFont = `${st.pop ? '700' : 'italic 600'} ${st.tier === 'city' ? 15 : 13.5}px Segoe UI, sans-serif`;
+      ctx.font = nameFont;
+      const nw = ctx.measureText(st.name).width, lead = (st.pop ? 17 : 0) + (st.seat ? 19 : 0);
+      ctx.font = '11px Segoe UI, sans-serif';
+      const ww = ctx.measureText(what).width, aw = warn ? ctx.measureText(warn).width : 0;
+      const top = lead + nw + marks.length * 17 + (marks.length ? 4 : 0);
+      const spots = (w, hh) => {
+        const r = st.pop ? s * 2.6 + 4 : 9;
+        return [[-w / 2, -r - hh], [-w / 2, r], [r * 1.3, -hh / 2], [-r * 1.3 - w, -hh / 2], [r * 0.7, -r - hh * 0.6], [-r * 0.7 - w, -r - hh * 0.6], [r * 0.7, r * 0.6], [-r * 0.7 - w, r * 0.6]].map(([dx, dy]) => [[x + dx - 3, y + dy - 2, x + dx + w + 3, y + dy + hh + 2], x + dx, y + dy]);
+      };
+      // everything if it fits, else the name alone
+      let w = Math.max(top, ww, aw), full = true, spot = nameRoom.find(st.id, spots(w, warn ? 44 : 31));
+      if (!spot) {
+        w = top;
+        full = false;
+        spot = nameRoom.find(st.id, spots(w, 17)) || (marks.length || st.seat ? spots(w, 17)[0] : null);
+      }
+      if (!st.pop) {
+        const pic = FarArt.place({ tier: 'ruins', color: '#888888' }, dpr);
+        ctx.globalAlpha = alpha * 0.8;
+        ctx.drawImage(pic.c, x - pic.ax, y - pic.ay, pic.w, pic.h);
+      }
+      ctx.globalAlpha = alpha;
+      if (!spot) continue;
+      let lx = spot[1] + (w - top) / 2;
+      const by = spot[2] + 13;
+      if (st.pop) {
+        FarArt.shield(ctx, lx + 6, by - 4.5, 13, WarArt.arms(st.clan, clanColor(st.clan)), st.woe && st.woe.rich > 0);
+        lx += 17;
+      }
       if (st.seat) {
-        // where the group's crowned ruler lives
-        const nw = ctx.measureText(st.name).width;
-        drawCrown(x - nw / 2 - 11, y - size - 9, world ? 6 : 7);
+        drawCrown(lx + 7, by - 4, 6.5);
+        lx += 19;
       }
-      if (!world) {
-        ctx.font = '11px Segoe UI, sans-serif';
-        ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.fillText(st.pop ? `${st.steppe ? "herders' camp" : st.nomad ? 'wandering band' : st.tier} · ${st.pop}${st.seat ? ` · seat of the ${st.seat}` : ''}` : 'ruins', x, y + size + 12);
-        const taker = st.conquered && snap.clans[st.conquered - 1];
-        const warn = [taker ? `⚑ taken by the ${taker.name}` : st.raided ? '⚔ raided' : '', st.sick ? `⚠ ${st.sick}` : '', st.herdIll ? `☠ ${st.herdIll.k === 'rot' ? 'the rot' : 'the murrain'} in the herds` : ''].filter(Boolean).join('  ');
-        if (warn) {
-          ctx.fillStyle = '#e8a070';
-          ctx.fillText(warn, x, y + size + 25);
-        }
-      }
+      ctx.font = nameFont;
+      FarArt.write(ctx, st.name, lx, by, st.pop ? '#ffffff' : '#c2b8a4', 3.2);
+      marks.forEach((k, i) => drawWoeMark(k, lx + nw + 12 + i * 17, by - 4.5, 7.5, t));
+      if (!full) continue;
+      ctx.font = '11px Segoe UI, sans-serif';
+      FarArt.write(ctx, what, spot[1] + (w - ww) / 2, by + 14, '#e6dcc8', 2.6);
+      if (warn) FarArt.write(ctx, warn, spot[1] + (w - aw) / 2, by + 27, '#ffb48a', 2.6);
+    }
+  }
+  // Wars and sieges in words, each in a red tag that keeps clear of the places. Planned before the names, so the
+  // names make way for them; drawn after everything (see drawWar).
+  function planNotes(s, world) {
+    farNotes = [];
+    ctx.save();
+    ctx.font = '600 11.5px Segoe UI, sans-serif';
+    const add = (id, txt, at) => {
+      const w = ctx.measureText(txt).width + 18, box = ([x, y]) => [[x - w / 2, y - 10, x + w / 2, y + 10], x, y];
+      const spots = at.map(box).filter(([b]) => b[0] > 2 && b[2] < W - 2 && b[1] > 2 && b[3] < H - 2);
+      const spot = spots.length && (nameRoom.find(id, spots) || (nameRoom.take(spots[0][0]), spots[0]));
+      if (spot) farNotes.push([txt, spot[0], spot[1], spot[2]]);
+    };
+    for (const [x, y, r, day, , , stores, name] of snap.sieges || []) {
+      if (!name) continue;
+      const fx = sx(x) - Math.max(24, r * s) * 0.72, fy = sy(y) - Math.max(24, r * s) * 0.72;
+      nameRoom.take([fx - 4, fy - 24, fx + 18, fy + 3]); // the besiegers' banner (see drawSieges)
+      const px = sx(x), py = sy(y), R = Math.max(26, r * s) + 14, w = 120;
+      add(`siege ${name}`, `Siege of ${name}, day ${day}, stores ${Math.round(stores * 100)}%`, [[px, py - R - 8], [px, py + R], [px, py - R - 30], [px, py + R + 22], [px + R + w, py], [px - R - w, py], [px, py - R - 52], [px, py + R + 44]]);
+    }
+    for (const [ca, cb, goal, , , tx, ty, , , ax, ay] of snap.wars || []) {
+      const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty), at = [];
+      for (const dy of [0, -20, 20, -40, 40, -60, 60, -80, 80]) for (const dx of [0, -45, 45, -90, 90]) for (const u of [0.5, 0.35, 0.65]) at.push([x1 + (x2 - x1) * u + dx, y1 + (y2 - y1) * u + dy]);
+      at.sort((p, q) => Math.hypot(p[0] - (x1 + x2) / 2, p[1] - (y1 + y2) / 2) - Math.hypot(q[0] - (x1 + x2) / 2, q[1] - (y1 + y2) / 2));
+      // far off only who fights whom: the bar over the map says what for
+      add(`war ${ca} ${cb}`, `⚔ ${(snap.clans[ca - 1] || {}).name} against ${(snap.clans[cb - 1] || {}).name}${world ? '' : `, ${AIM_LABEL[goal]}`}`, at);
+    }
+    ctx.restore();
+  }
+  function drawNotes() {
+    ctx.save();
+    ctx.font = '600 11.5px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    for (const [txt, b, x, y] of farNotes) {
+      ctx.fillStyle = 'rgba(78,18,12,0.9)';
+      ctx.strokeStyle = '#d0573c';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(b[0] + 0.5, b[1] + 0.5, b[2] - b[0] - 1, b[3] - b[1] - 1, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ffe4d2';
+      ctx.fillText(txt, x, y + 4);
     }
     ctx.restore();
   }
 
-  let labelBoxes = [], nameBoxes = [];
+  let nameBoxes = [];
   let tradeLabels = [];
   function drawTradeLabels() {
     ctx.save();
@@ -9258,95 +9238,140 @@ const TribeMap = (() => {
       if (labelHit(b)) continue;
       labelBoxes.push(b);
       ctx.globalAlpha = a;
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      ctx.fillText(txt, lx + 1, ly - 5);
-      ctx.fillStyle = '#f6d27a';
-      ctx.fillText(txt, lx, ly - 6);
+      FarArt.write(ctx, txt, lx, ly - 6, '#f6d27a', 2.6);
     }
     ctx.restore();
     tradeLabels = [];
   }
-  // where the world map's legend sits (see drawClanNames), so no name is written under it
   // the peoples the map names: those with a place on known land (all of them, in a world from before own maps)
   const metClans = () => {
     const on = new Set(snap.settlements.filter((t) => t.pop && onMap(t.x, t.y)).map((t) => t.clan));
     return snap.clans.filter((c) => c.pop > 0 && on.has(c.id));
   };
+  // where the world map's legend sits (see drawLegend), so no name is written under it
   function legendBox() {
     const n = metClans().length, rows = Math.min(n, LEGEND_MAX);
     return [W - 246, 4, W - 4, 36 + rows * 18];
   }
-  const labelHit = (b) => labelBoxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
-  // each people's name in spaced capitals over its lands, moved off the place names, and left out
-  // (the legend still has it) where there is no room
-  function drawClanNames(s, alpha) {
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 13px Segoe UI, sans-serif';
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '2px';
-    ctx.lineJoin = 'round';
-    const list = metClans().sort((a, b) => b.pop - a.pop);
-    for (const c of list) {
+  const labelHit = (b) => !nameRoom.free(b);
+  // Each people's name in spaced capitals across its lands, following their lie, clear of its places and of other
+  // names. Worked out when the lands or the view change and kept fixed to the ground in between; left out (the
+  // list in the corner still has it) where there is no room.
+  let peopleNames = [], peopleKey = '', nameSpots = [];
+  const PEOPLE_FONT = (z) => `700 ${z}px Georgia, 'Times New Roman', serif`;
+  // the boxes a name on an arc takes up, a few letters to a box
+  function arcBoxes(x, y, ang, bend, wide, size) {
+    const out = [], n = Math.max(3, Math.ceil(wide / (size * 2.2))), ca = Math.cos(ang), sa = Math.sin(ang);
+    for (let k = 0; k < n; k++) {
+      const u = (k + 0.5) / n - 0.5, lx = u * wide, ly = bend * wide * (u * u - 1 / 12), hw = wide / n / 2 + 2, hh = size * 0.6 + Math.abs(sa) * hw;
+      const cx = x + lx * ca - ly * sa, cy = y + lx * sa + ly * ca;
+      out.push([cx - hw, cy - hh, cx + hw, cy + hh]);
+    }
+    return out;
+  }
+  // a people's painted emblem stands before the first letter of its name, on the same bend
+  function badgeSpot(x, y, ang, bend, wide, size) {
+    const lx = -wide / 2 - size * 0.95, ly = bend * wide * ((lx / wide) ** 2 - 1 / 12), ca = Math.cos(ang), sa = Math.sin(ang);
+    return [x + lx * ca - ly * sa, y + lx * sa + ly * ca, size * 0.62];
+  }
+  const badgeBox = ([x, y, r]) => [x - r - 2, y - r - 2, x + r + 2, y + r + 2];
+  function planPeople(s) {
+    const key = [landsVer, Math.round(Math.log(s) * 40), Math.round((cam.x * s) / 40), Math.round((cam.y * s) / 40), W, H, panels.length, snap.season, metClans().length].join('|');
+    if (key === peopleKey) return;
+    peopleKey = key;
+    const was = new Map(peopleNames.map((p) => [p.c.id, p])), BEND = 0.2;
+    peopleNames = [];
+    const placed = [];
+    for (const c of metClans().sort((a, b) => b.pop - a.pop)) {
       const sts = snap.settlements.filter((t) => t.clan === c.id && t.pop && onMap(t.x, t.y));
       if (!sts.length) continue;
-      const x = sx(sts.reduce((n, t) => n + t.x, 0) / sts.length), y = sy(sts.reduce((n, t) => n + t.y, 0) / sts.length);
-      const name = c.name.toUpperCase(), signs = c.rule ? (c.rule.faith ? 1 : 0) + (c.rule.child ? 1 : 0) + (c.rule.coin && c.rule.coin !== 'good' ? 1 : 0) : 0;
-      const tw = ctx.measureText(name).width + 4 + signs * 15;
-      let spot = null;
-      for (const [dx, dy] of [[0, 26], [0, -34], [0, 44], [0, -50], [tw * 0.6, 8], [-tw * 0.6, 8], [0, 62], [0, -66]]) {
-        const b = [x + dx - tw / 2, y + dy - 9, x + dx + tw / 2, y + dy + 9];
-        if (b[0] > 4 && b[2] < W - 4 && b[1] > 4 && b[3] < H - 4 && !labelHit(b)) {
-          spot = [x + dx, y + dy, b];
-          break;
-        }
+      const mx = sts.reduce((n, t) => n + t.x, 0) / sts.length, my = sts.reduce((n, t) => n + t.y, 0) / sts.length;
+      let xx = 0, xy = 0, yy = 0;
+      for (const t of sts) {
+        xx += (t.x - mx) ** 2;
+        xy += (t.x - mx) * (t.y - my);
+        yy += (t.y - my) ** 2;
       }
-      if (!spot) continue;
-      labelBoxes.push(spot[2]);
-      const nx = spot[0] - (signs * 15) / 2;
-      if (c.art) CultureArt.badge(ctx, c.art, nx - (tw - signs * 15) / 2 - 10, spot[1] - 1, 8.5);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(12,12,10,0.7)';
-      ctx.strokeText(name, nx, spot[1]);
-      ctx.fillStyle = c.color;
-      ctx.fillText(name, nx, spot[1]);
-      // after the name: its faith, a child on the seat, bad coin
-      if (signs) {
-        ctx.save();
-        drawRuleSigns(c.rule, nx + (tw - signs * 15) / 2 + 1, spot[1], 6);
-        ctx.restore();
+      // the way the land runs, never steeper than reads easily
+      const lie = sts.length > 1 ? 0.5 * Math.atan2(2 * xy, xx - yy) : 0, ang = Math.abs(lie) < 0.9 ? Math.max(-0.4, Math.min(0.4, lie)) : 0;
+      const reach = (Math.sqrt(xx / sts.length) * 2.4 + radiusOf(sts[0]) * 1.6) * s, name = c.name.toUpperCase();
+      let best = null;
+      for (const size of [22, 18, 15, 12.5]) {
+        ctx.font = PEOPLE_FONT(size);
+        const gap = size * 0.24, wide = FarArt.arcWide(ctx, name, gap);
+        if (size > 12.5 && wide > reach) continue;
+        for (const a of ang ? [ang, 0] : [0]) for (let j = -5; j <= 5; j++) for (let i = -4; i <= 4; i++) {
+          const x = sx(mx) + i * 20, y = sy(my) + j * 15, bs = arcBoxes(x, y, a, BEND, wide, size);
+          if (c.art) bs.push(badgeBox(badgeSpot(x, y, a, BEND, wide, size)));
+          let cost = Math.hypot(i * 20, j * 15) + (a === ang ? 0 : 12);
+          if (best && cost >= best.cost) continue;
+          if (bs.some((b) => b[0] < 4 || b[1] < 4 || b[2] > W - 4 || b[3] > H - 4 || !nameRoom.free(b) || placed.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]))) continue;
+          for (const q of nameSpots) if (bs.some((b) => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1])) cost += 30;
+          if (best && cost >= best.cost) continue;
+          // over its own land rather than a neighbour's
+          for (const b of bs) {
+            const o = lands ? lands.owner((((b[0] + b[2]) / 2 - W / 2) / s) + cam.x, (((b[1] + b[3]) / 2 - H / 2) / s) + cam.y) : 0;
+            cost += (o === c.id ? 0 : o ? 90 : 25) / bs.length;
+          }
+          const p = was.get(c.id);
+          if (p && Math.hypot(sx(p.x) - x, sy(p.y) - y) < 24) cost -= 15; // stay where it was if that is nearly as good
+          if (!best || cost < best.cost) best = { cost, c, name, x: (x - W / 2) / s + cam.x, y: (y - H / 2) / s + cam.y, ang: a, size, gap, wide, bs };
+        }
+        if (best) break;
+      }
+      if (!best) continue;
+      placed.push(...best.bs);
+      peopleNames.push(best);
+    }
+  }
+  function drawClanNames(s, alpha) {
+    planPeople(s);
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.95;
+    const now = new Map(snap.clans.map((c) => [c.id, c]));
+    for (const p of peopleNames) {
+      const c = now.get(p.c.id), x = sx(p.x), y = sy(p.y);
+      if (!c || !c.pop) continue;
+      ctx.font = PEOPLE_FONT(p.size);
+      FarArt.stampArc(ctx, p.name, x, y, p.ang, 0.2, p.gap, WarArt.mix(c.color, '#ffffff', 0.3), Math.max(2.6, p.size * 0.2), p.wide, p.size, dpr);
+      for (const b of arcBoxes(x, y, p.ang, 0.2, p.wide, p.size)) nameRoom.take(b);
+      if (c.art) {
+        const spot = badgeSpot(x, y, p.ang, 0.2, p.wide, p.size);
+        CultureArt.badge(ctx, c.art, ...spot);
+        nameRoom.take(badgeBox(spot));
       }
     }
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
-    ctx.textBaseline = 'alphabetic';
-    // legend
+    ctx.restore();
+  }
+  // the peoples of the world in the corner, the greatest first, with the signs of how each is ruled
+  function drawLegend(alpha) {
     const all = metClans().sort((a, b) => b.pop - a.pop);
     const live = all.length > LEGEND_MAX ? all.slice(0, LEGEND_MAX - 1) : all, more = all.slice(live.length);
-    ctx.textAlign = 'left';
-    ctx.globalAlpha = alpha * 0.92;
-    ctx.fillStyle = 'rgba(21,19,15,0.85)';
-    ctx.fillRect(W - 240, 10, 230, 26 + (live.length + (more.length ? 1 : 0)) * 18);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(31,27,22,0.88)';
+    ctx.strokeStyle = 'rgba(255,236,200,0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(W - 239.5, 10.5, 229, 28 + (live.length + (more.length ? 1 : 0)) * 18, 10);
+    ctx.fill();
+    ctx.stroke();
     ctx.textAlign = 'left';
     ctx.font = '600 11px Segoe UI, sans-serif';
     ctx.fillStyle = '#9d9282';
-    ctx.fillText('TRIBE GROUPS', W - 230, 27);
+    ctx.fillText('PEOPLES', W - 228, 28);
     live.forEach((c, k) => {
-      ctx.fillStyle = c.color;
-      ctx.fillRect(W - 230, 37 + k * 18, 10, 10);
-      if (c.art) CultureArt.emblem(ctx, c.art.m, W - 225, 42 + k * 18, 4.4, '#1c1814');
+      const y = 46 + k * 18;
+      FarArt.shield(ctx, W - 221, y - 4, 13, WarArt.arms(c.id, c.color));
       ctx.fillStyle = '#ece4d6';
-      ctx.font = '12px Segoe UI, sans-serif';
-      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 214, 46 + k * 18);
-      if (c.rule) {
-        ctx.save();
-        drawRuleSigns(c.rule, W - 58, 42 + k * 18, 5.5);
-        ctx.restore();
-      }
+      ctx.font = `${c.id === snap.mainClan ? '700' : '400'} 12px Segoe UI, sans-serif`;
+      ctx.fillText(`${c.name} · ${c.pop} in ${c.settlements}`, W - 208, y);
+      if (c.rule) drawRuleSigns(c.rule, W - 58, y - 4, 5.5);
     });
     if (more.length) {
       ctx.fillStyle = '#9d9282';
-      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 214, 46 + live.length * 18);
+      ctx.font = '400 12px Segoe UI, sans-serif';
+      ctx.fillText(`+ ${more.length} more · ${more.reduce((n, c) => n + c.pop, 0)} people`, W - 208, 46 + live.length * 18);
     }
     ctx.restore();
   }
@@ -10115,6 +10140,7 @@ const TribeMap = (() => {
       cam.y += (p.y - cam.y) * 0.15;
     } else if (follow !== null) follow = null;
     const s = cam.s;
+    stepSky(dt);
     landBudget = 2; // landings laid out or painted afresh, a couple a frame
     routeBudget = 1; // ways worked out for new trade routes, at most one a frame
 
@@ -10224,13 +10250,24 @@ const TribeMap = (() => {
       drawWalls(s, t, false);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
+      for (const [id, x, y] of snap.meets || []) drawFire({ id: -id, x, y, fire: true }, s, t, snap.night); // a fire two bands share for a night
     } else if (far < 1) {
       ctx.globalAlpha = 1 - far;
       for (const b of snap.buildings) if (b.built) {
         const big = b.kind !== 'hut';
         ctx.fillStyle = big ? (CIVIC_COL[b.kind] || '#d8c8a0') : STYLE_COL[b.style] || '#8b6a3e';
         const z = Math.max(big ? 2.5 : 1.5, s * (big ? 1.4 : 0.8));
-        ctx.fillRect(sx(b.x + 0.5) - z / 2, sy(b.y + 0.5) - z / 2, z, z);
+        // a little roof: its shadow, the side in the light and the side away from it
+        const long = h(b.id, 402) < 0.5, x = sx(b.x + 0.5) - z / 2, y = sy(b.y + 0.5) - z * 0.4, w = long ? z : z * 0.8, d = long ? z * 0.8 : z, col = ctx.fillStyle;
+        ctx.fillStyle = 'rgba(20,14,8,0.4)';
+        ctx.fillRect(x + z * 0.12, y + z * 0.16, w, d);
+        ctx.fillStyle = col;
+        ctx.fillRect(x, y, w, d);
+        ctx.fillStyle = 'rgba(20,12,6,0.34)';
+        if (long) ctx.fillRect(x, y + d / 2, w, d / 2);
+        else ctx.fillRect(x + w / 2, y, w / 2, d);
+        ctx.fillStyle = `rgba(255,246,226,${0.22 + 0.55 * snowNow})`;
+        ctx.fillRect(x, y, long ? w : w / 2, long ? d / 2 : d);
       }
       ctx.globalAlpha = 1;
     }
@@ -10286,7 +10323,7 @@ const TribeMap = (() => {
         drawColumns(s, t, a);
         drawScouts(s, t, a);
         drawSky(s, t);
-        if (far > 0) drawClanNames(s, far);
+        if (far > 0) drawLegend(far);
         drawTradeLabels();
       };
     } else drawAfter = null;
@@ -10437,9 +10474,9 @@ const TribeMap = (() => {
     drawSky(s, t);
 
     // falling snow and rain (on the GPU when it is on)
-    if (!glOn && (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5))) {
+    if (!glOn && sky.snow > 0.02) {
       // falling snow
-      const n = snap.weather === 'harsh' ? flakes.length : flakes.length * 0.45;
+      const n = flakes.length * sky.snow;
       ctx.fillStyle = 'rgba(255,255,255,0.8)';
       for (let k = 0; k < n; k++) {
         const d = flakes[k];
@@ -10449,11 +10486,11 @@ const TribeMap = (() => {
         ctx.fillRect(x, y, d.w > 3 ? 2 : 1.5, d.w > 3 ? 2 : 1.5);
       }
     }
-    if (!glOn && (snap.rain || snap.weather === 'flood')) {
+    if (!glOn && sky.rain > 0.02) {
       ctx.strokeStyle = 'rgba(180,210,255,0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (const d of rain) {
+      for (const d of rain.slice(0, Math.ceil(rain.length * sky.rain))) {
         d.y += d.v * dt;
         if (d.y > 1) d.y -= 1;
         const x = d.x * W, y = d.y * H;
@@ -10590,6 +10627,7 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
       buildTerrain();
+      sky = null;
       groundVer++;
       glWater();
       wearLvl = wearList = lanes = null;
@@ -10597,14 +10635,19 @@ const TribeMap = (() => {
       waysSnap = null;
       oldWayC.clear();
       if (w.wear) setWear(w.wear);
-      erodeCanvas = null;
+      wornFar = wornLvl = null;
+      wornAny = false;
+      wornSquares.clear();
+      wornFarDirty.clear();
+      erodeList = [];
       if (w.erode) setErode(w.erode);
       glGround();
       seenGrid = null;
       fogKey = '';
       if (w.seen) setSeen(w.seen);
       over = null;
-      terr = null;
+      terr = reachWob = null;
+      peopleKey = '';
       routes.clear();
       routeCost = null;
       landings.clear();

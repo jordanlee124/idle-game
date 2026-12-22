@@ -2,10 +2,12 @@
 // takes that picture each frame and finishes it on the graphics card: night lit by real firelight (the light
 // falls on the ground and the houses rather than a glow laid over them), moving water with glints of sun,
 // the shadows of clouds drifting over the land, golden-hour warmth and a light colour grade.
-// Labels, clouds over unknown land and weather are drawn above this, in a second 2D canvas, so they stay crisp.
+// Rain, snow, fog, wind and lightning are weather-gl.js, called from here.
+// Labels and clouds over unknown land are drawn above this, in a second 2D canvas, so they stay crisp.
 // If WebGL is missing or anything fails, the map falls back to the plain 2D picture.
 const MapGL = (() => {
   let app = null, mesh = null, shader = null, worldTex = null, lightTex = null, waterTex = null, waterCanvas = null, shoreTex = null, shoreCanvas = null;
+  let weather = null; // WeatherGL: rain, snow, fog, wind, lightning, smoke and sparks
   let ok = false, failed = false;
 
   const vertex = `#version 300 es
@@ -39,6 +41,7 @@ uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
 uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
 uniform vec4 uMood2; // vignette, night ambient (how dark the unlit land gets), glint strength, winter
 uniform vec4 uMoon;  // where the moonlight comes from (x, y), its strength (0 by day), the strength of the glow (bloom)
+uniform vec4 uAir;   // wind strength, how far it has blown (tiles), lightning, how wet the ground is
 
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
@@ -128,9 +131,9 @@ void main() {
     float g = land.g * clamp((s - 4.0) / 6.0, 0.0, 1.0);
     if (g > 0.0) {
       vec2 wdir = vec2(1.0, 0.35);
-      float gust = fbm(world * 0.07 - wdir * t * 0.12);
-      float stir = noise(world * 1.6 - wdir * t * 1.3);
-      col *= 1.0 + ((gust - 0.5) * 0.16 + (stir - 0.5) * 0.05 * (1.0 + land.b)) * g * uMood2.z;
+      float gust = fbm(world * 0.07 - wdir * uAir.y * 0.07);
+      float stir = noise(world * 1.6 - wdir * uAir.y * 0.8);
+      col *= 1.0 + ((gust - 0.5) * 0.16 + (stir - 0.5) * 0.05 * (1.0 + land.b)) * g * (0.6 + uAir.x);
     }
   }
   // up close, the ground itself: grass blades, clods and pebbles in bare earth, grain in the sand, drifted snow.
@@ -188,7 +191,6 @@ uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
 uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
 uniform vec4 uMood2; // vignette, night ambient (how dark the unlit land gets), glint strength, winter
-uniform vec4 uWeather; // rain (0..1), falling snow (0..1)
 uniform vec4 uMoon;  // where the moonlight comes from (x, y), its strength (0 by day), the strength of the glow (bloom)
 
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -303,7 +305,7 @@ vec3 litScene(vec4 sc, vec2 uv, float clouds) {
 }
 `;
 
-  const postFrag = postHead + `
+  const postFrag = postHead + WeatherGL.glsl + `
 uniform sampler2D uBloom;  // the glow, a quarter of the screen's size
 uniform sampler2D uBloom2; // and wider, an eighth
 void main() {
@@ -314,13 +316,8 @@ void main() {
   vec3 b = texture(uBloom, vUV).rgb + texture(uBloom2, vUV).rgb * 0.8;
   col += b * uMoon.w * (1.0 - min(col, 1.0) * 0.6);
 
-  float day = 1.0 - uMood.x;
-  // under rain the light goes grey and cool; in falling snow a pale haze lies over the land
-  if (uWeather.x > 0.0) {
-    float wl = dot(col, vec3(0.299, 0.587, 0.114));
-    col = mix(col, wl * vec3(0.86, 0.93, 1.06), 0.3 * uWeather.x) * (1.0 - 0.13 * uWeather.x);
-  }
-  if (uWeather.y > 0.0) col = mix(col, vec3(0.8, 0.84, 0.92) * (0.35 + 0.65 * day), 0.07 * uWeather.y);
+  // rain, snow, fog, wet ground and lightning (weather-gl.js)
+  col = weatherOver(col, texture(uTexture, vUV).rgb, vUV);
 
   // a light grade: a touch more colour and depth (a little less contrast in the golden hour)
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
@@ -371,7 +368,7 @@ void main() {
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
   let maskTex = null;
-  let atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, trees = [];
+  let woodsTex = null, atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, shadeRT = [], shadeMesh = null, shadeBlur = [], trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
   // the close-up ground's relief, drawn once: small tiling height maps (bright high, dark low), one material a channel.
@@ -472,13 +469,13 @@ void main() {
         ea.fill();
       });
     }
-    // sand: a fine grain, faint ripples laid by the wind, a few pebbles
-    const s1 = tnoise(8, rnd), s2 = tnoise(4, rnd);
+    // sand: a fine grain, faint ripples laid by the wind that come and go, a few pebbles
+    const s1 = tnoise(8, rnd), s2 = tnoise(4, rnd), s3 = tnoise(3, rnd);
     const sa = grayCanvas((i) => {
       const x = i % DN, y = (i / DN) | 0;
-      return (rnd() - 0.5) * 34 + s1[i] * 10 + Math.sin(((y + x * 0.25) / DN) * Math.PI * 2 * 22 + s2[i] * 3) * 8;
+      return (rnd() - 0.5) * 34 + s1[i] * 10 + Math.sin(((y + x * 0.25) / DN) * Math.PI * 2 * 20 + s2[i] * 7) * Math.max(0, s3[i] * 9 + 1.5);
     });
-    for (let k = 0; k < 40; k++) {
+    for (let k = 0; k < 12; k++) {
       const x = rnd() * DN, y = rnd() * DN, r = 0.8 + rnd() * 1.3, v = 200 + rnd() * 40;
       wrapped(x, y, r + 1, (px, py) => {
         sa.fillStyle = grey(v);
@@ -539,39 +536,90 @@ void main() {
   float tall = smoothstep(0.53, 0.56, m / 6.0); // over walls, towers and the great halls hardly a leaf is left
   finalColor = c * (1.0 - 0.62 * under) * (1.0 - 0.8 * tall);
 }`;
+  // Where the sun's shadows fall, worked out once a frame into a picture of its own (shadeRT), then smoothed along
+  // and across (shadeBlurFrag), so no edge shows the steps it was found with: red is how deep the shadow is, green
+  // how far it fell to get there (of HMAX), blue the height of what it fell on (of HMAX).
+  const HMAX = 1.4; // tiles; the same as MASK_H in tribe-map.js
+  const shadeFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uMask;    // alpha: height, 1 = HMAX tiles
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uShade; // which way shadows fall (tiles across per tile of height), shadow strength, edge light strength
+const float HMAX = ${HMAX};
+float hAt(vec2 uv) { return textureLod(uMask, uv, 0.0).a * HMAX; }
+void main() {
+  float here = hAt(vUV);
+  vec2 sv = uShade.xy * 1.7;
+  sv *= min(1.0, 1.6 / max(length(sv), 1e-4)); // long low-sun shadows capped, so the steps along them stay small
+  vec2 px = sv * uCam.z; // pixels the shadow moves for each tile of height
+  // in shadow if something along the line towards the sun stands taller than the distance to it allows; the steps
+  // lie closest together near at hand, where the edge is sharpest, and there are more of them the closer the view
+  float n = clamp(ceil(length(px) * HMAX / 1.5), 16.0, 44.0);
+  float sh = 0.0, far = 0.0;
+  for (float k = 1.0; k <= n; k += 1.0) {
+    float f = k / n, d = f * (0.4 + 0.6 * f) * HMAX;
+    float m = hAt(vUV - px * d / uView.xy);
+    // the shadow lightens toward its far end
+    float v = smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * d / HMAX);
+    if (v > sh) {
+      sh = v;
+      far = d / HMAX;
+    }
+  }
+  finalColor = vec4(sh, far, here / HMAX, 1.0);
+}`;
+  // one direction of the smoothing: a shadow is crisp at the foot of what casts it and softer the farther it falls,
+  // and it never runs from the ground onto a roof beside it (only places of about the same height are mixed)
+  const shadeBlurFrag = `#version 300 es
+precision highp float;
+in vec2 vUV;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+uniform vec4 uCam;
+uniform vec4 uView;
+uniform vec4 uDir; // across (1, 0) or down (0, 1)
+float soft(float far) { return max(1.2, uCam.z * (0.02 + 0.065 * far)); } // pixels
+void main() {
+  vec4 c = texture(uTexture, vUV);
+  float rc = c.r > 0.0 ? soft(c.g) : 0.0, reach = soft(1.0);
+  float w = 1.0;
+  vec2 sum = c.rg, far = vec2(c.g * c.r, c.r);
+  for (float k = 1.0; k <= 6.0; k += 1.0) {
+    float off = reach * pow(k / 6.0, 1.5); // closer together near the middle
+    float gap = reach * 1.5 * sqrt(k / 6.0) / 6.0; // each stands for the stretch around it
+    vec2 o = uDir.xy * off / uView.xy;
+    for (float side = -1.0; side <= 1.0; side += 2.0) {
+      vec4 t = texture(uTexture, vUV + o * side);
+      float r = max(rc, t.r > 0.0 ? soft(t.g) : 0.0);
+      if (r <= 0.0) continue;
+      float a = exp(-2.0 * off * off / (r * r)) * max(gap, 0.01) * (1.0 - smoothstep(0.02, 0.09, abs(t.b - c.b)));
+      sum.r += t.r * a;
+      far += vec2(t.g * t.r, t.r) * a;
+      w += a;
+    }
+  }
+  finalColor = vec4(sum.r / w, far.y > 0.0 ? far.x / far.y : 0.0, c.b, 1.0);
+}`;
   const objFrag = `#version 300 es
 precision highp float;
 in vec2 vUV;
 out vec4 finalColor;
 uniform sampler2D uTexture; // the objects picture (premultiplied)
 uniform sampler2D uMask;    // alpha: height, 1 = HMAX tiles
+uniform sampler2D uShadeT;  // red: the shadows, smoothed
 uniform vec4 uCam;
 uniform vec4 uView;
 uniform vec4 uSun;   // towards the sun (x, y), elevation, strength
 uniform vec4 uShade; // which way shadows fall (tiles across per tile of height), shadow strength, edge light strength
-const float HMAX = ${1.4};
+const float HMAX = ${HMAX};
 float hAt(vec2 uv) { return texture(uMask, uv).a * HMAX; }
 void main() {
   vec4 o = texture(uTexture, vUV);
   float here = hAt(vUV);
-  // in shadow if something along the line towards the sun stands taller than the distance to it allows
-  vec2 px = vec2(0.6 / uView.x, 0.0), py = vec2(0.0, 0.6 / uView.y); // about a pixel of the mask
-  vec2 sv = uShade.xy * 1.7;
-  sv *= min(1.0, 1.6 / max(length(sv), 1e-4)); // long low-sun shadows capped, so the steps along them stay small
-  vec2 per = sv * uCam.z / uView.xy; // uv the shadow moves for each tile of height
-  float sh = 0.0;
-  if (uShade.z > 0.01 && length(per) > 0.0) {
-    // a little jitter between pixels turns the steps between samples into a fine grain, which the blur of the mask hides
-    float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    for (int k = 1; k <= 24; k++) {
-      float d = (float(k) + j) / 24.0 * HMAX;
-      vec2 p = vUV - per * d;
-      float m = (hAt(p) * 2.0 + hAt(p + px) + hAt(p - px) + hAt(p + py) + hAt(p - py)) / 6.0;
-      // the shadow softens toward its far end
-      sh = max(sh, smoothstep(d - 0.14, d + 0.06, m) * smoothstep(here, here + 0.12, m) * (1.0 - 0.45 * float(k) / 24.0));
-    }
-  }
-  sh *= uShade.z;
+  float sh = uShade.z > 0.01 ? texture(uShadeT, vUV).r * uShade.z : 0.0;
   // edge light: the slope of the mask (blurred over a fifth of a tile) against the sun
   float e = 0.2 * uCam.z;
   vec2 dx = vec2(e / uView.x, 0.0), dy = vec2(0.0, e / uView.y);
@@ -579,8 +627,7 @@ void main() {
   float lit = 1.0 - clamp(dot(g, uSun.xy) * 1.6, -1.0, 1.0) * uShade.w * step(0.01, here);
   vec3 rgb = o.rgb * lit * (1.0 - sh * 0.5);
   finalColor = vec4(rgb, o.a + sh * 0.5 * (1.0 - o.a));
-}`;
-  // ---- the ground, built on the graphics card (no picture of the whole screen sent each frame) ----
+}`;  // ---- the ground, built on the graphics card (no picture of the whole screen sent each frame) ----
   // The baked terrain (12 px a tile) is held in 1024 px pieces and sent again only where it changes; the close-up
   // squares are sent once each when painted; the season tints of the far map (drought, autumn, bare woods, snow)
   // are laid over the terrain in one pass, the way the 2D map lays them ('color' blend for autumn and bare).
@@ -595,8 +642,16 @@ uniform sampler2D uBare;
 uniform sampler2D uSnowO;
 uniform vec4 uCam;
 uniform vec4 uView;
+uniform sampler2D uWoods;  // bare winter trees, repeating, premultiplied
+uniform vec4 uWoodsAt;     // x: how many tiles that picture spans (0: none yet)
 uniform vec4 uSeason; // how much: drought, autumn, bare woods, snow
 float lumOf(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float soft(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
 vec3 clipColor(vec3 c) {
   float l = lumOf(c), n = min(min(c.r, c.g), c.b), x = max(max(c.r, c.g), c.b);
   if (n < 0.0) c = l + (c - l) * l / max(l - n, 1e-5);
@@ -622,6 +677,19 @@ void main() {
       c = lay(c, texture(uAutumn, ouv), uSeason.y, true);
       c = lay(c, texture(uBare, ouv), uSeason.z, true);
       c = lay(c, texture(uSnowO, ouv), uSeason.w, false);
+      if (uWoodsAt.x > 0.0) {
+        // Broadleaf woods in winter: the baked trees are in leaf, so lay the forest floor over them (leaf mould, then
+        // snow) and bare trees on that. The wood's edge is ragged, and two pieces of the picture take turns so its
+        // repeat never shows.
+        vec2 wt = world / uWoodsAt.x;
+        vec4 w1 = texture(uWoods, wt), w2 = texture(uWoods, wt.yx * vec2(1.0, -1.0) + 0.37);
+        vec4 w = mix(w1, w2, smoothstep(0.42, 0.58, soft(world * 0.13)));
+        float near = smoothstep(4.0, 11.0, uCam.z), n = mix(0.5, soft(world * 1.9), near); // no speckle far out
+        float in_ = smoothstep(0.12, 0.8, texture(uBare, ouv).a / 0.686 + (n - 0.5) * 0.35) * smoothstep(0.5, 0.95, uSeason.z);
+        vec3 snowy = mix(vec3(0.57, 0.58, 0.58), vec3(0.72, 0.74, 0.74), mix(0.5, soft(world * 0.8), near));
+        vec3 ground = mix(vec3(0.33, 0.30, 0.19), snowy, min(1.0, uSeason.w * 1.2));
+        c = mix(c, vec4(ground * (1.0 - w.a) + w.rgb, 1.0), in_);
+      }
     }
   }
   finalColor = c;
@@ -826,6 +894,8 @@ void main() {
         uMood: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMood2: { value: new Float32Array(4), type: 'vec4<f32>' },
         uWeather: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uAir: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uFront: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMoon: { value: new Float32Array(4), type: 'vec4<f32>' },
         uShade: { value: new Float32Array(4), type: 'vec4<f32>' },
       });
@@ -842,12 +912,19 @@ void main() {
       groundRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       terrBox = new P.Container();
       detailBox = new P.Container();
-      seasonU = new P.UniformGroup({ uSeason: { value: new Float32Array(4), type: 'vec4<f32>' } });
+      seasonU = new P.UniformGroup({ uSeason: { value: new Float32Array(4), type: 'vec4<f32>' }, uWoodsAt: { value: new Float32Array(4), type: 'vec4<f32>' } });
       const blankTex = P.Texture.from(blank());
-      seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, mood, seasonU } }) });
+      seasonMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: seasonFrag }, resources: { uTexture: terrRT.source, uDry: blankTex.source, uAutumn: blankTex.source, uBare: blankTex.source, uSnowO: blankTex.source, uWoods: blankTex.source, mood, seasonU } }) });
       shadowPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: true, color: false } });
       crownPC = new P.ParticleContainer({ dynamicProperties: { position: true, vertex: true, rotation: false, color: false } });
-      objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, mood } }) });
+      // the sun's shadows: found from the height mask into [0], smoothed across into [1] and down into [0] again
+      for (let k = 0; k < 2; k++) shadeRT.push(P.RenderTexture.create({ width: 2, height: 2, resolution: 1 }));
+      shadeMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: shadeFrag }, resources: { uMask: maskTex.source, mood } }) });
+      for (let k = 0; k < 2; k++) {
+        const dir = new P.UniformGroup({ uDir: { value: new Float32Array(k ? [0, 1, 0, 0] : [1, 0, 0, 0]), type: 'vec4<f32>' } });
+        shadeBlur.push(new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: shadeBlurFrag }, resources: { uTexture: shadeRT[k].source, mood, dir } }) }));
+      }
+      objSprite = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: objFrag }, resources: { uTexture: objTex.source, uMask: maskTex.source, uShadeT: shadeRT[0].source, mood } }) });
       objRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       objCopy = new P.Sprite(objTex);
       underCopy = new P.Sprite(P.Texture.EMPTY);
@@ -856,8 +933,8 @@ void main() {
       canopyRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       canopyMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: canopyFrag }, resources: { uTexture: canopyRT.source, uMask: maskTex.source, mood } }) });
       scene.addChild(groundMesh, shadowPC, objSprite, canopyMesh);
-      initFx(P);
-      scene.addChild(smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
+      weather = WeatherGL.create(P);
+      scene.addChild(weather.smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
       sceneRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
       // the glow: the bright parts of the lit scene at a quarter size, blurred across, then down (and on into an
       // eighth size for a wider halo); [0] and [1] a quarter of the screen, [2] and [3] an eighth
@@ -870,9 +947,9 @@ void main() {
         bloomMesh.push(new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: blurFrag }, resources: { uTexture: bloomRT[src].source, dir } }) }));
       }
       // then the light and the grade over the whole scene, and the glow added
-      postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, uLand: landTex.source, uBloom: bloomRT[0].source, uBloom2: bloomRT[3].source, mood } });
+      postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, uLand: landTex.source, uWater: waterTex.source, uMat: matTex.source, uMask: maskTex.source, uCrown: canopyRT.source, uBloom: bloomRT[0].source, uBloom2: bloomRT[3].source, mood } });
       postMesh = new P.Mesh({ geometry: quad(), shader: postShader });
-      app.stage.addChild(postMesh, weatherPC, emberPC); // rain, snow and sparks over the lit scene
+      app.stage.addChild(postMesh, weather.airPC, weather.glowPC); // rain, snow and sparks over the lit scene
       ok = true;
     } catch (e) {
       console.warn('map GPU layer off:', e && e.message);
@@ -908,15 +985,28 @@ void main() {
       old.destroy(true);
     }
   }
-  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint]
+  // the repeating picture of bare winter woods for the far map, `span` tiles across
+  function setWoods(canvas, span) {
+    if (!ok) return;
+    if (woodsTex) woodsTex.destroy(true);
+    woodsTex = window.PIXI.Texture.from(canvas);
+    const src = woodsTex.source;
+    src.autoGenerateMipmaps = true; // zoomed out it melts into an even grey-brown
+    src.style.addressMode = 'repeat';
+    src.style.mipmapFilter = 'linear';
+    src.update();
+    seasonMesh.shader.resources.uWoods = src;
+    seasonU.uniforms.uWoodsAt[0] = span;
+  }
+  // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint, turn]
   function setTrees(list) {
     if (!ok || !cellTex.length) return;
     const P = window.PIXI;
     crownPC.removeParticles();
     shadowPC.removeParticles();
-    trees = list.map(([x, y, rad, cell, ph, sh, tint]) => ({
+    trees = list.map(([x, y, rad, cell, ph, sh, tint, turn]) => ({
       x, y, rad, cell, ph, sh,
-      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint }),
+      crown: new P.Particle({ texture: cellTex[cell] || cellTex[2], anchorX: 0.5, anchorY: 0.5, tint, rotation: turn || 0 }),
       shadow: new P.Particle({ texture: cellTex[sh], anchorX: 0.5, anchorY: 0.5 }),
     }));
     for (let k = 0; k < trees.length; k += 2000) {
@@ -950,10 +1040,7 @@ void main() {
         if (y >= 0) img.data[(y * W + x) * 4 + 2] = Math.min(255, (acc / ((2 * R + 1) * (2 * R + 1))) * 255);
       }
     }
-    wetW = W;
-    wetH = H;
-    wetMap = new Uint8Array(W * H);
-    for (let i = 0; i < W * H; i++) wetMap[i] = wet[i];
+    weather.setWater(W, H, wet);
     for (let i = 0; i < W * H; i++) {
       img.data[i * 4] = wet[i] * 255;
       img.data[i * 4 + 1] = (fish ? fish(i) : 1) * 255;
@@ -1003,306 +1090,6 @@ void main() {
     shoreTex.source.update();
   }
 
-  // ---- weather and particles: rain, splashes, snow, chimney and fire smoke, sparks ----
-  // Every particle lives in a fixed pool, made once; a spent one is just made clear (alpha 0) until it is reused.
-  // Smoke and sparks are kept in world tiles so they stay with the ground; rain and snow fill the screen,
-  // nearer drops and flakes moving more as the view pans.
-  let smokePC = null, weatherPC = null, emberPC = null, wetMap = null, wetW = 0, wetH = 0;
-  let fxRain = 0, fxSnow = 0, fxT = -1, fxCamX = 0, fxCamY = 0;
-  const RAIN_N = 1100, SPLASH_N = 220, SNOW_N = 1000, SMOKE_N = 2500, EMBER_N = 500;
-  const rain = [], splash = [], snow = [], smoke = [], ember = [];
-  let splashAt = 0, splashCur = 0, splashLive = 0, smokeAt = 0, emberAt = 0, rainTint = -1;
-  const PUFF = 64, RING = 64, DOT = 32, STREAK = [8, 64]; // sizes of the pictures in the little atlas
-  function fxAtlas() {
-    const c = document.createElement('canvas');
-    c.width = PUFF + RING + DOT + STREAK[0];
-    c.height = 64;
-    const g = c.getContext('2d');
-    // a soft puff: a few overlapping blobs so it isn't a perfect disc
-    const blob = (x, y, r, a) => {
-      const gr = g.createRadialGradient(x, y, 0, x, y, r);
-      gr.addColorStop(0, `rgba(255,255,255,${a})`);
-      gr.addColorStop(0.55, `rgba(255,255,255,${a * 0.55})`);
-      gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr;
-      g.fillRect(x - r, y - r, r * 2, r * 2);
-    };
-    blob(32, 33, 26, 0.6);
-    blob(24, 27, 15, 0.4);
-    blob(41, 29, 14, 0.38);
-    blob(33, 40, 15, 0.32);
-    // a ring for splashes and ripples
-    g.strokeStyle = 'rgba(255,255,255,0.9)';
-    g.lineWidth = 3;
-    g.beginPath();
-    g.arc(PUFF + 32, 32, 26, 0, Math.PI * 2);
-    g.stroke();
-    g.strokeStyle = 'rgba(255,255,255,0.3)';
-    g.lineWidth = 6;
-    g.stroke();
-    // a soft dot for flakes and sparks
-    {
-      const x = PUFF + RING + 16, gr = g.createRadialGradient(x, 32, 0, x, 32, 14);
-      gr.addColorStop(0, 'rgba(255,255,255,1)');
-      gr.addColorStop(0.4, 'rgba(255,255,255,0.8)');
-      gr.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = gr;
-      g.fillRect(x - 16, 16, 32, 32);
-    }
-    // a rain streak: thin, brightest at its head (the bottom)
-    {
-      const x = PUFF + RING + DOT, gr = g.createLinearGradient(0, 0, 0, 64);
-      gr.addColorStop(0, 'rgba(255,255,255,0)');
-      gr.addColorStop(0.8, 'rgba(255,255,255,0.75)');
-      gr.addColorStop(1, 'rgba(255,255,255,1)');
-      g.fillStyle = gr;
-      g.fillRect(x + 3, 0, 2, 64);
-      g.fillStyle = 'rgba(255,255,255,0.2)';
-      g.fillRect(x + 2, 40, 4, 24);
-    }
-    return c;
-  }
-  function initFx(P) {
-    const src = P.Texture.from(fxAtlas()).source;
-    const tex = (x, w, h) => new P.Texture({ source: src, frame: new P.Rectangle(x, 0, w, h) });
-    const tPuff = tex(0, PUFF, 64), tRing = tex(PUFF, RING, 64), tDot = tex(PUFF + RING, DOT, 64), tStreak = tex(PUFF + RING + DOT, STREAK[0], STREAK[1]);
-    const dyn = { position: true, vertex: true, rotation: true, color: true };
-    smokePC = new P.ParticleContainer({ dynamicProperties: dyn });
-    weatherPC = new P.ParticleContainer({ dynamicProperties: dyn });
-    emberPC = new P.ParticleContainer({ dynamicProperties: dyn });
-    emberPC.blendMode = 'add';
-    const fill = (pool, n, pc, t, ay, f) => {
-      const ps = [];
-      for (let k = 0; k < n; k++) {
-        const p = new P.Particle({ texture: t, anchorX: 0.5, anchorY: ay, alpha: 0 });
-        pool.push(Object.assign({ p, on: false, age: 0, life: 1, x: 0, y: 0, vx: 0, vy: 0, z: 0, r: 0, ph: 0, a: 0 }, f ? f(k) : null));
-        ps.push(p);
-      }
-      pc.addParticle(...ps);
-    };
-    fill(smoke, SMOKE_N, smokePC, tPuff, 0.5);
-    fill(splash, SPLASH_N, weatherPC, tRing, 0.5);
-    fill(rain, RAIN_N, weatherPC, tStreak, 1, () => ({ x: Math.random(), y: Math.random(), z: Math.random() }));
-    // snow in three layers: far (small, slow, nearly with the ground), middle, near (big, quick, moving most when panned)
-    fill(snow, SNOW_N, weatherPC, tDot, 0.5, (k) => ({ x: Math.random(), y: Math.random(), z: (k % 3) / 2 + Math.random() * 0.15, ph: Math.random() * 6.283 }));
-    fill(ember, EMBER_N, emberPC, tDot, 0.5);
-    for (const d of snow) d.p.tint = 0xffffff;
-  }
-  const off = (d) => {
-    if (d.on || d.p.alpha) {
-      d.on = false;
-      d.p.alpha = 0;
-    }
-  };
-  // the next slot in a pool (the oldest is taken over when all are in use)
-  function take(pool, cur) {
-    const n = pool.length;
-    for (let k = 0; k < 8; k++) {
-      const d = pool[(cur + k) % n];
-      if (!d.on) return (cur + k) % n;
-    }
-    return cur % n;
-  }
-  // o.fx: emitters [x, y (tiles), kind (0 town fire, 1 home, 2 forge or kiln, 3 a building burning), rate], o.fxN of them
-  function stepFx(o) {
-    const t = o.time, dt = fxT < 0 ? 0 : Math.max(0, Math.min(0.1, t - fxT));
-    fxT = t;
-    const s = o.s, W = o.W, H = o.H, cx = W / 2 - o.camX * s, cy = H / 2 - o.camY * s, wind = o.wind || 0.35;
-    let pdx = (o.camX - fxCamX) * s, pdy = (o.camY - fxCamY) * s; // how far the view panned, in pixels
-    fxCamX = o.camX;
-    fxCamY = o.camY;
-    if (Math.abs(pdx) > W || Math.abs(pdy) > H) pdx = pdy = 0;
-    const close = !!o.close;
-    const night = o.dark || 0;
-    // rain and snow come and go over a second or two, and darken the light with them
-    const rainTo = close ? o.rain || 0 : 0, snowTo = close ? o.snow || 0 : 0;
-    fxRain += Math.max(-dt * 0.7, Math.min(dt * 0.7, rainTo - fxRain));
-    fxSnow += Math.max(-dt * 0.7, Math.min(dt * 0.7, snowTo - fxSnow));
-    const slant = 0.12 + wind * 0.28; // sideways for each pixel down, downwind
-    // rain: streaks, the near ones longer, quicker and brighter
-    const area = (W * H) / (1200 * 900);
-    const nRain = Math.min(RAIN_N, Math.round(RAIN_N * fxRain * area));
-    weatherPC.visible = nRain > 0 || fxSnow > 0.01 || splashLive > 0;
-    const tint = night > 0.5 ? 0x9fb4d8 : 0xc8dcf5, retint = tint !== rainTint;
-    rainTint = tint;
-    const ang = -Math.atan(slant), dim = 1 - night * 0.55;
-    for (let k = 0; k < RAIN_N; k++) {
-      const d = rain[k];
-      if (k >= nRain) {
-        off(d);
-        continue;
-      }
-      const fresh = !d.on;
-      d.on = true;
-      const v = (1.1 + d.z * 1.1) * H; // pixels a second
-      const par = 1 + d.z * 0.35;
-      let x = d.x * W + v * slant * dt - pdx * par, y = d.y * H + v * dt - pdy * par;
-      x = ((x % (W + 40)) + W + 40) % (W + 40);
-      y = ((y % (H + 40)) + H + 40) % (H + 40);
-      d.x = x / W;
-      d.y = y / H;
-      const p = d.p;
-      p.x = x - 20;
-      p.y = y - 20;
-      p.rotation = ang;
-      p.scaleX = 0.5 + d.z * 0.5;
-      p.scaleY = (9 + d.z * 20) / STREAK[1];
-      p.alpha = (0.16 + d.z * 0.34) * dim * Math.min(1, fxRain * 1.5);
-      if (retint || fresh) p.tint = tint;
-    }
-    // splashes: little rings on the ground, wider slower ripples on water (up close only)
-    if (fxRain > 0.05 && s >= 8) {
-      splashAt += dt * fxRain * 260 * area;
-      while (splashAt >= 1) {
-        splashAt -= 1;
-        splashCur = take(splash, splashCur + 1);
-        const d = splash[splashCur];
-        const px = Math.random() * W, py = Math.random() * H;
-        const wx = (px - cx) / s, wy = (py - cy) / s;
-        const wi = (wy | 0) * wetW + (wx | 0);
-        const water = wetMap && wx >= 0 && wy >= 0 && wx < wetW && wy < wetH && wetMap[wi];
-        d.on = true;
-        d.x = wx;
-        d.y = wy;
-        d.age = 0;
-        d.life = water ? 0.9 + Math.random() * 0.4 : 0.28 + Math.random() * 0.12;
-        d.r = water ? 0.45 + Math.random() * 0.3 : 0.16 + Math.random() * 0.08;
-        d.a = water ? 0.55 : 0.7;
-      }
-    } else splashAt = 0;
-    splashLive = 0;
-    for (const d of splash) {
-      if (!d.on) continue;
-      splashLive++;
-      d.age += dt;
-      if (d.age >= d.life) {
-        off(d);
-        continue;
-      }
-      const f = d.age / d.life, r = Math.max(2.5, d.r * s) * (0.25 + 0.75 * Math.sqrt(f));
-      const p = d.p;
-      p.x = cx + d.x * s;
-      p.y = cy + d.y * s;
-      p.scaleX = r / 26;
-      p.scaleY = (r / 26) * 0.7;
-      p.alpha = d.a * (1 - f) * (1 - f) * dim;
-      p.tint = 0xdbe8f5;
-    }
-    // snow: flakes drifting down and fluttering, in three layers that move apart when the view pans
-    const nSnow = Math.min(SNOW_N, Math.round(SNOW_N * fxSnow * area));
-    const harsh = (o.snow || 0) > 0.8;
-    for (let k = 0; k < SNOW_N; k++) {
-      const d = snow[k];
-      if (k >= nSnow) {
-        off(d);
-        continue;
-      }
-      d.on = true;
-      const z = d.z, v = (16 + z * 34) * (harsh ? 1.7 : 1), par = 0.75 + z * 0.6;
-      const side = (harsh ? 60 : 14) * wind * (0.5 + z);
-      let x = d.x * W + side * dt - pdx * par, y = d.y * H + v * dt - pdy * par;
-      x = ((x % (W + 20)) + W + 20) % (W + 20);
-      y = ((y % (H + 20)) + H + 20) % (H + 20);
-      d.x = x / W;
-      d.y = y / H;
-      const flut = Math.sin(t * (0.9 + z * 0.8) + d.ph) * (6 + z * 10) + Math.sin(t * 2.3 + d.ph * 3) * 2;
-      const p = d.p;
-      p.x = x - 10 + flut;
-      p.y = y - 10;
-      const sz = 1.3 + z * z * 3.2;
-      p.scaleX = p.scaleY = sz / 12;
-      p.alpha = (0.45 + z * 0.45) * (1 - night * 0.45) * Math.min(1, fxSnow * 1.5);
-    }
-    // smoke and sparks from the emitters on screen
-    const fx = o.fx, n = close ? o.fxN || 0 : 0;
-    for (let e = 0; e < n; e++) {
-      const ex = fx[e * 4], ey = fx[e * 4 + 1], kind = fx[e * 4 + 2], rate = fx[e * 4 + 3];
-      let m = rate * dt;
-      if (kind === 0 || kind === 3) {
-        // sparks from the fire, best seen at night
-        let me = (kind === 3 ? 24 : 14 * night) * dt;
-        while (me > 0) {
-          if (Math.random() < me) {
-            emberAt = take(ember, emberAt + 1);
-            const d = ember[emberAt];
-            d.on = true;
-            d.age = 0;
-            d.life = 0.8 + Math.random() * 1.6;
-            d.x = ex + (Math.random() - 0.5) * (kind === 3 ? 0.9 : 0.5);
-            d.y = ey + (Math.random() - 0.5) * 0.3 - (kind === 3 ? 0.4 : 0.1);
-            d.vx = (Math.random() - 0.5) * 0.6;
-            d.vy = -(0.9 + Math.random() * 1.4);
-            d.ph = Math.random() * 6.283;
-            d.r = 0.05 + Math.random() * 0.06;
-            d.p.tint = Math.random() < 0.3 ? 0xffe6a0 : Math.random() < 0.6 ? 0xffa040 : 0xff6a20;
-          }
-          me -= 1;
-        }
-      }
-      while (m > 0) {
-        if (Math.random() < m) {
-          smokeAt = take(smoke, smokeAt + 1);
-          const d = smoke[smokeAt];
-          d.on = true;
-          d.age = 0;
-          const big = kind === 3 ? 1.6 : kind === 0 ? 1.15 : kind === 2 ? 0.85 : 0.7;
-          d.life = (3.6 + Math.random() * 2.2) * (kind === 3 ? 1.3 : 1);
-          d.x = ex + (Math.random() - 0.5) * 0.15 * big;
-          d.y = ey + (Math.random() - 0.5) * 0.1;
-          d.r = big * (0.3 + Math.random() * 0.12);
-          d.vx = (Math.random() - 0.5) * 0.12;
-          d.vy = -(0.35 + Math.random() * 0.2) * (kind === 3 ? 1.5 : 1);
-          d.ph = Math.random() * 6.283;
-          d.a = kind === 3 ? 0.8 : kind === 1 ? 0.6 : 0.7;
-          d.p.tint = kind === 3 ? 0x3a3532 : kind === 2 ? 0x6a6662 : kind === 0 ? 0x9a958e : 0xa4a4ae;
-        }
-        m -= 1;
-      }
-    }
-    let anySmoke = false;
-    for (const d of smoke) {
-      if (!d.on) continue;
-      d.age += dt;
-      if (d.age >= d.life) {
-        off(d);
-        continue;
-      }
-      anySmoke = true;
-      const f = d.age / d.life;
-      // rising and slowing, leaning over downwind as it climbs
-      d.x += (d.vx + wind * (0.15 + f * 0.75)) * dt;
-      d.y += d.vy * (1 - f * 0.6) * dt;
-      d.vx *= 1 - dt * 0.5;
-      const p = d.p, sz = d.r * (1 + f * 2.8) * s;
-      p.x = cx + (d.x + Math.sin(t * 0.7 + d.ph) * 0.08 * f) * s;
-      p.y = cy + d.y * s;
-      p.scaleX = p.scaleY = sz / 30;
-      p.rotation = d.ph + d.age * 0.25;
-      p.alpha = d.a * Math.min(1, f * 8) * (1 - f) * (1 - f * 0.4);
-    }
-    smokePC.visible = anySmoke;
-    let anyEmber = false;
-    for (const d of ember) {
-      if (!d.on) continue;
-      d.age += dt;
-      if (d.age >= d.life || !close) {
-        off(d);
-        continue;
-      }
-      anyEmber = true;
-      const f = d.age / d.life;
-      d.x += (d.vx + wind * 0.4 * f + Math.sin(t * 5 + d.ph) * 0.35) * dt;
-      d.y += d.vy * dt;
-      d.vy *= 1 - dt * 0.6;
-      const p = d.p, sz = Math.max(1.8, d.r * s) * (1 - f * 0.5);
-      p.x = cx + d.x * s;
-      p.y = cy + d.y * s;
-      p.scaleX = p.scaleY = sz / 12;
-      p.alpha = (1 - f) * (0.6 + 0.4 * Math.sin(t * 17 + d.ph * 5)) * (0.45 + 0.55 * night);
-    }
-    emberPC.visible = anyEmber;
-  }
-
   let lastW = 0, lastH = 0, lastR = 0;
   let groundW = 0, groundH = 0;
   function present(o) {
@@ -1316,6 +1103,7 @@ void main() {
         groundRT.resize(o.W, o.H, r);
         objRT.resize(o.W, o.H, r);
         canopyRT.resize(o.W, o.H, r);
+        for (const t of shadeRT) t.resize(o.W, o.H, 1); // as fine as the height mask; finer would only cost more
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
         bloomRT[0].resize(qw, qh, 1);
@@ -1362,12 +1150,15 @@ void main() {
       groundMesh.scale.set(o.W, o.H);
       postMesh.scale.set(o.W, o.H);
       objSprite.scale.set(o.W, o.H);
+      shadeMesh.scale.set(o.W, o.H);
+      for (const m of shadeBlur) m.scale.set(o.W, o.H);
       if (o.maskCanvas) {
         maskTex.source.resize(o.maskCanvas.width, o.maskCanvas.height);
         maskTex.source.update();
       }
-      // the trees: each crown sways a little in the wind; its shadow falls away from the sun
-      const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s, t = o.time;
+      weather.step(o, trees);
+      // the trees: each crown sways in the wind and leans before the gusts; its shadow falls away from the sun
+      const s = o.s, cx = o.W / 2 - o.camX * s, cy = o.H / 2 - o.camY * s;
       const on = o.trees && trees.length;
       crownPC.visible = shadowPC.visible = canopyMesh.visible = !!on;
       canopyMesh.scale.set(o.W, o.H);
@@ -1376,8 +1167,8 @@ void main() {
         const [sdx, sdy] = o.sun, slen = Math.hypot(sdx, sdy), sang = Math.atan2(sdy, sdx);
         shadowPC.alpha = o.shadowA;
         for (const tr of trees) {
-          const sc = tr.rad * s * k, w = o.wind;
-          const sway = Math.sin(t * (1.3 + w) + tr.ph) * 0.5 + Math.sin(t * (2.1 + w) + tr.ph * 1.7) * 0.25;
+          const sc = tr.rad * s * k, w = weather.gustAt(tr.x, tr.y);
+          const sway = Math.sin(weather.swayA + tr.ph) * 0.5 + Math.sin(weather.swayB + tr.ph * 1.7) * 0.25 + w * w * 1.4;
           const px = cx + tr.x * s, py = cy + tr.y * s;
           tr.crown.x = px + sway * tr.rad * s * 0.05 * (0.5 + w);
           tr.crown.y = py + sway * tr.rad * s * 0.02 * (0.5 + w);
@@ -1406,9 +1197,7 @@ void main() {
       u.uMood2[1] = o.ambient;
       u.uMood2[2] = o.glint;
       u.uMood2[3] = o.winter || 0;
-      stepFx(o);
-      u.uWeather[0] = fxRain;
-      u.uWeather[1] = fxSnow;
+      weather.uniforms(u, on);
       u.uSun[0] = o.light[0];
       u.uSun[1] = o.light[1];
       u.uSun[2] = o.light[2];
@@ -1429,6 +1218,11 @@ void main() {
       if (picsOn) picsOnGPU(o);
       if (canopyMesh.visible) app.renderer.render({ container: crownPC, target: canopyRT, clear: true });
       if (o.gpuGround) groundOnGPU(o, o.gpuGround); // after the uniforms, so the season pass sees this frame's camera
+      if (u.uShade[2] > 0.01) {
+        app.renderer.render({ container: shadeMesh, target: shadeRT[0], clear: true });
+        app.renderer.render({ container: shadeBlur[0], target: shadeRT[1], clear: true });
+        app.renderer.render({ container: shadeBlur[1], target: shadeRT[0], clear: true });
+      }
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
       app.renderer.render({ container: bloomMesh[0], target: bloomRT[1], clear: true });
@@ -1445,5 +1239,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, present, get on() { return ok; } };
+  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, setWoods, present, get on() { return ok; } };
 })();
