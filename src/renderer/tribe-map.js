@@ -330,7 +330,7 @@ const TribeMap = (() => {
   }
   function drawTree(c, x, y, i, r, P = TPX) {
     const [tx, ty, tr, conifer] = treeShape(x, y, i, r), cx = tx * P, cy = ty * P, rad = tr * P;
-    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, i);
+    if (gs && !conifer && gs.bare >= 0.5) return drawBareTree(c, cx, cy, rad, BARE0 + ((h(i, 66) * BARE_N) | 0) * 131);
     c.fillStyle = 'rgba(10,25,10,0.32)';
     c.beginPath();
     c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
@@ -588,6 +588,7 @@ const TribeMap = (() => {
   // The limbs of a bare tree seen from above, as line pieces [x0, y0, x1, y1] sorted by how far out they are (0 the
   // great limbs .. 4 the twigs), for a crown of radius 1. They leave the trunk unevenly, bend, and fork into ever
   // finer wood until they reach a ragged edge, so neighbouring crowns lace into each other.
+  const BARE_N = 16, BARE0 = 7001; // how many shapes of bare tree a wood is made of, and the first one's number
   const limbSets = new Map();
   function limbsOf(i, fine) {
     const key = i * 8 + fine;
@@ -5520,7 +5521,6 @@ const TribeMap = (() => {
   // ---- trees on the GPU: pictures for each kind in the season, one sprite per tree up close ----
   const TCELL = 128, TR0 = 44; // a cell's size, and a crown's radius in it
   const LEAF0 = 18; // the first broadleaf cell
-  const BARE_N = 16; // bare winter trees
   let treeAtlasSK = null, treeMode = 'summer', treeKey = '', treeAtlasVer = 0;
   function treeAtlas() {
     const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
@@ -5568,14 +5568,14 @@ const TribeMap = (() => {
       for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(LEAF0 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
     } else {
       for (let k = 0; k < BARE_N; k++) {
-        drawBareTree(g, ...at(LEAF0 + k), TR0, 7001 + k * 131, false);
+        drawBareTree(g, ...at(LEAF0 + k), TR0, BARE0 + k * 131, false);
         // the limbs' own thin shadow on the snow
         g.lineCap = 'round';
         g.strokeStyle = 'rgba(38,50,76,0.34)';
-        strokeLimbs(g, ...at(LEAF0 + BARE_N + k), TR0, limbsOf(7001 + k * 131, 4), 0, 3, (d) => TR0 * LIMB_W[d] * 1.25);
+        strokeLimbs(g, ...at(LEAF0 + BARE_N + k), TR0, limbsOf(BARE0 + k * 131, 4), 0, 3, (d) => TR0 * LIMB_W[d] * 1.25);
         g.lineCap = 'butt';
       }
-      woodsPicture(c, at);
+      if (!woodsMade) woodsPicture(c, at); // once is enough: from afar the snow on the boughs hardly shows
     }
     gs = was;
     MapGL.setTreeAtlas(c, TCELL, n);
@@ -5584,6 +5584,7 @@ const TribeMap = (() => {
   // A piece of bare winter wood that repeats without a seam, WOODS_T tiles across, put together from the same trees
   // as the close view: the GPU lays it over the broadleaf woods of the far map, whose baked trees are in leaf
   const WOODS_T = 32, WOODS_P = 24;
+  let woodsMade = false;
   function woodsPicture(atlas, at) {
     const n = WOODS_T * WOODS_P, c = document.createElement('canvas');
     c.width = c.height = n;
@@ -5600,6 +5601,7 @@ const TribeMap = (() => {
         }
       }
     MapGL.setWoods(c, WOODS_T);
+    woodsMade = true;
   }
   function treeCell(x, y, i, conifer) {
     const shape = (h(i, 66) * 4) | 0;
