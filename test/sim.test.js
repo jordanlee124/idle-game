@@ -356,7 +356,7 @@ test('milestones are reached and dated, and the summary of a time away compares 
   const a = S.awaySummary(s, b);
   assert.strictEqual(a.days, 20);
   assert.strictEqual(a.before.pop, b.pop);
-  assert.ok(a.after.pop > 0 && a.deaths.born >= 0 && Array.isArray(a.mine) && Array.isArray(a.world) && a.next.length === 3);
+  assert.ok(a.after.pop > 0 && a.deaths.born >= 0 && Array.isArray(a.mine) && Array.isArray(a.world) && a.next.length >= 3 && a.next.length <= 4);
   // a world begun before milestones counts what it had without telling it as news
   const old = S.newTribe(T0, 7);
   run(old, 480 * 30);
@@ -365,6 +365,46 @@ test('milestones are reached and dated, and the summary of a time away compares 
   run(old, 480);
   assert.ok(Object.values(old.miles).every((t) => t === -1));
   assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
+});
+
+test('milestones tell a great fall and the way back, and only watch the world', () => {
+  const s = S.newTribe(T0, 42);
+  run(s, 480 * 3);
+  const v = S.milesView(s);
+  assert.ok(v.next.every((g) => g.f >= 0 && g.f < 1 && g.group && g.say), 'every goal ahead says how far along it is');
+  assert.ok(!v.next.some((g) => g.id === 'peace25' || g.id === 'comeback1'), 'no peace before a war, no way back without a fall');
+  // looking at milestones never draws on the world's luck
+  const rng = s.rng;
+  S.milesView(s);
+  S.milesAhead(s);
+  assert.strictEqual(s.rng, rng);
+  // they once stood four times as many: a fall under way
+  const now = S.ownPop(s);
+  s.mileWatch = { top: now * 4, low: now * 4, back: 0 };
+  s.mileWatch.top = Math.max(20, now * 4);
+  run(s, 480);
+  assert.ok(s.mileWatch.fell > 0);
+  assert.match(S.milesView(s).next.find((g) => g.id === 'comeback1').how, /fell to/);
+  s.mileWatch.top = 1; // as many again
+  run(s, 480);
+  assert.ok(s.miles.comeback1 > 0);
+  assert.ok(s.mileRec.comeback1.pop > 0, 'the day it was reached is kept');
+});
+
+test('goals added later are counted quietly in an older world, the first ones still told', () => {
+  const s = S.newTribe(T0, 42);
+  run(s, 480 * 60);
+  const had = Object.keys(s.miles);
+  // the same world as a version from before the later goals would have kept it
+  for (const k of had) if (/^(born|oldest|techs|reign|holy)/.test(k)) delete s.miles[k];
+  const later = had.filter((k) => !s.miles[k]);
+  assert.ok(later.length > 0);
+  delete s.milesN;
+  delete s.mileWatch;
+  const t0 = s.tick;
+  run(s, 480);
+  for (const k of later) assert.strictEqual(s.miles[k], -1);
+  assert.ok(!s.log.some((e) => e.tick > t0 && e.kind === 'mile' && /lives|ideas|one place/.test(e.text)));
 });
 
 // a world with one people of singers, stepped a year at a time through the culture code alone
