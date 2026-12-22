@@ -6079,7 +6079,10 @@ const TribeMap = (() => {
           }, x, y, Math.max(cw, rh) + 2);
         }
     }
-    const pat = { c, pat: null, of: null };
+    // its colour on the whole, for ends that fade into the grass
+    const px = g.getImageData(0, 0, N, N).data, sum = [0, 0, 0];
+    for (let i = 0; i < px.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += px[i + k];
+    const pat = { c, pat: null, of: null, mean: sum.map((v) => v / (px.length / 4)) };
     roadTexC[kind] = pat;
     return pat;
   }
@@ -6094,39 +6097,167 @@ const TribeMap = (() => {
     t.pat.setTransform(world1 ? new DOMMatrix([k, 0, 0, k, 0, 0]) : new DOMMatrix([k * s, 0, 0, k * s, sx(0), sy(0)]));
     return t.pat;
   }
-  // A dirt road or street of width w px along the path already built by mk(): a soft worn shoulder, a ragged
-  // edge, the trodden surface, two wheel ruts and a paler crown between them (a grass strip on country roads).
-  function dirtWay(mk, w, s, grassy) {
-    const fine = s >= 10;
-    const stroke = (style, lw, dash) => {
-      ctx.setLineDash(dash || []);
-      ctx.strokeStyle = style;
-      ctx.lineWidth = lw;
-      mk();
-      ctx.stroke();
-    };
-    stroke('rgba(96,74,46,0.32)', w * 1.22);
-    if (fine) stroke('rgba(128,100,64,0.55)', w * 1.06, [s * 0.11, s * 0.07, s * 0.05, s * 0.13]);
-    stroke(fine ? roadPattern('dirt', s) : 'rgb(166,136,96)', w * 0.96);
-    if (!fine) return ctx.setLineDash([]);
-    // the ruts: a darker band, its middle lifted again (cheaper than laying the earth a second time)
-    stroke('rgba(74,54,32,0.3)', w * 0.7);
-    stroke('rgba(255,236,200,0.2)', w * 0.56);
-    stroke(grassy ? 'rgba(104,128,64,0.35)' : 'rgba(255,238,205,0.08)', w * (grassy ? 0.16 : 0.3));
-    ctx.setLineDash([]);
+  // ---------- streets, squares and roads up close ----------
+  // Their shapes come from ways.js. They are laid down layer by layer, all of them together (every shoulder,
+  // then every edge, then every surface), so where one opens into another there is no edge between them.
+  let builtWays = { ways: [], rounds: [] }, waysKey = '', waysVer = 0;
+  let waysSnap = null;
+  function ensureWays() {
+    if (waysSnap === snap) return builtWays;
+    waysSnap = snap;
+    let k = '';
+    for (const st of snap.settlements) {
+      const r = st.road;
+      if (st.plan && st.pop) {
+        // the tiles built so far and how: laid ones only ever go up a level
+        let sum = 0;
+        for (const v of st.built || []) sum += v % 4;
+        k += `${st.id}:${st.plan.key}|${(st.built || []).length}|${sum}|${st.wall ? st.wall.r.toFixed(1) : ''}`;
+      } else k += st.pop ? Math.min(50, st.pop) >> 2 : '-';
+      if (r && r.pts && r.f > 0) k += `/${r.pts.length}:${r.pts[1]}:${r.len}:${r.f.toFixed(2)}:${r.p.toFixed(2)}`;
+      k += ';';
+    }
+    if (k === waysKey) return builtWays;
+    waysKey = k;
+    waysVer++;
+    builtWays = Ways.build(snap.settlements, wetAt, world.W);
+    return builtWays;
   }
-  // a cobbled way: kerb stones each side, the setts, a shallow gutter down the middle
-  function pavedWay(mk, w, s) {
-    const stroke = (style, lw) => {
-      ctx.strokeStyle = style;
-      ctx.lineWidth = lw;
-      mk();
-      ctx.stroke();
+  // Each layer: how wide it is for its way, what more a square gets round it (tiles), and whether it keeps
+  // clear of the mouths and frayed ends (the wheel ruts).
+  const WAY_LAYERS = {
+    shoulder: [1.2, 0.3], edge: [1.05, 0.1], top: [0.95, 0], rut: [0.7, null, true], crown: [0.52, null, true], grass: [0.17, null, true],
+    bank: [1.2, 0.3], packed: [0.92, 0.05],
+  };
+  const wayPathC = new Map();
+  // One path for a layer of everything in view that is built to level lv (0: either) and passes `want`
+  function wayPath(name, lv, s, group) {
+    const pad = 3, x0 = cam.x - W / 2 / s - pad, x1 = cam.x + W / 2 / s + pad, y0 = cam.y - H / 2 / s - pad, y1 = cam.y + H / 2 / s + pad;
+    // (taken by 12-tile steps of the view, so a pan doesn't build it afresh every frame)
+    const q = 12, X0 = Math.floor(x0 / q) * q, X1 = Math.ceil(x1 / q) * q, Y0 = Math.floor(y0 / q) * q, Y1 = Math.ceil(y1 / q) * q;
+    const key = `${name}|${lv}|${group}`, at = `${waysVer}|${X0},${X1},${Y0},${Y1}`, hit = wayPathC.get(key);
+    if (hit && hit.at === at) return hit.path;
+    const path = new Path2D(), [k, more, trim] = WAY_LAYERS[name];
+    let any = false;
+    for (const w of builtWays.ways) {
+      if ((lv && w.lv !== lv) || w.x1 < X0 || w.x0 > X1 || w.y1 < Y0 || w.y0 > Y1) continue;
+      if ((group === 'road' && !w.road) || (group === 'town' && w.road) || (name === 'grass' && !w.grassy)) continue;
+      Ways.ribbon(path, w, k, trim);
+      any = true;
+    }
+    if (more !== null)
+      for (const r of builtWays.rounds) {
+        if ((lv && r.lv !== lv) || r.x + 4 < X0 || r.x - 4 > X1 || r.y + 4 < Y0 || r.y - 4 > Y1) continue;
+        if ((group === 'road' && r.square) || (group === 'town' && !r.square)) continue;
+        if (r.square && lv === 2) Ways.disc(path, r.x, r.y, r.r + more);
+        else Ways.patch(path, r.x, r.y, r.r + more * (r.square ? 1 : 0.6), r.seed || Math.round(r.x * 97 + r.y), r.square ? 0.025 : 0.17);
+        any = true;
+      }
+    const out = any ? path : null;
+    wayPathC.set(key, { at, path: out });
+    return out;
+  }
+  // group: 'road' (between places), 'town' (streets and squares) or '' for both together
+  function drawWays(s, alpha, group) {
+    if (alpha <= 0) return;
+    ensureWays();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    const fine = s >= 10, lay = (name, lv, style) => {
+      const p = wayPath(name, lv, s, group);
+      if (!p) return;
+      ctx.fillStyle = style;
+      ctx.fill(p);
     };
-    stroke('rgba(70,62,52,0.4)', w * 1.16);
-    stroke('#6a6356', w * 1.02);
-    stroke(s >= 10 ? roadPattern('setts', s) : '#aaa290', w * 0.9);
-    if (s >= 10) stroke('rgba(40,34,28,0.22)', Math.max(1, w * 0.06));
+    drawTails(s, group);
+    // earth: a soft worn shoulder, a ragged edge, the trodden surface, two wheel ruts and a paler crown
+    // between them (a grass strip down country roads)
+    lay('shoulder', 1, 'rgba(96,74,46,0.32)');
+    lay('edge', 1, 'rgba(128,100,64,0.5)');
+    lay('top', 1, fine ? roadPattern('dirt', s, true) : 'rgb(166,136,96)');
+    if (fine) {
+      lay('rut', 1, 'rgba(74,54,32,0.3)');
+      lay('crown', 1, 'rgba(255,236,200,0.2)');
+      lay('grass', 1, 'rgba(104,128,64,0.35)');
+    }
+    // paving: kerb stones each side and the setts
+    lay('shoulder', 2, 'rgba(70,62,52,0.4)');
+    lay('edge', 2, '#6a6356');
+    lay('top', 2, fine ? roadPattern('setts', s, true) : '#aaa290');
+    if (snowNow > 0.02) {
+      // snow: banked up white along the sides, packed and greyer where feet and carts go, and two ruts
+      // churned to brown slush
+      const a = Math.min(1, snowNow * 1.15);
+      lay('bank', 0, `rgba(246,248,252,${0.85 * a})`);
+      lay('packed', 0, `rgba(212,214,216,${0.72 * a})`);
+      if (fine) {
+        lay('rut', 0, `rgba(128,108,84,${0.5 * a})`);
+        lay('crown', 0, `rgba(214,214,212,${0.66 * a})`);
+      }
+    }
+    ctx.restore();
+  }
+  // where a street or a road has been built no further, its last stretch fades into the grass
+  let tailC = { ver: -1, list: [] };
+  function drawTails(s, group) {
+    if (tailC.ver !== waysVer) {
+      tailC = { ver: waysVer, list: [] };
+      for (const w of builtWays.ways)
+        for (const t of Ways.tails(w)) {
+          const paths = [1.2, 1.05, 0.95, 0.7, 0.52].map((k) => {
+            const p = new Path2D();
+            Ways.ribbon(p, t, k);
+            return p;
+          });
+          tailC.list.push({ t, paths });
+        }
+    }
+    const x0 = cam.x - W / 2 / s - 3, x1 = cam.x + W / 2 / s + 3, y0 = cam.y - H / 2 / s - 3, y1 = cam.y + H / 2 / s + 3, a = Math.min(1, snowNow * 1.15);
+    const blend = (rgb, to, k) => rgb.map((v, i) => Math.round(mix(v, to[i], k))).join(',');
+    for (const { t, paths } of tailC.list) {
+      const [ax, ay] = t.from, [bx, by] = t.to;
+      if (ax < x0 || ax > x1 || ay < y0 || ay > y1 || (group === 'road' && !t.road) || (group === 'town' && t.road)) continue;
+      const looks = [[[96, 74, 46], 0.32, [246, 248, 252]], [[128, 100, 64], 0.5, [230, 232, 236]], [roadTexture('dirt').mean, 1, [204, 206, 208]]];
+      if (s >= 10) looks.push([[74, 54, 32], 0.3, [128, 108, 84]], [[255, 236, 200], 0.2, [214, 214, 212]]);
+      looks.forEach(([rgb, al, snow], i) => {
+        const g = ctx.createLinearGradient(ax, ay, bx, by), c = blend(rgb, snow, i > 2 ? a : 0.96 * a), o = i > 2 ? mix(al, i === 3 ? 0.5 : 0.66, a) : Math.max(al, 0.8 * a);
+        for (const [u, k] of [[0, 1], [0.25, 0.86], [0.5, 0.55], [0.75, 0.22], [1, 0]]) g.addColorStop(u, `rgba(${c},${o * k})`);
+        ctx.fillStyle = g;
+        ctx.fill(paths[i]);
+      });
+    }
+  }
+  // a road nobody keeps up any more, fading into the grass: in pieces where houses were built on it
+  const oldWayC = new Map();
+  function drawOldRoad(st, fade, runs, s) {
+    const r = st.oldRoad;
+    let hit = oldWayC.get(st.id);
+    if (!hit || hit.pts !== r.pts.length || hit.len !== r.len || hit.runs !== runs || hit.f !== r.f) {
+      hit = { pts: r.pts.length, len: r.len, runs, f: r.f, edge: new Path2D(), top: new Path2D(), rut: new Path2D() };
+      const line = Ways.resample(r.pts), L = Ways.lineEnd(line);
+      for (const [a, b] of runs || [[0, 1]]) {
+        const from = a * L, to = Math.min(b, Math.max(r.f, r.p || 0)) * L, part = line.filter((p) => p[2] >= from && p[2] <= to);
+        if (part.length < 5) continue;
+        const w = { line: part.map((p) => [p[0], p[1], p[2] - part[0][2]]), hw: Ways.ROAD_HW, a: { k: 'fray' }, b: { k: 'fray' }, seed: st.id * 7919, rough: 0.2 };
+        Ways.ribbon(hit.edge, w, 1.2);
+        Ways.ribbon(hit.top, w, 0.9);
+        Ways.ribbon(hit.rut, w, 0.3, true);
+      }
+      oldWayC.set(st.id, hit);
+    }
+    ctx.save();
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    ctx.globalAlpha = fade * (1 - 0.7 * snowNow);
+    ctx.fillStyle = 'rgba(96,74,46,0.32)';
+    ctx.fill(hit.edge);
+    ctx.fillStyle = s >= 10 ? roadPattern('dirt', s, true) : 'rgb(166,136,96)';
+    ctx.fill(hit.top);
+    ctx.fillStyle = 'rgba(104,128,64,0.4)';
+    ctx.fill(hit.rut);
+    ctx.restore();
   }
 
   function drawRoads(s, alpha) {
@@ -6136,11 +6267,16 @@ const TribeMap = (() => {
     ctx.lineCap = 'round';
     const roads = [];
     for (const st of snap.settlements) {
-      if (st.oldRoad) roads.push([st.oldRoad, st.oldRoad.a * 0.8, fit.snap === snap && fit.oldRuns ? fit.oldRuns.get(st.id) : null]); // no longer kept up: fading into the grass
+      if (st.oldRoad) roads.push([st.oldRoad, st.oldRoad.a * 0.8, fit.snap === snap && fit.oldRuns ? fit.oldRuns.get(st.id) : null, st]); // no longer kept up: fading into the grass
       if (st.road) roads.push([st.road, 1, null]);
     }
-    for (const [r, fade, runs] of roads) {
+    for (const [r, fade, runs, old] of roads) {
       if (!r || !r.pts) continue; // only water between them: no road
+      if (s >= 6) {
+        // up close the roads in use are drawn with the streets (see drawWays)
+        if (old) drawOldRoad(old, alpha * fade, runs, s);
+        continue;
+      }
       ctx.globalAlpha = alpha * fade;
       // the route goes round the water; built from this settlement toward its parent:
       // paved, then dirt, then only a footpath
@@ -6172,17 +6308,10 @@ const TribeMap = (() => {
       };
       // the stretch not yet built is only drawn where feet have worn it (see drawLanes)
       for (const [a, b] of runs || [[0, 1]]) {
-        if (s < 6) {
-          seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
-          seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
-          seg(a, Math.min(b, r.p), Math.max(2.4, s * 0.5), '#6a6458');
-          seg(a, Math.min(b, r.p), Math.max(1.4, s * 0.34), '#bdb6a4');
-          continue;
-        }
-        // up close: a rutted dirt road with grass down the middle, and cobbles where it is paved
-        const da = Math.max(a, r.p), db = Math.min(b, r.f);
-        if (db > da) dirtWay(() => along(da, db), s * 0.5, s, true);
-        if (Math.min(b, r.p) > a) pavedWay(() => along(a, Math.min(b, r.p)), s * 0.46, s);
+        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1.6, s * 0.5), 'rgba(110,86,56,0.75)');
+        seg(Math.max(a, r.p), Math.min(b, r.f), Math.max(1, s * 0.32), 'rgba(176,140,96,0.85)');
+        seg(a, Math.min(b, r.p), Math.max(2.4, s * 0.5), '#6a6458');
+        seg(a, Math.min(b, r.p), Math.max(1.4, s * 0.34), '#bdb6a4');
       }
       ctx.setLineDash([]);
     }
@@ -6507,81 +6636,50 @@ const TribeMap = (() => {
       path(runs.filter((r) => !r.lv));
       ctx.stroke();
       ctx.setLineDash([]);
-      for (const lv of [1, 2]) {
-        for (const wide of [false, true]) {
-          const list = runs.filter((r) => r.lv === lv && r.wide === wide);
-          if (!list.length) continue;
-          const k = STREET_HW[wide ? 1 : 0] * 2; // streets about as wide as a house front, main streets a little more
-          if (s >= 6) {
-            if (lv === 1) dirtWay(() => path(list), s * 0.86 * k, s, false);
-            else pavedWay(() => path(list), s * 0.86 * k, s);
-          } else {
-            ctx.strokeStyle = LOOK[lv][0];
-            ctx.lineWidth = Math.max(1.5, s * 1.0 * k);
-            path(list);
-            ctx.stroke();
-            ctx.strokeStyle = LOOK[lv][1];
-            ctx.lineWidth = Math.max(1, s * 0.8 * k);
-            path(list);
-            ctx.stroke();
-          }
-          if (snowNow > 0.02) {
-            // snow on the street: banked up white along the sides, packed and greyer where feet and carts go,
-            // two ruts churned to brown slush, and the setts or earth showing through here and there
-            const sw = s * 0.86 * k, a = Math.min(1, snowNow * 1.15);
-            const st2 = (style, lw) => {
-              ctx.strokeStyle = style;
-              ctx.lineWidth = lw;
+      const sqLv = runs.square;
+      if (s < 6) {
+        // from further off: every edge first, then every surface, so the streets run into each other
+        for (const part of [0, 1])
+          for (const lv of [1, 2]) {
+            ctx.strokeStyle = LOOK[lv][part];
+            for (const wide of [false, true]) {
+              const list = runs.filter((r) => r.lv === lv && r.wide === wide);
+              if (!list.length) continue;
+              ctx.lineWidth = Math.max(part ? 1 : 1.5, s * (part ? 0.8 : 1) * STREET_HW[wide ? 1 : 0] * 2);
               path(list);
               ctx.stroke();
-            };
-            if (s >= 6) {
-              st2(`rgba(246,248,252,${0.85 * a})`, sw * 1.18);
-              st2(`rgba(212,214,216,${0.72 * a})`, sw * 0.92);
-              st2(`rgba(128,108,84,${0.5 * a})`, sw * 0.64);
-              st2(`rgba(214,214,212,${0.66 * a})`, sw * 0.5);
-              if (s >= 14) {
-                // slush down the middle where hooves go, broken up
-                ctx.setLineDash([s * 0.6, s * 0.35, s * 0.25, s * 0.5]);
-                st2(`rgba(150,132,110,${0.28 * a})`, sw * 0.16);
-                ctx.setLineDash([]);
-              }
-            } else {
-              st2(`rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`, Math.max(1, s * 0.8 * k));
             }
+            if (sqLv === lv) circle(x, y, s * (pl.sq + (part ? 0 : 0.2)), LOOK[lv][part]);
           }
+        if (snowNow > 0.02) {
+          ctx.strokeStyle = `rgba(206,204,200,${Math.min(0.75, snowNow * 0.85)})`;
+          ctx.lineWidth = Math.max(1, s * 0.75);
+          path(runs.filter((r) => r.lv));
+          ctx.stroke();
+          if (sqLv) circle(x, y, s * pl.sq, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
         }
       }
-      // the square
-      const sqLv = runs.square;
+      // the square (its ground is laid with the streets, see drawWays)
       if (sqLv && s >= 6) {
-        // the square: trodden earth worn darker toward the middle, or setts laid in rings, with a kerb
         const R0 = s * pl.sq;
-        circle(x, y, R0 + s * 0.3, sqLv === 2 ? 'rgba(70,62,52,0.4)' : 'rgba(96,74,46,0.3)');
-        circle(x, y, R0 + s * 0.1, sqLv === 2 ? '#6a6356' : 'rgba(128,100,64,0.6)');
-        circle(x, y, R0, roadPattern(sqLv === 2 ? 'setts' : 'dirt', s));
+        // trodden earth worn darker toward the middle
         if (sqLv === 1) {
           const g = ctx.createRadialGradient(x, y, 0, x, y, R0);
           g.addColorStop(0, 'rgba(70,50,30,0.16)');
           g.addColorStop(0.7, 'rgba(70,50,30,0.04)');
-          g.addColorStop(1, 'rgba(70,50,30,0.12)');
+          g.addColorStop(1, 'rgba(70,50,30,0)');
           circle(x, y, R0, g);
         }
         if (snowNow > 0.02) {
-          // the square under snow: drifted white round the edge, trodden grey and slushy toward the fire
+          // the square under snow: trodden grey and slushy toward the fire
           const a = Math.min(1, snowNow * 1.15);
-          const g = ctx.createRadialGradient(x, y, 0, x, y, R0 + s * 0.3);
+          const g = ctx.createRadialGradient(x, y, 0, x, y, R0);
           g.addColorStop(0, `rgba(150,134,114,${0.6 * a})`);
-          g.addColorStop(0.3, `rgba(196,194,190,${0.7 * a})`);
-          g.addColorStop(0.8, `rgba(220,222,226,${0.78 * a})`);
-          g.addColorStop(1, `rgba(244,246,250,${0.9 * a})`);
-          circle(x, y, R0 + s * 0.3, g);
+          g.addColorStop(0.35, `rgba(190,186,180,${0.4 * a})`);
+          g.addColorStop(1, 'rgba(212,214,216,0)');
+          circle(x, y, R0, g);
         }
-      } else if (sqLv) {
-        circle(x, y, s * (pl.sq + 0.2), LOOK[sqLv][0]);
-        circle(x, y, s * pl.sq, LOOK[sqLv][1]);
-        if (snowNow > 0.02) circle(x, y, s * pl.sq, `rgba(206,204,200,${Math.min(0.7, snowNow * 0.8)})`);
-      } else {
+      } else if (!sqLv) {
         ctx.strokeStyle = 'rgba(96,74,46,0.6)';
         ctx.lineWidth = Math.max(1, s * 0.1);
         ctx.setLineDash([Math.max(2, s * 0.35), Math.max(2, s * 0.45)]);
@@ -6668,87 +6766,45 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // footpaths: worn into the ground by people walking the same way again and again.
-  // The sim sends each worn tile with a level 1-4; neighbouring worn tiles join into a track,
-  // wider and barer the more it is used. Built once per update as world-space paths.
-  let wearLvl = null, wearPaths = null, wearPads = null;
+  // footpaths: worn into the ground by people walking the same way again and again. The sim sends each worn
+  // tile with a level 1-4; ways.js joins them into tracks, wider and barer the more they are used, and
+  // carries their ends on to the road, square, fire or door they lead to.
+  let wearLvl = null, wearList = null, wearVer = 0, lanes = null;
   function setWear(list) {
     if (!world) return;
-    const WW = world.W, HH = world.H;
-    wearLvl = new Uint8Array(WW * HH);
+    wearLvl = new Uint8Array(world.W * world.H);
     for (let k = 0; k < list.length; k += 2) wearLvl[list[k]] = list[k + 1];
+    wearList = list;
+    wearVer++;
     glMatDirty = true;
     groundVer++;
-    const lv = (x, y) => (x < 0 || y < 0 || x >= WW || y >= HH ? 0 : wearLvl[y * WW + x]);
-    // which worn tiles a track runs between: side by side, or corner to corner where it doesn't
-    // already turn through a side tile
-    const n = list.length / 2, at = new Map(), nb = [], pts = [];
-    for (let k = 0; k < n; k++) at.set(list[k * 2], k);
-    for (let k = 0; k < n; k++) {
-      const i = list[k * 2], x = i % WW, y = Math.floor(i / WW), out = [];
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-        if (!lv(x + dx, y + dy)) continue;
-        if (dx && dy && (lv(x + dx, y) || lv(x, y + dy))) continue;
-        out.push(at.get((y + dy) * WW + x + dx));
-      }
-      nb.push(out);
-      pts.push([x + 0.5, y + 0.5]);
+  }
+  function ensureLanes() {
+    if (!wearList) return null;
+    ensureWays();
+    // new streets and roads move the ends of the paths, but that can wait a few seconds
+    if (lanes && lanes.wear === wearVer && (lanes.ways === waysVer || performance.now() - lanes.at < 4000)) return lanes;
+    const homes = snap.buildings.filter((b) => b.built).map((b) => [b.x + 0.5, b.y + 0.5]);
+    const t = Ways.tracks(wearList, world.W, world.H, builtWays, homes, wetAt);
+    const out = { wear: wearVer, ways: waysVer, at: performance.now(), pads: new Path2D(), rim: new Path2D(), level: [null] };
+    for (const [x, y, r, seed] of t.pads) {
+      Ways.patch(out.pads, x, y, r, seed, 0.12);
+      Ways.patch(out.rim, x, y, r * 1.25, seed + 9, 0.16);
     }
-    // smooth the track points toward their neighbours, so a track crossing the grid at a slant
-    // runs straight instead of in steps, then let each wander a touch
-    let cur = pts;
-    for (let it = 0; it < 3; it++) {
-      cur = cur.map(([px, py], k) => {
-        if (nb[k].length > 2 || !nb[k].length) return [px, py];
-        let ax = px, ay = py;
-        for (const j of nb[k]) {
-          ax += cur[j][0];
-          ay += cur[j][1];
-        }
-        return [ax / (nb[k].length + 1), ay / (nb[k].length + 1)];
-      });
-    }
-    cur = cur.map(([px, py], k) => [px + (h(list[k * 2], 91) - 0.5) * 0.3, py + (h(list[k * 2], 92) - 0.5) * 0.3]);
-    const paths = [null, new Path2D(), new Path2D(), new Path2D(), new Path2D()];
-    const pads = new Path2D(); // trampled patches
-    // ground worn on most sides is a trampled patch, not a track
-    const pad = list.filter((_, k) => k % 2 === 0).map((i) => {
-      const x = i % WW, y = Math.floor(i / WW);
-      let around = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if ((dx || dy) && lv(x + dx, y + dy)) around++;
-      return around >= 5;
-    });
-    for (let k = 0; k < n; k++) {
-      const a = list[k * 2 + 1];
-      const [px, py] = cur[k];
-      if (pad[k]) {
-        // overlapping rounds merge into one patch of bare earth
-        const r = 0.74 + 0.04 * a;
-        pads.moveTo(px + r, py);
-        pads.arc(px, py, r, 0, Math.PI * 2);
+    for (let l = 1; l <= 4; l++) {
+      const edge = new Path2D(), top = new Path2D(), mid = new Path2D();
+      for (const w of t.lines[l]) {
+        Ways.ribbon(edge, w, 1.4);
+        Ways.ribbon(top, w, 1);
+        w.line.forEach((p, i) => (i ? mid.lineTo(p[0], p[1]) : mid.moveTo(p[0], p[1])));
       }
-      const ns = nb[k].filter((j) => !(pad[k] && pad[j])), mid = (j) => [(px + cur[j][0]) / 2, (py + cur[j][1]) / 2];
-      const L = (j) => Math.min(a, list[j * 2 + 1]);
-      if (!ns.length) {
-        if (pad[k]) continue;
-        paths[a].moveTo(px, py);
-        paths[a].lineTo(px + 0.01, py);
-      } else if (ns.length === 2) {
-        // a bend: a smooth curve from one half-way point to the other
-        const [m1, m2] = [mid(ns[0]), mid(ns[1])], p = paths[Math.min(L(ns[0]), L(ns[1]))];
-        p.moveTo(m1[0], m1[1]);
-        p.quadraticCurveTo(px, py, m2[0], m2[1]);
-      } else {
-        // a track's end, or a junction
-        for (const j of ns) {
-          const m = mid(j), p = paths[L(j)];
-          p.moveTo(px, py);
-          p.lineTo(m[0], m[1]);
-        }
+      for (const [x, y, r] of t.forks[l]) {
+        Ways.disc(edge, x, y, r * 1.4);
+        Ways.disc(top, x, y, r);
       }
+      out.level.push({ edge, top, mid });
     }
-    wearPaths = paths;
-    wearPads = pads;
+    return (lanes = out);
   }
   // land that has lost its soil: washed-out, pale and stony, laid over the terrain
   let erodeCanvas = null;
@@ -8633,35 +8689,41 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  const WEAR_W = [0, 0.2, 0.32, 0.48, 0.66]; // track width in tiles by level
-  const WEAR_A = [0, 0.3, 0.45, 0.6, 0.7];
+  const WEAR_W = [0, 0.2, 0.32, 0.48, 0.66]; // track width in tiles by level, from further off
+  // how much each level adds over the ones below it (a track worn to level 3 is laid three times over)
+  const WEAR_ADD = [0, 0.34, 0.26, 0.28, 0.26];
   function drawLanes(s, fade) {
-    if (!wearPaths || fade <= 0) return;
+    const L = fade > 0 && ensureLanes();
+    if (!L) return;
     ctx.save();
     ctx.translate(sx(0), sy(0));
     ctx.scale(s, s);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    const min = 1.2 / s; // never thinner than a pixel or so on screen
     // in snow the tracks are trodden slush, grey-brown, and the trampled patches are packed snow
     const w = Math.min(1, snowNow * 1.2), col = (a, b) => a.map((v, k) => Math.round(mix(v, b[k], w))).join(',');
-    ctx.fillStyle = `rgba(${col([132, 108, 72], [196, 196, 196])},${0.34 * fade})`;
-    ctx.fill(wearPads);
-    for (let l = 1; l <= 4; l++) {
-      ctx.strokeStyle = `rgba(${col([104, 82, 52], [150, 146, 140])},${WEAR_A[l] * 0.6 * fade})`;
-      ctx.lineWidth = Math.max(min, WEAR_W[l] * 1.35);
-      ctx.stroke(wearPaths[l]);
+    ctx.fillStyle = `rgba(${col([132, 108, 72], [196, 196, 196])},${0.15 * fade})`;
+    ctx.fill(L.rim);
+    ctx.fillStyle = `rgba(${col([132, 108, 72], [196, 196, 196])},${0.24 * fade})`;
+    ctx.fill(L.pads);
+    if (s < 9) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let l = 1; l <= 4; l++) {
+        ctx.strokeStyle = `rgba(${col([150, 124, 84], [170, 164, 154])},${WEAR_ADD[l] * fade})`;
+        ctx.lineWidth = Math.max(1 / s, WEAR_W[l]);
+        ctx.stroke(L.level[l].mid);
+      }
+    } else {
+      const tex = w < 0.5 ? roadPattern('dirt', s, true) : null;
+      for (let l = 1; l <= 4; l++) {
+        ctx.fillStyle = `rgba(${col([104, 82, 52], [150, 146, 140])},${WEAR_ADD[l] * 0.6 * fade})`;
+        ctx.fill(L.level[l].edge);
+      }
+      for (let l = 1; l <= 4; l++) {
+        ctx.globalAlpha = Math.min(1, WEAR_ADD[l] * 1.25) * fade;
+        ctx.fillStyle = tex || `rgb(${col([168, 140, 98], [176, 170, 160])})`;
+        ctx.fill(L.level[l].top);
+      }
     }
-    const tex = s >= 10 && w < 0.5 ? roadPattern('dirt', s, true) : null;
-    for (let l = 1; l <= 4; l++) {
-      if (tex) {
-        ctx.globalAlpha = Math.min(1, WEAR_A[l] * 1.25) * fade;
-        ctx.strokeStyle = tex;
-      } else ctx.strokeStyle = `rgba(${col([168, 140, 98], [176, 170, 160])},${WEAR_A[l] * fade})`;
-      ctx.lineWidth = Math.max(min * 0.7, WEAR_W[l]);
-      ctx.stroke(wearPaths[l]);
-    }
-    ctx.globalAlpha = 1;
     ctx.restore();
   }
 
@@ -10240,8 +10302,6 @@ const TribeMap = (() => {
       drawWorldEdge(s);
       if (s >= CLOSE * 0.6) ensureFit();
       drawRoads(s, 1);
-      drawBridges(s);
-      drawTrails(s);
       if (!stillMode) {
         drawFlocks(s, t, far);
         drawWildLand(s, t, a, far);
@@ -10249,7 +10309,15 @@ const TribeMap = (() => {
       drawYurts(s);
       if (s >= CLOSE * 0.6) drawGround(s);
       drawLanes(s, 1 - far * 0.6);
+      // the roads and the streets as one, unless the streets are fading out with distance
+      if (s >= 6 && far <= 0) drawWays(s, 1, '');
+      else if (s >= 6) {
+        drawWays(s, 1, 'road');
+        drawWays(s, 1 - far, 'town');
+      }
       if (far < 1) drawPlans(s, 1 - far);
+      drawBridges(s);
+      drawTrails(s);
       if (s >= CLOSE * 0.6) {
         ensureFit();
         drawCrofts(s);
@@ -10640,7 +10708,10 @@ const TribeMap = (() => {
       buildTerrain();
       groundVer++;
       glWater();
-      wearPaths = null;
+      wearLvl = wearList = lanes = null;
+      waysKey = '';
+      waysSnap = null;
+      oldWayC.clear();
       if (w.wear) setWear(w.wear);
       erodeCanvas = null;
       if (w.erode) setErode(w.erode);
