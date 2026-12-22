@@ -1588,6 +1588,7 @@ const TribeMap = (() => {
   // work clothes by trade: gatherer, hunter, fisher, farmer, herder, forester, builder, toolmaker, healer
   const JOB_CLOTH = [null, '#7c9a4a', '#8a5a3a', '#4a7ab0', '#c9a640', '#e8e2d2', '#3e6a34', '#9a8a78', '#c8702a', '#b48ad8', '#d88a6a', '#a8643a', '#6a6a72', '#e0c070', '#6a4a9a', '#2b2723'];
   const CLOTH = ['#a8553a', '#5a7a9c', '#7c8a4a', '#9a6aa0', '#c49a45', '#4f8a80', '#b0705a'];
+  const KID_CLOTH = ['#d9694a', '#5f93c4', '#a2b84e', '#c07cc0', '#e6b84c', '#4fae9c']; // children's, brighter, so they stand out small
 
   function nearWater(x, y) {
     if (!world || !world.tiles) return null;
@@ -1780,7 +1781,7 @@ const TribeMap = (() => {
   // atlas batch together). Everyone who looks the same shares the pictures. Far out, people stay a few circles.
   const PAGE = 512, PAGES_MAX = 20; // atlas pages of pictures, the oldest page reused past the budget
   const PPL_PAINTS = 60; // most pictures painted in one frame; past that, the nearest way of facing stands in
-  const PIC_MIN = 8; // device pixels a person's radius from which they are drawn from pictures
+  const PIC_MIN = 4.5; // device pixels a person's radius from which they are drawn from pictures
   const ND = 16; // ways of facing
   const DIRC = [], DIRS = [];
   for (let i = 0; i < ND; i++) { DIRC.push(Math.cos((i / ND) * Math.PI * 2)); DIRS.push(Math.sin((i / ND) * Math.PI * 2)); }
@@ -1790,10 +1791,6 @@ const TribeMap = (() => {
   const HAIR = ['#3b2618', '#1e1611', '#3b2618', '#1e1611', '#6a3a1e', '#8a6438'];
   const SCARF = ['#d8c8a0', '#a8443a', '#4e6a96', '#e6dccb', '#7a8a4a'];
   const WOOL = ['#9a7a5a', '#7e7c72', '#a08a62', '#8a5a48', '#6e7a64', '#b4a488'];
-  const shadeC = (c, k) => {
-    const [r, g, b] = hex(c), f = (v) => Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k);
-    return `rgb(${f(r)},${f(g)},${f(b)})`;
-  };
   function newPage() {
     let p;
     if (pages.length < PAGES_MAX) {
@@ -1894,303 +1891,70 @@ const TribeMap = (() => {
       pplLook.clear();
     }
   }
-  const ell = (g, x, y, rx, ry, c) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); g.fill(); };
-  function paintBody(g, px1, L) {
-    const { cloth, band, sex, job, starving, cold, wool } = L;
-    const rq = px1, det = rq >= 7, kid = band < 2;
-    const robe = (sex === 'f' && !kid) || job === 14 || job === 9;
-    const top = cloth, dark = shadeC(top, -0.3), line = 1 / rq;
-    // the skirt, robe or tunic hem showing round the shoulders
-    const hx = robe ? 0.9 : kid ? 0.74 : 0.8, hy = robe ? 0.94 : kid ? 0.8 : 0.84;
-    ell(g, -0.06, 0, hx, hy, shadeC(cloth, -0.16));
-    if (det && robe) {
-      g.strokeStyle = shadeC(cloth, -0.34);
-      g.lineWidth = Math.max(line, 0.05);
-      g.beginPath(); g.ellipse(-0.06, 0, hx * 0.86, hy * 0.88, 0, 0.5, Math.PI * 2 - 0.5); g.stroke();
-    }
-    // shoulders and back: rounder than deep, lit in the middle and darker to the edge
-    const sw = kid ? 0.8 : band === 3 ? 0.9 : sex === 'f' ? 0.9 : 0.98, sd = kid ? 0.64 : 0.62;
-    const gr = g.createRadialGradient(0.05, 0, 0.05, 0, 0, sw);
-    gr.addColorStop(0, shadeC(top, 0.16));
-    gr.addColorStop(0.65, top);
-    gr.addColorStop(1, dark);
-    g.fillStyle = gr;
-    g.beginPath(); g.ellipse(0, 0, sd, sw, 0, 0, Math.PI * 2); g.fill();
-    if (det) {
-      // folds down the back, from the shoulder blades
-      g.strokeStyle = shadeC(top, -0.24);
-      g.lineWidth = Math.max(line, 0.045);
-      g.beginPath();
-      for (const sd2 of [-1, 1]) {
-        g.moveTo(-0.05, sd2 * 0.52);
-        g.quadraticCurveTo(-0.32, sd2 * 0.42, -0.5, sd2 * 0.2);
-      }
-      if (!kid) { g.moveTo(-0.2, 0); g.lineTo(-0.56, 0); }
-      g.stroke();
-    }
-    if (cold) {
-      // a wool cape over the shoulders, a fur collar round the neck and a pin at the throat
-      const cr = g.createRadialGradient(-0.1, 0, 0.05, -0.1, 0, sw * 0.85);
-      cr.addColorStop(0, shadeC(wool, 0.12));
-      cr.addColorStop(1, shadeC(wool, -0.2));
-      g.fillStyle = cr;
-      g.beginPath(); g.ellipse(-0.16, 0, sd * 0.72, sw * 0.8, 0, 0, Math.PI * 2); g.fill();
-      g.strokeStyle = shadeC(wool, -0.4);
-      g.lineWidth = Math.max(line, 0.04);
-      g.stroke();
-      g.strokeStyle = '#e2d8c4';
-      g.lineWidth = 0.1;
-      g.beginPath(); g.ellipse(0.0, 0, 0.4, 0.5, 0, 0, Math.PI * 2); g.stroke();
-      if (det) ell(g, 0.4, 0.14, 0.06, 0.06, '#c8a048');
-    } else {
-      if (job === 2 || job === 6 || job === 5 || job === 15) {
-        // a hood thrown back
-        ell(g, -0.5, 0, 0.26, 0.42, dark);
-        if (det) ell(g, -0.47, 0, 0.14, 0.26, shadeC(top, -0.5));
-      }
-      if (job === 8 || job === 11 || job === 12) ell(g, 0.36, 0, 0.26, 0.5, '#6a4a30'); // a leather apron
-      if (job === 14) {
-        // a priest's pale stole down the front
-        g.strokeStyle = '#e8e0c8';
-        g.lineWidth = 0.13;
-        g.beginPath(); g.moveTo(0.05, -0.3); g.lineTo(0.58, -0.22); g.moveTo(0.05, 0.3); g.lineTo(0.58, 0.22); g.stroke();
-      }
-      if (job === 9 || job === 1) {
-        // a satchel strap across the chest
-        g.strokeStyle = '#5a3e26';
-        g.lineWidth = Math.max(line, 0.08);
-        g.beginPath(); g.moveTo(-0.45, 0.6); g.lineTo(0.5, -0.45); g.stroke();
-      }
-      if (det && !robe && !kid && job !== 8 && job !== 11 && job !== 12) {
-        // a belt round the waist, showing in front of the shoulders
-        g.strokeStyle = '#3e2a1a';
-        g.lineWidth = 0.08;
-        g.beginPath(); g.ellipse(0, 0, sd * 0.98, sw * 0.98, 0, -0.75, 0.75); g.stroke();
-        ell(g, sd * 0.98, 0, 0.06, 0.08, '#b8a070');
-      }
-    }
-    // a thin dark edge, so a figure reads against grass and against another
-    g.strokeStyle = starving ? 'rgba(40,30,20,0.8)' : 'rgba(30,20,12,0.4)';
-    g.lineWidth = starving ? 0.14 : Math.max(line * 0.9, 0.035);
-    g.beginPath(); g.ellipse(-0.06, 0, hx + (starving ? 0.1 : 0), hy + (starving ? 0.1 : 0), 0, 0, Math.PI * 2); g.stroke();
-  }
-  function paintHead(g, px1, L) {
-    const { skin, hair, style, scarf, band, sex, rank, hood: cold, wool, hat } = L;
-    const rq = px1, det = rq >= 7, fine = rq >= 12, kid = band < 2, line = 1 / rq;
-    const hr = kid ? 0.6 : 0.55;
-    const covered = cold || scarf; // cold: the hood is up
-    // long hair, a braid or a bun lying behind the head
-    if (!covered && sex === 'f' && band >= 1) {
-      if (style === 0 && band !== 3) ell(g, -hr * 0.75, 0, hr * 0.6, hr * 0.78, hair);
-      else if (style === 1 || band === 3) { ell(g, -hr * 0.95, 0, hr * 0.34, hr * 0.34, hair); }
-      else { ell(g, -hr * 0.9, 0, hr * 0.26, hr * 0.22, hair); ell(g, -hr * 1.3, 0, hr * 0.2, hr * 0.17, hair); }
-    }
-    // the face, a little lighter to the front
-    const gr = g.createRadialGradient(hr * 0.35, 0, 0, 0, 0, hr);
-    gr.addColorStop(0, shadeC(skin, 0.12));
-    gr.addColorStop(1, shadeC(skin, -0.12));
-    if (det && !covered && !hat) {
-      // ears
-      ell(g, 0.04, hr * 0.95, hr * 0.16, hr * 0.2, shadeC(skin, -0.1));
-      ell(g, 0.04, -hr * 0.95, hr * 0.16, hr * 0.2, shadeC(skin, -0.1));
-    }
-    g.fillStyle = gr;
-    g.beginPath(); g.arc(0, 0, hr, 0, Math.PI * 2); g.fill();
-    if (fine) {
-      // brows and eyes under them, and the nose
-      ell(g, hr * 0.7, hr * 0.3, hr * 0.07, hr * 0.09, '#2a1c14');
-      ell(g, hr * 0.7, -hr * 0.3, hr * 0.07, hr * 0.09, '#2a1c14');
-      ell(g, hr * 0.94, 0, hr * 0.12, hr * 0.1, shadeC(skin, -0.2));
-    } else if (det) {
-      ell(g, hr * 0.72, hr * 0.3, hr * 0.08, hr * 0.1, 'rgba(40,26,18,0.7)');
-      ell(g, hr * 0.72, -hr * 0.3, hr * 0.08, hr * 0.1, 'rgba(40,26,18,0.7)');
-    }
-    g.save();
-    g.beginPath(); g.arc(0, 0, hr * 1.06, 0, Math.PI * 2); g.clip();
-    if (covered) {
-      // a headscarf, or a hood pulled up against the cold, edged with fur, the face showing in front
-      const c = cold ? wool : scarf;
-      ell(g, -hr * 0.42, 0, hr * 1.02, hr * 1.12, c);
-      if (det) {
-        g.strokeStyle = cold ? '#d6cab4' : shadeC(c, -0.25);
-        g.lineWidth = cold ? hr * 0.14 : Math.max(line, hr * 0.08);
-        g.beginPath(); g.ellipse(-hr * 0.42, 0, hr * 0.99, hr * 1.08, 0, -1.15, 1.15); g.stroke();
-      }
-    } else if (sex === 'm' && band === 3 && style !== 0) {
-      // balding: hair round the back and sides, the crown bare
-      g.strokeStyle = hair;
-      g.lineWidth = hr * 0.36;
-      g.beginPath(); g.arc(0, 0, hr * 0.92, Math.PI * 0.45, Math.PI * 1.55); g.stroke();
-    } else {
-      const back = kid ? 0.32 : 0.4;
-      ell(g, -hr * back, 0, hr * 0.98, hr * 1.04, hair);
-      if (det) {
-        // a fringe over the brow
-        g.fillStyle = hair;
-        g.beginPath(); g.ellipse(hr * 0.5, 0, hr * 0.14, hr * 0.5, 0, 0, Math.PI * 2); g.fill();
-      }
-      if (det) {
-        // the parting, or a few strands combed back, lighter where the light catches the hair
-        g.strokeStyle = shadeC(hair, 0.22);
-        g.lineWidth = Math.max(line * 0.8, hr * 0.05);
-        g.beginPath();
-        if (sex === 'f' || style === 2) { g.moveTo(hr * 0.55, 0); g.lineTo(-hr * 0.9, 0); }
-        else if (style === 1) { g.moveTo(hr * 0.5, hr * 0.28); g.quadraticCurveTo(0, hr * 0.32, -hr * 0.85, hr * 0.22); }
-        else for (const k of [-0.4, 0, 0.4]) { g.moveTo(hr * 0.45, hr * k * 0.9); g.lineTo(-hr * 0.7, hr * k); }
-        g.stroke();
-      }
-    }
-    g.restore();
-    if (hat && !cold) {
-      // a broad straw hat
-      ell(g, 0, 0, hr * 1.45, hr * 1.45, '#d8b868');
-      if (det) {
-        g.strokeStyle = '#b8954a';
-        g.lineWidth = Math.max(line, hr * 0.06);
-        g.beginPath(); g.arc(0, 0, hr * 1.15, 0, Math.PI * 2); g.stroke();
-      }
-      ell(g, -hr * 0.05, 0, hr * 0.72, hr * 0.72, '#c8a454');
-      g.strokeStyle = '#8a5a2e';
-      g.lineWidth = hr * 0.12;
-      g.beginPath(); g.arc(-hr * 0.05, 0, hr * 0.72, 0, Math.PI * 2); g.stroke();
-    }
-    if (rank === 1) {
-      // a noble's gold band
-      g.strokeStyle = '#d8b048';
-      g.lineWidth = hr * 0.2;
-      g.beginPath(); g.arc(0, 0, hr * 0.86, 0, Math.PI * 2); g.stroke();
-    } else if (rank === 2) {
-      // the ruler's gold circlet, its three points to the front
-      g.strokeStyle = '#e8c048';
-      g.lineWidth = hr * 0.24;
-      g.beginPath(); g.arc(0, 0, hr * 0.86, 0, Math.PI * 2); g.stroke();
-      g.fillStyle = '#f2d060';
-      for (const a of [-0.6, 0, 0.6]) {
-        const ca = Math.cos(a), sa = Math.sin(a);
-        g.beginPath();
-        g.moveTo(ca * hr * 0.7 - sa * hr * 0.16, sa * hr * 0.7 + ca * hr * 0.16);
-        g.lineTo(ca * hr * 1.28, sa * hr * 1.28);
-        g.lineTo(ca * hr * 0.7 + sa * hr * 0.16, sa * hr * 0.7 - ca * hr * 0.16);
-        g.fill();
-      }
-    }
-    g.strokeStyle = 'rgba(30,20,12,0.4)';
-    g.lineWidth = Math.max(line * 0.9, 0.035);
-    g.beginPath(); g.arc(0, 0, (hat && !cold ? hr * 1.45 : hr) + 0.01, 0, Math.PI * 2); g.stroke();
-  }
-  function paintArm(g, px1, L) {
-    const top = L.cold ? L.wool : L.cloth;
-    // the sleeve, and the hand at its end, a little out from the side
-    ell(g, 0.1, 0.1, 0.2, 0.2, L.skin);
-    g.strokeStyle = 'rgba(30,20,12,0.35)';
-    g.lineWidth = Math.max(0.9 / px1, 0.03);
-    g.stroke();
-    ell(g, -0.04, 0, 0.34, 0.27, top);
-    g.stroke();
-  }
-  // what a worker carries in hand, along +x from the hand
-  function paintTool(g, px1, k) {
-    const wood = '#7a5a36', iron = '#9a9ca0', w = Math.max(1.1 / px1, 0.1);
-    const stick = (x0, x1, c, lw) => { g.strokeStyle = c; g.lineWidth = lw; g.beginPath(); g.moveTo(x0, 0); g.lineTo(x1, 0); g.stroke(); };
-    if (k === 'hoe') { stick(-0.5, 1.7, wood, w); g.fillStyle = iron; g.fillRect(1.6, -0.04, 0.16, 0.4); }
-    else if (k === 'axe') {
-      stick(-0.2, 1.15, wood, w * 1.1);
-      g.fillStyle = iron;
-      g.beginPath(); g.moveTo(0.85, 0); g.lineTo(0.95, 0.42); g.lineTo(1.2, 0.46); g.lineTo(1.15, 0); g.fill();
-    } else if (k === 'spear') {
-      stick(-0.9, 2.0, wood, w);
-      g.fillStyle = '#c8c4b8';
-      g.beginPath(); g.moveTo(1.95, -0.1); g.lineTo(2.4, 0); g.lineTo(1.95, 0.1); g.fill();
-    } else if (k === 'hammer') { stick(-0.05, 0.75, wood, w * 1.1); g.fillStyle = '#5a5a60'; g.fillRect(0.66, -0.2, 0.2, 0.4); }
-    else if (k === 'pick') {
-      stick(-0.1, 0.95, wood, w * 1.1);
-      g.strokeStyle = '#6a6a70'; g.lineWidth = w * 1.2;
-      g.beginPath(); g.moveTo(0.78, -0.42); g.quadraticCurveTo(1.0, 0, 0.78, 0.42); g.stroke();
-    } else if (k === 'staff' || k === 'stick') {
-      stick(-0.6, k === 'staff' ? 1.6 : 0.95, '#6e5236', w * 1.2);
-      ell(g, k === 'staff' ? 1.6 : 0.95, 0, 0.11, 0.11, '#5a4028');
-    } else if (k === 'crook') {
-      stick(-0.6, 1.55, '#6e5236', w);
-      g.beginPath(); g.arc(1.55, 0.18, 0.18, -Math.PI / 2, Math.PI / 2); g.stroke();
-    } else if (k === 'rod') {
-      stick(-0.3, 2.6, '#8a6a40', w * 0.7);
-      g.strokeStyle = 'rgba(230,230,220,0.7)'; g.lineWidth = w * 0.35;
-      g.beginPath(); g.moveTo(2.6, 0); g.quadraticCurveTo(2.7, 0.4, 2.5, 0.7); g.stroke();
-    } else if (k === 'basket') {
-      ell(g, 0.15, 0.1, 0.42, 0.36, '#9a7444');
-      ell(g, 0.15, 0.1, 0.32, 0.27, '#6e5030');
-      if (px1 >= 10) {
-        g.strokeStyle = '#b89060'; g.lineWidth = w * 0.4;
-        g.beginPath(); g.ellipse(0.15, 0.1, 0.38, 0.32, 0, 0, Math.PI * 2); g.stroke();
-      }
-      for (const [x, y, c] of [[0.08, 0.02, '#c83a3a'], [0.24, 0.14, '#8a2a4a'], [0.1, 0.2, '#c83a3a']]) ell(g, x, y, 0.08, 0.08, c);
-    }
-  }
-  const TASK_TOOL = { chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
+  const TASK_TOOL = { pilgrim: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
   const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1 };
-  // the pictures for one person's look, found again only when it changes
-  function personLook(pr, r, cloth, skin) {
-    const [id, , , sex, age, , , , , , job, sick, rank, starving] = pr;
-    const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
-    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2;
-    const cold = snowNow > 0.35 && band > 0 ? 1 : 0, hood = cold && h(id, 29) > 0.65 ? 1 : 0;
-    const sig = (((((qi * 16 + (job || 0)) * 2 + (sick ? 1 : 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold;
-    let e = pplLook.get(id);
-    if (e && e.sig === sig && e.cloth === cloth) return e;
-    const L = {
-      cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, cold, hood,
-      hair: band === 3 ? (h(id, 13) > 0.5 ? '#d8d8d8' : '#b8b4ac') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
-      style: Math.floor(h(id, 23) * 3),
+  // all that shows of one person: their build, clothes and gear (person-art.js paints it)
+  function lookOf(pr, cloth, skin, war) {
+    const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0;
+    const style = Math.floor(h(id, 23) * 3);
+    return {
+      cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, war: war ? 1 : 0, pilgrim: task === 'pilgrim' ? 1 : 0,
+      cold, hood: cold && band >= 2 && h(id, 29) > 0.5 ? 1 : 0, style,
+      hair: band === 3 ? (h(id, 13) > 0.5 ? '#e6e4de' : '#bdb9b0') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
+      beard: sex === 'm' && (band === 3 ? h(id, 30) < 0.8 : age >= 19 && h(id, 30) < 0.55),
       scarf: sex === 'f' && band >= 2 && h(id, 24) > 0.55 ? SCARF[Math.floor(h(id, 25) * SCARF.length)] : null,
+      scarfC: SCARF[1 + Math.floor(h(id, 25) * 2)],
+      apron: sex === 'f' && band === 2 && h(id, 31) < 0.45,
       wool: WOOL[Math.floor(h(id, 26) * WOOL.length)],
-      hat: job === 4 && h(id, 27) > 0.35,
     };
+  }
+  // the pictures for one person's look, found again only when it changes
+  function personLook(pr, r, cloth, skin, war) {
+    const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
+    const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0;
+    const sig = ((((((((qi * 16 + (job || 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold) * 2 + grown) * 2) + (war ? 1 : 0)) * 2 + (task === 'pilgrim' ? 1 : 0);
+    let e = pplLook.get(id);
+    if (e && e.sig === sig && e.cloth === cloth && e.skin === skin) return e;
+    const L = lookOf(pr, cloth, skin, war);
     const q = '|' + qi, rq = Math.pow(HOME_STEP, qi);
     const part = (k) => {
       let e = lookSets.get(k);
       if (!e) lookSets.set(k, (e = { L, qi, rq, pics: [], pics2: [] }));
       return e;
     };
+    // a trade's things are not worn by children, the great or men at war, so those share pictures whatever their trade
+    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex].join();
     const set = {
-      qi, rq,
-      body: part('b|' + cloth + band + sex + L.job + L.starving + cold + L.wool + q),
-      head: part('h|' + skin + L.hair + L.style + L.scarf + band + sex + L.rank + hood + L.wool + L.hat + q),
-      arm: part('a|' + cloth + skin + cold + L.wool + q),
+      qi, rq, L,
+      body: part(['b', cloth, wears, L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
+      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? L.wool : ''].join('|') + q),
+      arm: part(['a', cloth, skin, wears, cold, cold ? L.wool : ''].join('|') + q),
     };
     // the look they had (at the last zoom step, say) stands in while the new one's pictures are painted
-    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.set = set; } else pplLook.set(id, (e = { sig, cloth, set, prev: null }));
+    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, cloth, skin, set, prev: null }));
     return e;
   }
-  // body and head, each turned to way i of 16
-  function bodyPic(set, i, paint) {
-    const B = set.body;
-    return picAt(B.pics, i, ND, paint && ((i) => atlasPaint([-1.25, -1.25, 1.25, 1.25], B.rq, (g, rq) => {
-      g.transform(DIRC[i], DIRS[i], -DIRS[i], DIRC[i], 0, 0);
-      paintBody(g, rq, B.L);
-    })));
-  }
-  function headPic(set, i, paint) {
-    const H = set.head;
-    return picAt(H.pics, i, ND, paint && ((i) => atlasPaint([-0.85, -0.85, 0.85, 0.85], H.rq, (g, rq) => {
-      g.transform(DIRC[i], DIRS[i], -DIRS[i], DIRC[i], 0, 0);
-      paintHead(g, rq, H.L);
-    })));
-  }
-  function armPic(set, i, side, paint) {
-    const A = set.arm;
-    return picAt(side > 0 ? A.pics : A.pics2, i, ND, paint && ((i) => atlasPaint([-0.45, -0.45, 0.45, 0.45], A.rq, (g, rq) => {
+  // body, head and arms, each turned to way i of 16 (side -1, the right arm, is the left one mirrored), with the light
+  // of the top left of the screen worked out for that way of facing
+  function turnedPic(P, pics, i, side, box, paint) {
+    return picAt(pics, i, ND, paint && ((i) => atlasPaint([-box, -box, box, box], P.rq, (g, rq) => {
       const ca = DIRC[i], sa = DIRS[i];
       g.transform(ca, sa, -sa * side, ca * side, 0, 0);
-      paintArm(g, rq, A.L);
+      PersonArt[paint](g, rq, P.L, [-0.62 * ca - 0.78 * sa, (0.62 * sa - 0.78 * ca) * side]);
     })));
   }
+  const bodyPic = (set, i, own) => turnedPic(set.body, set.body.pics, i, 1, PersonArt.bodyBox(set.body.L), own && 'body');
+  const headPic = (set, i, own) => turnedPic(set.head, set.head.pics, i, 1, 1.05, own && 'head');
+  const armPic = (set, i, side, own) => turnedPic(set.arm, side > 0 ? set.arm.pics : set.arm.pics2, i, side, 0.45, own && 'arm');
   const dirOf = (x, y, n) => (Math.round((Math.atan2(y, x) / (Math.PI * 2)) * n) + n) % n;
   function drawPerson(pr, x, y, s, t, gt) {
     const [id, , , sex, age, carry, task, asleep, name, boat0, job, sick, rank, starving, fled] = pr;
     const war = task === 'raid' || task === 'defend', foe = war ? foeDir(pr, x, y) : null, up = war ? storm.get(id) : null, boat = up && up.slot ? 0 : boat0;
     // men in the ranks stand close: drawn a little smaller there, so each can be told from the next
-    const size = age < 3 ? 0.2 : age < 12 ? 0.26 + age * 0.006 : foe || (up && up.slot) ? 0.31 : 0.36;
+    const size = age < 3 ? 0.19 : age < 12 ? 0.22 + age * 0.006 : foe || (up && up.slot) ? 0.31 : age < 17 ? 0.29 + (age - 12) * 0.012 : age > 55 ? 0.335 : sex === 'f' ? 0.345 : 0.37;
     const r = size * s;
     // off the view: nothing to draw (a margin for boats, oxen, tools and names)
     const cx0 = sx(x), cy0 = sy(y), mg = Math.max(40, r * 5);
@@ -2218,7 +1982,7 @@ const TribeMap = (() => {
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     // at war a man wears his people's colour, no two dyed quite alike, and mail dulls it
     const A = war || (task === 'homeward' && warSide.has(id)) ? armsFor(foe ? foe.B[foe.atk ? 7 : 8] : warSide.get(id), pr) : null;
-    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
     const px = sx(x), py = sy(y);
     if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
     if (asleep) {
@@ -2254,7 +2018,7 @@ const TribeMap = (() => {
     // close enough to be drawn from pictures: theirs, or while those are painted, their last ones; else circles
     let set = null, bodyE = null, headE = null, di = 0, own = true;
     if (r * pK >= PIC_MIN) {
-      const look = personLook(pr, r, cloth, skin);
+      const look = personLook(pr, r, cloth, skin, !!A);
       di = dirOf(fx, fy, ND);
       set = look.set;
       bodyE = bodyPic(set, di, true);
@@ -2287,13 +2051,14 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'pilgrim' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 && h(id, 28) > 0.5 ? 'stick' : null) : null;
+      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
-      if (limbs) {
+      if (limbs && r * pK >= 7) { // farther out the arms would be a pixel or two
         // arms swing against the legs; the right hand holds the tool still, or works it
+        const out = PersonArt.armOut(sex, band);
         for (const side of [1, -1]) {
           const f = tk && side === -1 ? r * (swinging ? 0.25 + 0.2 * Math.sin(t * 6 + id) : 0.3) : -side * sw * r * 0.42 * mv;
-          const ax = bx + lx * side * r * 0.86 + fx * f, ay = py + ly * side * r * 0.86 + fy * f + bob + r * 0.12, ae = armPic(set, di, side, own);
+          const ax = bx + lx * side * r * out + fx * f, ay = py + ly * side * r * out + fy * f + bob + r * 0.12, ae = armPic(set, di, side, own);
           if (ae) drawPic(ae, ax, ay, r);
           else {
             circle(ax, ay, r * 0.3, cloth);
@@ -2304,14 +2069,23 @@ const TribeMap = (() => {
       drawPic(bodyE, bx, py + bob, r);
       if (tk) {
         // long tools carried pointing ahead, worked ones raised and brought down
-        const long = tk === 'spear' || tk === 'staff' || tk === 'crook' || tk === 'rod' || tk === 'stick';
+        const reach = PersonArt.armOut(sex, band) + 0.08, long = tk === 'spear' || tk === 'staff' || tk === 'crook' || tk === 'rod' || tk === 'stick';
         const a0 = swinging ? -0.2 - 1.1 * Math.max(0, Math.sin(t * 6 + id)) : tk === 'basket' ? 0 : long ? -0.25 : -0.5;
         const ca = Math.cos(a0), sa = Math.sin(a0);
         // drawn as it is (a few strokes): it turns smoothly, and pictures of it at every angle would take room
         const tx = fx * ca + lx * sa, ty = fy * ca + ly * sa, k = pK * r * (long ? 0.66 : 0.85); // seen from above, a tool held upright looks short
-        ctx.setTransform(k * tx, k * ty, -k * ty, k * tx, pK * (bx - lx * r * 0.96 + fx * r * 0.32), pK * (py - ly * r * 0.96 + fy * r * 0.32 + bob + r * 0.12));
+        ctx.setTransform(k * tx, k * ty, -k * ty, k * tx, pK * (bx - lx * r * reach + fx * r * 0.32), pK * (py - ly * r * reach + fy * r * 0.32 + bob + r * 0.12));
         ctx.lineCap = 'round';
-        paintTool(ctx, k, tk);
+        PersonArt.tool(ctx, k, tk);
+        ctx.lineCap = 'butt';
+        ctx.setTransform(pK, 0, 0, pK, 0, 0);
+      }
+      if (carry) {
+        // what they carry, held or slung the way it would be
+        const k = pK * r;
+        ctx.setTransform(k * fx, k * fy, k * lx, k * ly, pK * bx, pK * (py + bob));
+        ctx.lineCap = 'round';
+        PersonArt.load(ctx, k, PersonArt.loadOf(carry, job, task));
         ctx.lineCap = 'butt';
         ctx.setTransform(pK, 0, 0, pK, 0, 0);
       }
@@ -2330,7 +2104,7 @@ const TribeMap = (() => {
           circle(bx + ox * 1.08 + fx * f * 1.25, py + oy * 1.08 + fy * f * 1.25 + bob + r * 0.22, hr, skin);
         }
       }
-      circle(bx, py + bob, r, cloth);
+      PersonArt.far(ctx, bx, py + bob, r, fx, fy, lookOf(pr, cloth, skin, !!A));
       if (starving) {
         // starving: a thin dark rim, and now and then the empty bowl over their head
         ctx.strokeStyle = 'rgba(40,30,20,0.8)';
@@ -2340,45 +2114,9 @@ const TribeMap = (() => {
         ctx.stroke();
         if (s > 16 && Math.sin(t * 1.7 + id) > 0.2) drawWoeMark('hunger', bx, py - r * 2.2, Math.max(4, r * 0.55), t);
       }
-      const hx = bx + (limbs ? fx * r * 0.12 : 0), hy = py + (limbs ? fy * r * 0.1 : 0); // the head leans the way they face
-      circle(hx, hy - r * 0.15 + bob, r * 0.55, skin);
-      // hair
-      ctx.fillStyle = age > 55 ? '#d8d8d8' : h(id, 13) > 0.5 ? '#3b2618' : '#1e1611';
-      ctx.beginPath();
-      ctx.arc(hx, hy - r * 0.3 + bob, r * 0.5, Math.PI, 0);
-      ctx.fill();
-      if (sex === 'f' && age >= 12) {
-        ctx.fillRect(hx - r * 0.55, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
-        ctx.fillRect(hx + r * 0.37, hy - r * 0.3 + bob, r * 0.18, r * 0.6);
-      }
-      if (rank === 2) {
-        // the ruler wears a gold circlet with three points
-        ctx.fillStyle = '#e8c048';
-        const cy = py - r * 0.75 + bob, w = r * 0.55;
-        ctx.beginPath();
-        ctx.moveTo(bx - w, cy + r * 0.12);
-        ctx.lineTo(bx - w, cy - r * 0.18);
-        ctx.lineTo(bx - w * 0.5, cy);
-        ctx.lineTo(bx, cy - r * 0.3);
-        ctx.lineTo(bx + w * 0.5, cy);
-        ctx.lineTo(bx + w, cy - r * 0.18);
-        ctx.lineTo(bx + w, cy + r * 0.12);
-        ctx.closePath();
-        ctx.fill();
-        // and is easy to pick out in a crowd: a crown floats over their head
-        drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55));
-      } else if (rank === 1) {
-        // nobles wear a gold band
-        ctx.fillStyle = '#d8b048';
-        ctx.fillRect(bx - r * 0.5, py - r * 0.55 + bob, r, Math.max(1, r * 0.14));
-      }
-      if (job === 14 && !carry) {
-        // a priest's pale stole
-        ctx.fillStyle = '#e8e0c8';
-        ctx.fillRect(bx - r * 0.12, py + r * 0.05 + bob, r * 0.24, r * 0.8);
-      }
+      if (rank === 2) drawCrown(bx, py - r * 1.6 + bob, Math.max(4, r * 0.55)); // the ruler is easy to pick out in a crowd
     }
-    if (task === 'pilgrim') {
+    if (task === 'pilgrim' && !pics) {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
       ctx.strokeStyle = '#6e5236';
       ctx.lineWidth = Math.max(1, r * 0.16);
@@ -2393,18 +2131,9 @@ const TribeMap = (() => {
       ctx.fill();
     }
     if (war) drawArms(pr, bx, py + bob, r, t, x, y, fx, fy, A, bx + (limbs ? fx * r * 0.12 : 0), py - r * 0.15 + bob + (limbs ? fy * r * 0.1 : 0));
-    if (carry) {
-      const c = CARRY_COL[carry] || '#d8434e';
-      if (job === 13) {
-        // a trader's pack: a bigger bundle on the back, tied with a strap
-        ctx.fillStyle = '#6a4a2a';
-        ctx.fillRect(bx - r * 1.05, py - r * 0.55 + bob, r * 0.75, r * 0.95);
-        ctx.fillStyle = c;
-        ctx.fillRect(bx - r * 0.95, py - r * 0.45 + bob, r * 0.55, r * 0.5);
-      } else {
-        ctx.fillStyle = c;
-        ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
-      }
+    if (carry && !pics) {
+      ctx.fillStyle = CARRY_COL[carry] || '#d8434e';
+      ctx.fillRect(bx + r * 0.6, py - r * 0.1 + bob, r * 0.6, r * 0.5);
     }
     if (selected === id) {
       ctx.strokeStyle = '#ffd27a';
