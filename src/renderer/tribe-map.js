@@ -8267,7 +8267,7 @@ const TribeMap = (() => {
   const COATS = {
     sheep: [['#e6dfcc', '#c8bea6', '#2e2824'], ['#ddd1b8', '#c0b292', '#3a302a'], ['#ebe6d8', '#d0c8b4', '#4a3c34'], ['#6e5a48', '#58473a', '#2a221c'], ['#3a3330', '#2a2522', '#1c1816']],
     cow: [['#8a5a36', '#6e4428', '#3a2618'], ['#a8703e', '#8a5a30', '#4a3020'], ['#3e3430', '#2c2422', '#1a1614'], ['#d8cdb8', '#b8a88e', '#5a4030']],
-    aurochs: [['#33281f', '#241c16', '#140f0c']],
+    aurochs: [['#2e2620', '#1e1814', '#0e0b09'], ['#6e4226', '#52301a', '#24160c']], // the bull black, the cow red-brown
     deer: [['#9a6a40', '#7e5232', '#4a3020']],
     wolf: [['#6a655d', '#4e4a44', '#2a2826'], ['#7e766a', '#5e584e', '#2e2a26']],
     dog: [['#4a3c30', '#3a2e24', '#1e1812'], ['#c8a070', '#a07c50', '#3a2c20']],
@@ -8296,12 +8296,13 @@ const TribeMap = (() => {
     return e;
   }
   function paintBeast(g, kind, [main, shade, dark], frame, stag, px1, B) {
+    if (kind === 'aurochs') return paintAurochs(g, [main, shade, dark], frame, stag, px1, B);
     const ell = (x, y, rx, ry, c, a = 0) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, Math.PI * 2); g.fill(); };
     const w = B.wide / B.len; // body width for a length of 1
     const ph = frame >= 1 && frame <= 4 ? ((frame - 1) / 4) * Math.PI * 2 : 0, st = frame >= 1 && frame <= 4 ? 0.16 : 0;
     const graze = frame === 5, fine = px1 >= 18;
     // legs, splayed a little past the flanks, diagonal pairs moving together
-    if (kind !== 'sheep' || fine) {
+    if ((kind !== 'sheep' || fine) && kind !== 'cow') { // a cow's legs hide under its bulk, seen from above
       for (const [fx, sy, k] of [[0.32, 1, 0], [0.32, -1, 1], [-0.3, 1, 1], [-0.3, -1, 0]]) {
         const sw = Math.sin(ph + k * Math.PI) * st;
         if (kind === 'deer') {
@@ -8428,6 +8429,82 @@ const TribeMap = (() => {
     }
     g.lineCap = 'butt';
   }
+  // the wild ox from above: a great hump of shoulder tapering to narrow hips, a pale stripe down the bull's back,
+  // a heavy head with a pale muzzle, horns sweeping out and forward, and the legs showing at the flanks as it walks
+  function paintAurochs(g, [main, shade, dark], frame, stag, px1, B) {
+    const ell = (x, y, rx, ry, c, a = 0) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, Math.PI * 2); g.fill(); };
+    const w = B.wide / B.len;
+    const ph = frame >= 1 && frame <= 4 ? ((frame - 1) / 4) * Math.PI * 2 : 0, st = frame >= 1 && frame <= 4 ? 1 : 0;
+    const graze = frame === 5, fine = px1 >= 18;
+    g.lineCap = 'round';
+    // walking: the body rolls a little from side to side (from above the legs are hidden under its bulk)
+    const roll = Math.sin(ph) * 0.02 * st;
+    // tail with its tuft
+    g.strokeStyle = shade;
+    g.lineWidth = 0.04;
+    g.beginPath();
+    g.moveTo(-0.46, 0);
+    g.quadraticCurveTo(-0.58, Math.sin(ph) * 0.04, -0.64, Math.sin(ph + 1) * 0.05);
+    g.stroke();
+    ell(-0.66, Math.sin(ph + 1) * 0.05, 0.04, 0.03, dark);
+    // the body: broad deep shoulders, narrow hips, the backbone ridge catching the light
+    const grad = g.createLinearGradient(0, -w * 0.55, 0, w * 0.55);
+    grad.addColorStop(0, main);
+    grad.addColorStop(0.45, main);
+    grad.addColorStop(1, shade);
+    g.fillStyle = grad;
+    g.beginPath();
+    // square hips, a slight waist, deep broad shoulders, the chest rounding to the neck: smoothed through midpoints
+    const P = [[-0.5, 0], [-0.48, -0.38], [-0.3, -0.47], [0, -0.42], [0.24, -0.52], [0.42, -0.36], [0.5, 0], [0.42, 0.36], [0.24, 0.52], [0, 0.42], [-0.3, 0.47], [-0.48, 0.38]];
+    const pt = (k) => [P[k % P.length][0], P[k % P.length][1] * w + roll];
+    let [x0, y0] = pt(0), [x1, y1] = pt(1);
+    g.moveTo((x0 + x1) / 2, (y0 + y1) / 2);
+    for (let k = 1; k <= P.length; k++) {
+      const [ax, ay] = pt(k), [bx, by] = pt(k + 1);
+      g.quadraticCurveTo(ax, ay, (ax + bx) / 2, (ay + by) / 2);
+    }
+    g.fill();
+    g.strokeStyle = 'rgba(10,8,6,0.45)';
+    g.lineWidth = 0.022;
+    g.stroke();
+    // hip bones, the hump over the shoulders
+    ell(-0.34, -w * 0.2, 0.07, w * 0.09, 'rgba(255,240,220,0.07)');
+    ell(-0.34, w * 0.2, 0.07, w * 0.09, 'rgba(0,0,0,0.12)');
+    ell(0.18, -w * 0.08, 0.2, w * 0.26, 'rgba(255,240,220,0.09)');
+    // the pale stripe down the bull's back; the cow's back a little lighter
+    g.strokeStyle = stag ? 'rgba(206,176,128,0.75)' : 'rgba(255,220,180,0.12)';
+    g.lineWidth = stag ? 0.035 : 0.05;
+    g.beginPath();
+    g.moveTo(-0.44, 0);
+    g.quadraticCurveTo(0.05, -w * 0.04, 0.36, 0);
+    g.stroke();
+    // a thick neck and a long heavy head reaching out ahead of the shoulders, lowered when grazing
+    const hx = graze ? 0.72 : 0.68, hl = 0.2, hw = 0.115;
+    ell(0.52, roll, 0.13, w * 0.3, shade);
+    ell(hx, roll * 1.5, hl, hw, graze ? dark : shade);
+    ell(hx + hl * 0.72, roll * 1.5, hl * 0.42, hw * 0.7, '#a8987e'); // the pale muzzle
+    ell(hx + hl * 0.95, roll * 1.5, hl * 0.16, hw * 0.4, '#3a302a'); // nose
+    if (fine) ell(hx - hl * 0.35, roll * 1.5, hl * 0.38, hw * 0.6, stag ? 'rgba(150,110,70,0.5)' : 'rgba(255,220,180,0.15)'); // curly forelock
+    for (const sd of [1, -1]) ell(hx - hl * 0.55, roll * 1.5 + sd * hw * 1.15, 0.065, 0.032, shade, sd * 0.5); // ears
+    // horns rising from the poll: seen from above they show short, out to the sides and turning forward, pale with dark tips
+    const L = stag ? 0.17 : 0.13;
+    for (const sd of [1, -1]) {
+      const x0 = hx - hl * 0.5, y0 = roll * 1.5 + sd * hw * 0.5, xm = hx - hl * 0.45, ym = y0 + sd * L * 0.9, x2 = hx - hl * 0.05, y2 = y0 + sd * L;
+      g.strokeStyle = '#ddd2b8';
+      g.lineWidth = 0.05;
+      g.beginPath();
+      g.moveTo(x0, y0);
+      g.quadraticCurveTo(xm, ym, (xm + x2) / 2, (ym + y2) / 2);
+      g.stroke();
+      g.strokeStyle = '#2a241e';
+      g.lineWidth = 0.03;
+      g.beginPath();
+      g.moveTo((xm + x2) / 2, (ym + y2) / 2);
+      g.lineTo(x2, y2);
+      g.stroke();
+    }
+    g.lineCap = 'butt';
+  }
   // draw one beast at screen x, y facing ang (radians); stride from its own clock
   function drawAnimal(kind, coat, x, y, s, ang, moving, clock, graze, stag) {
     const B = BEAST[kind];
@@ -8449,7 +8526,7 @@ const TribeMap = (() => {
   function drawBeast(x, y, s, face, kind, walk, stag) {
     // deer keep their side-on look: seen from straight above, a slim long-necked beast reads as a beetle
     if (s >= 6 && kind && !window.__oldBeasts) {
-      drawAnimal('aurochs', 0, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
+      drawAnimal('aurochs', stag ? 0 : 1, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
       return;
     }
     const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
@@ -9290,6 +9367,7 @@ const TribeMap = (() => {
       }
     },
     // for checks: the sharp close-up squares held, and how sharp they are
+    _beast(kind, coat, frame, stag, s) { return beastPic(kind, coat, frame, stag, s).c; }, // for checking the pictures
     _detail() {
       return { n: detail.size, P: detailP, dpr, s: cam && cam.s };
     },
