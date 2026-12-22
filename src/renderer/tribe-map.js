@@ -5588,11 +5588,22 @@ const TribeMap = (() => {
     }
     return true;
   }
+  // ---- the weather (sky.js), easing from one state of the sky to the next over a few seconds ----
+  let sky = null;
+  function stepSky(dt) {
+    const lies = snap.season === undefined ? 0 : seasonAmounts().snow;
+    const gale = snap.settlements.some((st) => st.gale && Math.hypot(st.x - cam.x, st.y - cam.y) < 45);
+    const to = window.__sky ? { rain: 0, snow: 0, fog: 0, wind: 0.35, storm: 0, ...window.__sky } : Sky.at(snap, lies, gale);
+    if (!sky) sky = { ...to };
+    else for (const k in to) sky[k] += Math.max(-dt * 0.3, Math.min(dt * 0.3, to[k] - sky[k]));
+  }
+  // how far the clouds hide the sun, 0 (clear) to 1
+  const gloom = () => (sky ? Math.min(1, Math.max(sky.rain * 0.9, sky.storm, sky.snow * 0.75, sky.fog * 0.6)) : 0);
   // where the light comes from for the lie of the land: opposite the shadows, fading at night and under rain
   function sunLight(tod) {
     const [dx, dy] = sunShadow(tod), l = Math.hypot(dx, dy) || 1, f = Math.max(0, Math.min(1, (tod - 0.06) / 0.64));
     const day = 1 - darkAt(tod);
-    return [-dx / l, -dy / l, Math.sin(Math.PI * f) * 0.8, (0.55 + 0.45 * day) * (snap.rain ? 0.6 : 1)];
+    return [-dx / l, -dy / l, Math.sin(Math.PI * f) * 0.8, (0.55 + 0.45 * day) * (1 - 0.6 * gloom())];
   }
   // which way the shadows fall (tile units for a crown of radius 1), from the time of day
   function sunShadow(tod) {
@@ -5714,12 +5725,11 @@ const TribeMap = (() => {
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, pics: stillMode ? glPics : null, under: stillMode ? { canvas: underCanvas, fresh: stillMode === 1 } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (snap.rain ? 0.45 : 1), wind: snap.weather === 'harsh' || snap.weather === 'storm' ? 1.2 : snap.rain ? 0.8 : 0.35, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
-      worldW: world.W, worldH: world.H, dark, warm: frameClose ? warmAt(snap.tod) : 0,
-      cloud: snap.rain || snap.weather === 'flood' ? 0.35 : 0.9, water: 1, vignette: frameClose ? 0.26 : 0.16,
-      ambient: snap.hasFire ? 1 : 0.8, glint: snap.season === 3 ? 0.4 : 1, winter: snap.season === undefined ? 0 : seasonAmounts().snow,
-      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: snap.rain ? 1 : snap.weather === 'flood' ? 0.8 : 0,
-      snow: snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5) ? (snap.weather === 'harsh' ? 1 : 0.45) : 0,
+      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (1 - 0.65 * gloom()), wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      worldW: world.W, worldH: world.H, dark, warm: (frameClose ? warmAt(snap.tod) : 0) * (1 - 0.6 * gloom()),
+      cloud: 0.9 * (1 - 0.7 * gloom()), water: 1, vignette: frameClose ? 0.26 : 0.16,
+      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow,
+      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -10167,6 +10177,7 @@ const TribeMap = (() => {
       cam.y += (p.y - cam.y) * 0.15;
     } else if (follow !== null) follow = null;
     const s = cam.s;
+    stepSky(dt);
     landBudget = 2; // landings laid out or painted afresh, a couple a frame
     routeBudget = 1; // ways worked out for new trade routes, at most one a frame
 
@@ -10457,9 +10468,9 @@ const TribeMap = (() => {
     drawSky(s, t);
 
     // falling snow and rain (on the GPU when it is on)
-    if (!glOn && (snap.season === 3 || (snap.season === 0 && seasonAmounts().snow > 0.5))) {
+    if (!glOn && sky.snow > 0.02) {
       // falling snow
-      const n = snap.weather === 'harsh' ? flakes.length : flakes.length * 0.45;
+      const n = flakes.length * sky.snow;
       ctx.fillStyle = 'rgba(255,255,255,0.8)';
       for (let k = 0; k < n; k++) {
         const d = flakes[k];
@@ -10469,11 +10480,11 @@ const TribeMap = (() => {
         ctx.fillRect(x, y, d.w > 3 ? 2 : 1.5, d.w > 3 ? 2 : 1.5);
       }
     }
-    if (!glOn && (snap.rain || snap.weather === 'flood')) {
+    if (!glOn && sky.rain > 0.02) {
       ctx.strokeStyle = 'rgba(180,210,255,0.35)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (const d of rain) {
+      for (const d of rain.slice(0, Math.ceil(rain.length * sky.rain))) {
         d.y += d.v * dt;
         if (d.y > 1) d.y -= 1;
         const x = d.x * W, y = d.y * H;
@@ -10610,6 +10621,7 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
       buildTerrain();
+      sky = null;
       groundVer++;
       glWater();
       wearPaths = null;
