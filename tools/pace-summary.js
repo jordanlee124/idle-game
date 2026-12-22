@@ -31,6 +31,14 @@ const ruleOf = (rs) => {
 };
 const avg = (rs, k) => { const v = Object.values(rs); return v.length ? (v.reduce((a, r) => a + (r[k] || 0), 0) / v.length).toFixed(1) : '-'; };
 const whole = (k, rs) => `${k} world: ${avg(rs, 'world')} people, ${avg(rs, 'places')} places, ${avg(rs, 'groups')} peoples; rulers: ${JSON.stringify(ruleOf(rs))}`;
+// the player's own people hour by hour: size, births, deaths, newcomers, gone over to others or come from them
+const byHour = (k, rs) => {
+  const v = Object.values(rs).map((r) => r.hourly).filter(Boolean);
+  if (!v.length) return [];
+  return Object.keys(v[0][1] || {}).map((f) => `${k} by hour, ${f}: ${Object.keys(v[0]).map((h) => (v.reduce((a, x) => a + ((x[h] || {})[f] || 0), 0) / v.length).toFixed(1)).join(' ')}`);
+};
+const perHour = [...byHour('head', head), ...byHour('base', base)];
+if (perHour.length) console.log(`::notice title=pace hourly::${perHour.join('%0A')}`);
 const text = [line('head', h), b ? line('base', b) : null, whole('head', head), b ? whole('base', base) : null, `per seed (head${b ? '/base' : ''}): ${rows}`].filter(Boolean).join('\n');
 console.log(text);
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```\n' + text + '\n```\n');

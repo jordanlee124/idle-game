@@ -25,6 +25,16 @@ function readLog() {
   for (const t of fresh) for (const k in RULE) if (RULE[k].test(t)) rule[k] = (rule[k] || 0) + 1;
   for (const t of fresh) for (const k in LAW) if (LAW[k].test(t)) law[k] = (law[k] || 0) + 1;
 }
+// what makes the player's own people grow or shrink, added up hour by hour: births, deaths, newcomers, and
+// those who went over to another people (married out, banished, fled) or came from one
+const isOwn = (p) => { const t = s.settlements[p.settle - 1], c = t && s.clans[t.clan - 1]; return !!c && !c.stranger; };
+const flow = { over: 0, back: 0 }, hourly = {};
+let side = new Map();
+function readSides() {
+  const now = new Map(s.people.map((p) => [p.id, isOwn(p)]));
+  for (const [id, own] of now) if (side.has(id) && side.get(id) !== own) flow[own ? 'back' : 'over']++;
+  side = now;
+}
 const t0 = Date.now();
 for (let i = 0; s.tick < H * HOUR; i++) {
   S.step(s);
@@ -34,11 +44,16 @@ for (let i = 0; s.tick < H * HOUR; i++) {
     years += s.people.length;
     for (const t of s.settlements) if (t.pop >= 12 && !t.nomad) { unrest += (t.unrest || 0) * t.pop; unrestN += t.pop; }
   }
-  if (s.tick % HOUR === 0) pop[s.tick / HOUR] = mine();
+  if (s.tick % 480 === 0) readSides();
+  if (s.tick % HOUR === 0) {
+    pop[s.tick / HOUR] = mine();
+    const places = s.settlements.filter((t) => t.pop && !s.clans[t.clan - 1].stranger);
+    hourly[s.tick / HOUR] = { own: pop[s.tick / HOUR], others: s.people.length - pop[s.tick / HOUR], joined: s.joined || 0, born: s.born || 0, died: s.died || 0, ...flow, places: places.length, peoples: new Set(places.map((t) => t.clan)).size };
+  }
 }
 const civ = s.buildings.filter((b) => b.type && b.type !== 'hut');
 console.log(JSON.stringify({
-  seed, hours: H, pop, end: mine(), world: s.people.length, settled,
+  seed, hours: H, pop, hourly, end: mine(), world: s.people.length, settled,
   places: s.settlements.filter((t) => t.pop).length, groups: s.clans.filter((c) => s.settlements.some((t) => t.pop && t.clan === c.id)).length,
   huts: s.buildings.filter((b) => b.built && (!b.type || b.type === 'hut')).length, civics: civ.filter((b) => b.built).length,
   techs: Math.max(0, ...s.clans.map((c) => Object.keys(c.techs || {}).length)),
