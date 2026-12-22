@@ -1573,7 +1573,7 @@ function findPath(s, x0, y0, x1, y1, boat, worn, cross) {
       found = true;
       break;
     }
-    if (f - h(i) > pfG[i] + 1e-6) continue; // stale entry
+    if (f - h(i) > pfG[i] + 1e-3) continue; // stale entry (pfG keeps only seven digits, so on a long way a tighter margin threw good steps away)
     expanded++;
     const x = i % W, y = (i / W) | 0;
     for (let dy = -1; dy <= 1; dy++)
