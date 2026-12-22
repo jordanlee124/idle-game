@@ -222,7 +222,7 @@ async function refreshPerson() {
   const sex = p.sex === 'f' ? 'Woman' : 'Man';
   const kind = p.age < 13 ? (p.sex === 'f' ? 'Girl' : 'Boy') : sex;
   $('pLine').textContent = `${kind}, ${Math.floor(p.age)} · ${p.task}${p.pregnant ? ' · expecting a child' : ''}`;
-  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}` : p.had && p.had.length ? ` · has had ${p.had.join(', ')}` : '') + (p.hurt ? ` · ${p.hurt}` : '');
+  $('pJob').textContent = (p.rank ? `${p.rank} · ` : '') + (p.skill ? `${p.job} · ${p.skill}` : p.job) + (p.sick ? ` · ill with ${p.sick}${p.sickNote ? ` (${p.sickNote})` : ''}` : p.had && p.had.length ? ` · has had ${p.had.join(', ')}` : '') + (p.hurt ? ` · ${p.hurt}` : '');
   $('pWealth').textContent = p.age >= 16 ? `${p.standing[0].toUpperCase() + p.standing.slice(1)} (savings ${p.wealth}${p.land ? ` · ${p.land} field${p.land > 1 ? 's' : ''}` : ''}${p.owes ? ` · owes ${p.owes}` : ''})${p.bound ? ` · in debt bondage to ${p.bound}` : ''}${p.mood ? ' · ' + p.mood : ''}${p.piety ? ' · ' + p.piety : ''}` : p.mood ? `Feels ${p.mood}` : '';
   $('pHunger').style.width = Math.max(0, Math.min(100, p.hunger)) + '%';
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
@@ -233,6 +233,8 @@ async function refreshPerson() {
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
   if (p.reads != null) fam.push(p.reads ? 'Can read and write' : 'Cannot read');
   if (p.raised) fam.push(p.raised);
+  if (p.tends) fam.push(`Nursing ${p.tends}`);
+  if (p.pulled) fam.push(`Has seen ${p.pulled} ${p.pulled === 1 ? 'person' : 'people'} through a bad sickness`);
   if (p.dowry) fam.push(p.dowry);
   if (p.feud) fam.push(p.feud);
   if (p.children) fam.push(`Children: ${p.children}`);

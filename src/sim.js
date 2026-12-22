@@ -991,6 +991,7 @@ function newClan(s, parent) {
     c.folk = folkOfClan(from);
     // settlers take what their people knew, and half-formed ideas, with them
     c.techs = { ...from.techs };
+    if (from.cures) c.cures = { ...from.cures };
     c.sparked = { ...from.sparked };
     for (const [id, v] of Object.entries(from.insight)) c.insight[id] = v * 0.5;
     if (from.research) c.insight[from.research.id] = (c.insight[from.research.id] || 0) + from.research.progress * 0.5;
@@ -1017,7 +1018,7 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'tends', 'tendedAt', 'pulled', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
@@ -1844,7 +1845,7 @@ const JOBS = {
   forester: { tasks: ['chop', 'plant'], ok: () => true },
   builder: { tasks: ['haul', 'build', 'mend'], ok: (c, st) => !!c.techs.shelter && !st.nomad },
   toolmaker: { tasks: ['craft', 'smelt'], ok: (c) => !!c.techs.knapping },
-  healer: { tasks: ['heal'], ok: (c) => !!c.techs.herbalism },
+  healer: { tasks: ['heal', 'nurse'], ok: (c) => !!c.techs.herbalism },
   tailor: { tasks: ['sew'], ok: (c) => !!c.techs.hides },
   potter: { tasks: ['pot'], ok: (c, st) => !!c.techs.pottery && !st.nomad },
   miner: { tasks: ['mine', 'smelt'], ok: (c, st) => !!c.techs.mining && !st.nomad },
@@ -2129,6 +2130,11 @@ function marketJobs(s, st, c, adults, want, have, give) {
     const p = adults.filter((q) => q.job !== 'healer' && q.job !== 'priest').sort((a, b) => fitOf('builder', b, c) - fitOf('builder', a, c) || (a.income || 0) - (b.income || 0))[0];
     if (p) enter(p, 'builder');
   }
+  // and every village has someone who knows the herbs, paid well or not: beside her other work, as it always was
+  if (open('healer') && cap.healer > 0 && !(have.healer > 0)) {
+    const p = adults.filter((q) => q.job !== 'builder' && q.job !== 'priest' && !q.unfree).sort((a, b) => fitOf('healer', b, c) - fitOf('healer', a, c) || (a.income || 0) - (b.income || 0) || a.id - b.id)[0];
+    if (p) enter(p, 'healer');
+  }
   // priests and healers beyond what the shrines and the sick need go back to other work
   for (const j of ['priest', 'healer', 'trader', 'builder', 'toolmaker', 'tailor', 'potter', 'miner']) {
     if (cap[j] == null) continue;
@@ -2161,6 +2167,7 @@ function marketJobs(s, st, c, adults, want, have, give) {
   const poorest = adults.filter((p) => p.job).sort((a, b) => (a.income || 0) - (b.income || 0));
   for (const p of poorest) {
     if (moves <= 0) break;
+    if (p.job === 'healer' && (have.healer || 0) <= 1) continue; // the only one here who knows the herbs
     const b = best(p.job, p);
     if (!b) continue;
     // it must pay clearly more than the trade they know (skill counts for something)
@@ -4356,6 +4363,7 @@ function pilgrimVisit(s, p, h, task) {
     if (host && host.pop) host.chest = (host.chest || 0) + gift; // where nobody keeps the place, the offerings go into the water
   }
   if (p.sick) {
+    turnSick(s, p); // the long road brings the sickness to its turn
     const fatal = p.sick.fatal;
     if (!fatal || rnd(s) < CURE[h.kind] * (0.6 + h.fame / 125)) {
       // rest, clean water, care, and faith: the sick go home well, and the tale goes with them
@@ -8227,7 +8235,7 @@ function gatesDay(s) {
     if (!near) continue;
     const was = gatesShut(s, st);
     st.gatesUntil = s.tick + DAY + 2; // still shut at the next daily check, so one line per closing
-    if (!was) log(s, `${st.name} shut its gates against ${DISEASES[near.outbreak.k].name} in ${near.name}. Carts and traders are turned away, nobody comes in without a reason, and bread is dear inside the walls.`, 'hurt');
+    if (!was && (isMine(c) || illTold(s, st, near.outbreak.k))) log(s, `${st.name} shut its gates against ${DISEASES[near.outbreak.k].name} in ${near.name}. Carts and traders are turned away, nobody comes in without a reason, and bread is dear inside the walls.`, 'hurt');
   }
 }
 // the rich of a stricken town flee to the country, and some of them carry the sickness
@@ -8248,7 +8256,7 @@ function richFlee(s, o, k) {
     n++;
   }
   const carried = rnd(s) < 0.35 && !(to.immuneTo && to.immuneTo[k] > s.tick) && !(to.endemic && to.endemic[k]);
-  log(s, `As ${DISEASES[k].name} broke out in ${o.name}, ${flee[0].name} and the other rich households, ${n} people, fled to ${to.name} in the country${carried ? ', and brought the sickness with them' : ''}.`, 'hurt');
+  if (illTold(s, o, k)) log(s, `As ${DISEASES[k].name} broke out in ${o.name}, ${flee[0].name} and the other rich households, ${n} people, fled to ${to.name} in the country${carried ? ', and brought the sickness with them' : ''}.`, 'hurt');
   if (carried && !to.outbreak) startOutbreak(s, to, k, o);
 }
 const DISEASES = {
@@ -8276,6 +8284,9 @@ function sanitation(s, st, c) {
 const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}));
 // is a sickness loose anywhere in the world (an outbreak, or living in a city)?
 const looseAnywhere = (s, k) => s.settlements.some((t) => t.pop && ((t.outbreak && t.outbreak.k === k) || (t.endemic && t.endemic[k])));
+// in a busy world every cough in every village would bury the rest of the chronicle: one's own people's
+// serious sicknesses are told from the start, other peoples' only when they are a terror, or have killed many
+const illTold = (s, st, k) => s.people.length < BUSY_WORLD || DISEASES[k].lethal >= (isMine(clanOfSt(s, st)) ? 0.05 : 0.15);
 function startOutbreak(s, o, k, from) {
   const c = clanOfSt(s, o), d = DISEASES[k];
   if (d.lethal >= 0.05 && o.pop >= 30 && !o.nomad) richFlee(s, o, k);
@@ -8284,24 +8295,25 @@ function startOutbreak(s, o, k, from) {
   if (!fresh) metOf(s, c)[k] = s.tick;
   if (from) {
     const other = from.clan !== o.clan;
-    log(s, fresh && other ? `Travellers from ${from.name} brought ${d.name} to ${o.name}. Nobody among the ${c.name} has ever had it.` : `${cap1(d.name)} spread from ${from.name} to ${o.name}.`, 'hurt');
+    if (fresh || illTold(s, o, k)) log(s, fresh && other ? `Travellers from ${from.name} brought ${d.name} to ${o.name}. Nobody among the ${c.name} has ever had it.` : `${cap1(d.name)} spread from ${from.name} to ${o.name}.`, 'hurt');
     if (fresh && other) histMark(s, 'plague', `${cap1(d.name)} reached the ${c.name}`);
   }
 }
-// one person falls ill; whether it kills them depends on age, food, who can nurse them, and whether
-// their people have ever met it
+// one person falls ill. How dangerous it is for them depends on age, food and whether their people have
+// ever met it; whether they live is settled later, when the sickness turns (turnSick), and until then
+// it matters who sits by the bed and whether a healer comes
 function catchIt(s, st, c, p, k, res, mild) {
   const d = DISEASES[k], ob = st.outbreak && st.outbreak.k === k ? st.outbreak : null;
   const a = ageYears(s, p);
-  const healer = res.some((q) => q.job === 'healer') ? 0.7 : 1;
-  const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1) * (st.monk ? 0.85 : 1); // the monks nurse the sick
-  let cfr = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * (p.lean > s.tick - DAY ? FAMINE_CFR : 1) * healer * care * (mild || 1);
-  const mercy = Math.pow(0.85, mlvl(s, c, 'mercy')) * (gifted(s, c, 'fertile', 'herbs') ? 0.9 : 1);
-  if (ob && ob.fresh) cfr *= 2 * (ob.many ? 1.4 : 1); // never met before: all at once, and nobody to nurse them
+  let risk = d.lethal * (a < 5 || a > 55 ? 2.5 : 1) * (p.hunger < 30 ? 1.5 : 1) * (p.lean > s.tick - DAY ? FAMINE_CFR : 1) * (mild || 1);
+  if (ob && ob.fresh) risk *= 2; // never met before
+  risk = Math.min(0.9, risk);
   const len = Math.round(d.days * DAY * (0.7 + rnd(s) * 0.6));
-  const roll = rnd(s), fatal = roll < Math.min(0.9, cfr * mercy);
-  p.sick = { k, until: s.tick + len, len, fatal };
-  if (!fatal && roll < Math.min(0.9, cfr)) spared(s, p, 'mercy', `of ${d.name}`);
+  // most cases are light and walked off; the bad ones take to their beds, and only they are in danger
+  const badly = Math.min(0.95, 0.2 + risk * 2);
+  const abed = rnd(s) < badly;
+  p.sick = { k, at: s.tick, turn: s.tick + Math.round(len * TURN_AT), until: s.tick + len, len, risk: abed ? Math.min(0.95, risk / badly) : 0, abed, nursed: 0, eff: 0, fatal: false };
+  if (ob && !ob.first) ob.first = fullName(s, p);
 }
 const FAMINE_CFR = 1.8, FAMINE_CATCH = 4, FAMINE_DEATH = 1.8; // a starving body fights off nothing
 function sicknessDay(s) {
@@ -8326,7 +8338,8 @@ function sicknessDay(s) {
     const crowd = Math.min(3, 0.4 + st.pop / 35) * (st.nomad ? 0.3 : 1);
     // in a hungry time the flux and the fevers find the weak: the famine sicknesses
     const lean = res.length ? res.filter((p) => p.lean > s.tick - DAY).length / res.length : 0;
-    const care = (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1);
+    const healers = res.filter((p) => p.job === 'healer').length;
+    const care = 1 - (1 - (c.techs.medicine ? 0.8 : 1) * (c.techs.physicians ? 0.7 : 1)) * Math.min(1, (healers * 30) / Math.max(1, st.pop));
     // crowd diseases at home in a city: each child (and each newcomer who never had it) catches it sooner or later
     if (st.endemic) for (const k of Object.keys(st.endemic)) {
       const d = DISEASES[k];
@@ -8358,16 +8371,21 @@ function sicknessDay(s) {
     if (ob) {
       const d = DISEASES[ob.k];
       const water = d.water ? sanitation(s, st, c) : 1;
+      const slow = healers ? slowsIt(c, ob.k) : 1;
+      const homes = new Set(ob.homes || []), fell = new Set(); // it runs through a household, and those at the bedside are in most danger
       let newly = 0;
       for (const p of res) {
         if (p.sick || (p.immune && p.immune[ob.k])) continue;
-        if (rnd(s) < d.spread * crowd * water * care * 3 * (ob.fresh ? 1.5 : 1) * (p.lean > s.tick - DAY && !d.crowd ? 1.6 : 1)) {
+        if (rnd(s) < d.spread * crowd * water * care * slow * (p.tendedAt > s.tick - DAY ? 1.8 : p.home && homes.has(p.home) ? 1.5 : 0.9) * 3 * (ob.fresh ? 1.5 : 1) * (p.lean > s.tick - DAY && !d.crowd ? 1.6 : 1)) {
           catchIt(s, st, c, p, ob.k, res);
+          if (p.home) fell.add(p.home);
           newly++;
         }
       }
+      ob.homes = [...fell];
       ob.cases += newly;
       const ill = res.filter((p) => p.sick).length;
+      ob.peak = Math.max(ob.peak || 0, ill);
       if (ob.fresh && !ob.many && ill >= res.length * 0.4 && res.length >= 6) {
         ob.many = true;
         c.manyTold = c.manyTold || {};
@@ -8384,7 +8402,9 @@ function sicknessDay(s) {
         }
       }
       if (!ill && !newly) {
-        const end = `${cap1(d.name)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}.` : 'Nobody died of it.'}`;
+        const end = `${cap1(d.name)} has passed from ${st.name}. ${ob.dead ? `It took ${ob.dead} ${ob.dead === 1 ? 'life' : 'lives'}${ob.cases > ob.dead ? ` of the ${ob.cases} who fell ill` : ''}.` : 'Nobody died of it.'}`;
+        (st.ills = st.ills || []).push({ k: ob.k, day: ob.day, end: dayOf(s), cases: ob.cases, dead: ob.dead, first: ob.first || null, abed: ob.abed || 0, nursed: ob.nursed || 0, seen: ob.seen || 0 });
+        if (st.ills.length > 6) st.ills.shift();
         metOf(s, c)[ob.k] = s.tick;
         if (ob.dead >= Math.max(3, (st.popYear || st.pop) * 0.06)) st.dreadAt = s.tick; // they will not forget it
         st.outbreak = null;
@@ -8402,7 +8422,7 @@ function sicknessDay(s) {
           (st.endemic = st.endemic || {})[ob.k] = s.tick;
           log(s, `${end} But it has not gone: ${st.name} is big enough that there is always someone who has not had it yet, so it lingers and comes back for each new crop of children.`, 'hurt');
         } else {
-          log(s, end, 'hurt');
+          if (illTold(s, st, ob.k) || ob.dead >= (isMine(c) ? 1 : 4)) log(s, end, 'hurt');
           st.immuneTo = st.immuneTo || {};
           st.immuneTo[ob.k] = s.tick + YEAR * 2; // the survivors will not catch it again soon
         }
@@ -8437,7 +8457,7 @@ function sicknessDay(s) {
           log(s, `A new sickness, ${d.name}, has come out of the ${d.herd} kept at ${st.name}. Nobody has seen it before.`, 'hurt');
           histMark(s, 'plague', `${cap1(d.name)} came out of the herds at ${st.name}`);
         } else {
-          log(s, `${cap1(d.name)} broke out in ${st.name}.${d.rats ? ' It came with the rats in the grain off the boats and caravans.' : ''}`, 'hurt');
+          if (illTold(s, st, k)) log(s, `${cap1(d.name)} broke out in ${st.name}.${d.rats ? ' It came with the rats in the grain off the boats and caravans.' : ''}`, 'hurt');
           if (d.trade || d.rats) histMark(s, 'plague', `${cap1(d.name)} broke out in ${st.name}`);
         }
         break;
@@ -8447,24 +8467,278 @@ function sicknessDay(s) {
 }
 // what being ill does to a person, each tick
 function sickTick(s, p, kx) {
-  const d = DISEASES[p.sick.k];
-  if (s.tick >= p.sick.until) {
+  const q = p.sick, d = DISEASES[q.k];
+  if (s.tick >= q.until) {
     p.immune = p.immune || {};
-    p.immune[p.sick.k] = true;
+    p.immune[q.k] = true;
     p.sick = null;
+    if (q.abed) sickTold(s, p, q);
     return false;
   }
+  if (q.turn && s.tick >= q.turn) turnSick(s, p);
   const st = stOf(s, p);
   // the sickness wears everyone down; those it will kill fade to the end
-  if (p.sick.fatal) p.health -= (105 / (p.sick.len || DAY)) * STRIDE;
-  else p.health = Math.max(12, p.health - (35 * STRIDE) / (p.sick.len || DAY));
+  if (q.fatal) p.health -= (q.fade || 105 / (q.len || DAY)) * STRIDE;
+  else p.health = Math.max(12, p.health - (35 * STRIDE) / (q.len || DAY));
   if (p.health <= 0) {
-    if (st.outbreak && st.outbreak.k === p.sick.k) st.outbreak.dead++;
-    else if (st.endemic && st.endemic[p.sick.k]) (st.endemicDead = st.endemicDead || {})[p.sick.k] = (st.endemicDead[p.sick.k] || 0) + 1;
+    if (st.outbreak && st.outbreak.k === q.k) st.outbreak.dead++;
+    else if (st.endemic && st.endemic[q.k]) (st.endemicDead = st.endemicDead || {})[q.k] = (st.endemicDead[q.k] || 0) + 1;
+    if (p.job === 'healer' && (p.xp || 0) > 20 && isMine(kx)) log(s, `${fullName(s, p)}, who tended the sick of ${st.name}, took ${d.name} from them and died of it.`, 'hurt');
     die(s, p, d.name);
     return true;
   }
   return false;
+}
+
+// ---- care of the sick ----
+// Before there was any cure, what saved most people was plain nursing: somebody to bring water and
+// broth, keep the fire in and turn the bedding. The family does it, and goes without that work and into
+// that danger to do it; someone with no kin has to hope for a neighbour, and when half a place is down
+// at once there is nobody left on their feet to nurse the rest. A healer goes round the beds, the worst
+// first, and can only be at one at a time. Healers learn remedies from the cases they see, and teach
+// them to those who come after; until they are written down, they can die with the last healer. Some
+// of what they are sure of does nothing, and some does harm.
+const TURN_AT = 0.55; // how far into a sickness it turns, for better or worse
+const ALONE = 1.2, NURSED = 0.52; // the danger with nobody at the bedside, and with someone there all along
+const NURSE_NEED = 0.3, HEAL_MAX = 0.5;
+const REMEDIES = {
+  // for: what it is given for; eff: how much of the danger it takes away; spread: how far it slows the catching
+  willow: { name: 'willow bark tea', for: ['fever', 'grippe', 'cough'], eff: 0.12, found: 'that a tea of willow bark brings a fever down' },
+  broth: { name: 'barley water with honey and salt', for: ['flux'], eff: 0.25, need: 'farming', found: 'that barley water with honey and a little salt, given sip by sip, keeps those with the flux alive' },
+  spring: { name: 'drinking only from the spring', for: ['flux'], eff: 0, spread: 0.75, found: 'that those who drink from the spring, and not below the middens, seldom take the flux' },
+  apart: { name: 'keeping the sick apart', for: ['pox', 'rash', 'grippe', 'swelling'], eff: 0, spread: 0.8, need: 'medicine', found: 'that fewer fall ill when the sick are kept apart from the well' },
+  honey: { name: 'honey and clean linen on wounds', for: ['wound'], eff: 0.25, found: 'that a wound washed and dressed with honey does not go bad' },
+  wormwood: { name: 'sweet wormwood', for: ['fever'], eff: 0.25, need: 'medicine', found: 'that sweet wormwood, steeped cold, breaks the marsh fever' },
+  poppy: { name: 'poppy juice', for: ['cough', 'flux', 'wound'], eff: 0.1, need: 'medicine', found: 'that poppy juice quiets a cough and lets those in pain sleep' },
+  smoke: { name: 'sweet smoke against bad air', for: ['pox', 'swelling', 'fever'], eff: 0, false: true, found: 'to burn sweet herbs by the sickbed against the bad air' },
+  blood: { name: 'letting blood', for: ['fever', 'grippe', 'pox', 'swelling'], eff: -0.08, false: true, need: 'physicians', found: 'to open a vein and let the sickness out with the blood' },
+};
+const FIND_CURE = 0.006;
+const knows = (c, id) => !!(c.cures && c.cures[id]);
+const curesFor = (c, k) => Object.keys(c.cures || {}).filter((id) => REMEDIES[id] && REMEDIES[id].for.includes(k));
+const slowsIt = (c, k) => curesFor(c, k).reduce((m, id) => m * (REMEDIES[id].spread || 1), 1);
+const isAbed = (p) => !!p.sick && (p.sick.abed || p.health < 45);
+// how much of the danger one visit from this healer takes away
+function healing(c, h, k) {
+  let e = 0.1 + (c.techs.medicine ? 0.08 : 0) + (c.techs.physicians ? 0.08 : 0) + Math.min(0.06, (h.xp || 0) * 0.001);
+  for (const id of curesFor(c, k)) e += REMEDIES[id].eff;
+  return Math.max(0, Math.min(HEAL_MAX, e)) * (k === 'swelling' ? 0.3 : 1); // nothing they have does much against the black swelling
+}
+// the turn of a sickness: from here they mend or fade
+function turnSick(s, p) {
+  const q = p.sick;
+  if (!q.turn) return; // turned already (or caught before any of this was kept)
+  const nursed = Math.min(1, q.nursed / Math.max(1, NURSE_NEED * (q.turn - q.at)));
+  q.turn = 0;
+  if (!q.abed) return;
+  const st = stOf(s, p), ob = st.outbreak && st.outbreak.k === q.k ? st.outbreak : null;
+  if (ob) {
+    ob.abed = (ob.abed || 0) + 1;
+    if (nursed >= 0.5) ob.nursed = (ob.nursed || 0) + 1;
+    if (q.healer) ob.seen = (ob.seen || 0) + 1;
+  }
+  const c = kp(s, p), danger = q.risk * (ALONE - (ALONE - NURSED) * nursed) * (st.monk ? 0.85 : 1) * (1 - q.eff); // the monks nurse the sick
+  const mercy = Math.pow(0.85, mlvl(s, c, 'mercy')) * (gifted(s, c, 'fertile', 'herbs') ? 0.9 : 1);
+  const roll = rnd(s);
+  q.fatal = roll < Math.min(0.95, danger * mercy);
+  if (!q.fatal && roll < Math.min(0.95, danger)) spared(s, p, 'mercy', `of ${DISEASES[q.k].name}`);
+  if (q.fatal) q.fade = (p.health + 5) / Math.max(STRIDE, q.until - s.tick);
+}
+// someone got up again from a bad sickness: it goes into their story, and the healer's name grows
+function sickTold(s, p, q) {
+  const n = q.by && byId(s, q.by), h = q.healer && byId(s, q.healer), what = DISEASES[q.k].name;
+  lifeAdd(s, p, 'sick', `Lived through ${what}${n && q.nursed > 0 ? `, nursed by ${q.word === 'neighbour' ? 'a neighbour' : `${hisHer(p)} ${q.word}`} ${n.name}` : h ? `, tended by the healer ${h.name}` : ''}.`);
+  if (n && q.nursed > 0) lifeAdd(s, n, 'sick', `Nursed ${q.word === 'neighbour' ? 'a neighbour' : `${hisHer(n)} ${q.back}`} ${p.name} through ${what}.`);
+  if (!h || q.risk < 0.08) return;
+  h.pulled = (h.pulled || 0) + 1;
+  if (h.pulled !== 10 && h.pulled !== 40) return;
+  const st = stOf(s, h);
+  lifeAdd(s, h, 'deed', `${h.pulled} people had now risen from a bad sickness under ${hisHer(h)} care.`);
+  if (isMine(kp(s, h))) log(s, h.pulled === 10 ? `${fullName(s, h)}, the healer of ${st.name}, has seen ten people through a bad sickness. Families send for ${h.sex === 'f' ? 'her' : 'him'} first now.` : `Forty people owe their lives, or say they do, to ${fullName(s, h)}, the healer of ${st.name}.`, 'mile');
+}
+// who sits with them: the nearest kin who is on their feet, or a neighbour if one is willing
+function findNurse(s, p, res, free) {
+  const ok = (q, min) => !!q && q !== p && q.settle === p.settle && free.has(q.id) && ageYears(s, q) >= min;
+  const kin = (q, min, word, back) => (ok(q, min) ? { q, word, back } : null);
+  const son = p.sex === 'f' ? 'daughter' : 'son', wed = p.sex === 'f';
+  const mo = byId(s, p.mother), fa = byId(s, p.father), grown = ageYears(s, p) >= 16;
+  const w = kin(byId(s, p.partner), 14, wed ? 'husband' : 'wife', wed ? 'wife' : 'husband');
+  const got = (grown && w) || kin(mo, 14, 'mother', son) || (!grown && kin(byId(s, p.foster), 14, 'foster mother', 'foster child')) || null;
+  if (got) return got;
+  const child = res.filter((q) => (q.mother === p.id || q.father === p.id) && ok(q, 12)).sort((a, b) => (a.sex === 'f' ? 0 : 1) - (b.sex === 'f' ? 0 : 1) || a.born - b.born)[0];
+  if (child) return { q: child, word: child.sex === 'f' ? 'daughter' : 'son', back: p.sex === 'f' ? 'mother' : 'father' };
+  const f = kin(fa, 14, 'father', son);
+  if (f) return f;
+  const gran = [mo, fa].map((x) => x && byId(s, x.mother)).find((x) => ok(x, 14));
+  if (gran) return { q: gran, word: 'grandmother', back: p.sex === 'f' ? 'granddaughter' : 'grandson' };
+  const sib = res.find((q) => ((q.mother && q.mother === p.mother) || (q.father && q.father === p.father)) && ok(q, 12));
+  if (sib) return { q: sib, word: sib.sex === 'f' ? 'sister' : 'brother', back: p.sex === 'f' ? 'sister' : 'brother' };
+  // nobody of their own: in a village someone looks in; in a city, or when the sickness is a terror, fewer do
+  if (rnd(s) >= (res.length < 40 ? 0.7 : 0.4) * (DISEASES[p.sick.k].lethal >= 0.15 ? 0.5 : 1)) return null;
+  const near = res.filter((q) => q.sex === 'f' && q.job !== 'healer' && !q.tends && ok(q, 16) && !(q.nursingUntil > s.tick)).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y) || a.id - b.id)[0];
+  return near ? { q: near, word: 'neighbour', back: 'neighbour' } : null;
+}
+function careDay(s) {
+  const down = new Map();
+  for (const p of s.people) {
+    if (p.tends) {
+      const q = byId(s, p.tends);
+      if (!q || !isAbed(q) || q.settle !== p.settle) delete p.tends;
+    }
+    if (isAbed(p) && !p.outlaw) (down.get(p.settle) || down.set(p.settle, []).get(p.settle)).push(p);
+  }
+  for (const st of s.settlements) {
+    const beds = down.get(st.id);
+    if (!beds) {
+      if (st.beds) delete st.beds;
+      continue;
+    }
+    st.beds = beds.map((p) => p.id); // the beds the healers go round
+    const res = s.people.filter((p) => p.settle === st.id);
+    const free = new Set(res.filter((p) => !isAbed(p) && !p.outlaw && !(p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim')) && Math.hypot(p.x - st.x, p.y - st.y) < 40).map((p) => p.id));
+    const load = new Map();
+    for (const p of res) if (p.tends) load.set(p.id, 1);
+    let alone = 0;
+    for (const p of beds.sort((a, b) => (b.sick.risk || 0) - (a.sick.risk || 0) || a.id - b.id)) {
+      const now = p.sick.by && byId(s, p.sick.by);
+      if (now && free.has(now.id) && now.settle === p.settle) continue;
+      const n = findNurse(s, p, res, free);
+      if (!n) {
+        alone++;
+        continue;
+      }
+      p.sick.by = n.q.id;
+      p.sick.word = n.word;
+      p.sick.back = n.back;
+      if (!n.q.tends) n.q.tends = p.id;
+      const m = (load.get(n.q.id) || 0) + 1;
+      load.set(n.q.id, m);
+      if (m >= 3) free.delete(n.q.id); // one pair of hands can mind three beds and no more
+    }
+    const ob = st.outbreak;
+    if (ob && !ob.short && beds.length >= 6 && alone >= beds.length * 0.4) {
+      ob.short = true;
+      if (isMine(clanOfSt(s, st))) log(s, `${beds.length} people lie sick in ${st.name}, and ${alone} of them have nobody to sit with them.`, 'hurt');
+    }
+  }
+  curesDay(s);
+}
+const dryAt = (s, x, y) => inMap(Math.floor(x), Math.floor(y)) && s.tiles[idx(Math.floor(x), Math.floor(y))] !== T.WATER;
+// where the sick lie: on a pallet by the door, in the light and air, one beside another; by the hearth in winter
+function bedSpot(s, p, st) {
+  const h = p.home && s.buildings.find((b) => b.id === p.home && b.built);
+  if (!h) {
+    const at = homeSpot(s, p);
+    return { tx: at.x, ty: at.y };
+  }
+  const x = h.x + 0.5, y = h.y + 0.5;
+  if (seasonOf(s) === 3) return { tx: x, ty: y };
+  const row = Math.max(0, (st.beds || []).filter((id) => { const q = byId(s, id); return q && q.home === p.home; }).indexOf(p.id));
+  const by = y + 0.8 + 0.6 * Math.min(row, 3);
+  return dryAt(s, x, by) ? { tx: x, ty: by } : { tx: x, ty: y };
+}
+// and where someone stands to tend them: at one side, a healer at the other
+function bedside(s, q, side) {
+  const x = q.x + side * 0.85;
+  return isAbed(q) && dryAt(s, x, q.y) ? [x, q.y] : [q.x, q.y];
+}
+// the next bed a carer should be at: of those they mind, the one longest left
+function bedOf(s, p, st) {
+  const mine = (st.beds || []).map((id) => byId(s, id)).filter((q) => q && q.sick && q.sick.by === p.id && isAbed(q) && q.settle === p.settle);
+  if (!mine.length) {
+    delete p.tends;
+    return null;
+  }
+  mine.sort((a, b) => (a.sick.nursed || 0) - (b.sick.nursed || 0) || a.id - b.id);
+  p.tends = mine[0].id;
+  return mine[0];
+}
+// where a healer is wanted: the worst case not yet seen, before it turns
+function wantsHealer(s, h, st) {
+  let best = null;
+  for (const id of st.beds || []) {
+    const q = byId(s, id);
+    if (!q || q === h || !q.sick || !q.sick.turn || q.sick.healer || (q.sick.sent > s.tick && q.sick.sentTo !== h.id) || q.settle !== st.id || Math.hypot(q.x - st.x, q.y - st.y) > 25) continue;
+    if (!best || q.sick.risk > best.sick.risk) best = q;
+  }
+  if (best) {
+    best.sick.sent = s.tick + 80; // the others go elsewhere meanwhile
+    best.sick.sentTo = h.id;
+  }
+  return best;
+}
+// what a healer's visit does, and what the healer may learn from it
+function healVisit(s, c, h, q) {
+  const k = q.sick ? q.sick.k : q.hurt && q.hurt.until > s.tick ? 'wound' : null;
+  if (q.sick && q.sick.turn && !q.sick.healer) {
+    q.sick.healer = h.id;
+    q.sick.eff = healing(c, h, q.sick.k);
+    h.tendedAt = s.tick;
+  } else if (k === 'wound' && !q.hurt.dressed) {
+    q.hurt.dressed = true;
+    q.hurt.until = s.tick + Math.round((q.hurt.until - s.tick) * (1 - healing(c, h, 'wound') * 0.6));
+  } else return;
+  if (rnd(s) >= FIND_CURE * (c.techs.medicine ? 1.5 : 1) * (c.techs.physicians ? 1.5 : 1)) return;
+  const open = Object.keys(REMEDIES).filter((id) => REMEDIES[id].for.includes(k) && !knows(c, id) && (!REMEDIES[id].need || c.techs[REMEDIES[id].need]));
+  if (!open.length) return;
+  const id = pick(s, open);
+  (c.cures = c.cures || {})[id] = { at: s.tick, who: h.name, st: stOf(s, h).name };
+  lifeAdd(s, h, 'deed', `Found ${REMEDIES[id].found}.`);
+  if (isMine(c)) log(s, `${fullName(s, h)}, the healer of ${stOf(s, h).name}, has ${REMEDIES[id].false ? 'taken' : 'found'} ${REMEDIES[id].found}.${REMEDIES[id].false ? ' It is widely believed.' : ''}`, 'discover');
+}
+// remedies pass between peoples who trade, and are forgotten when nobody is left who learned them
+function curesDay(s) {
+  for (const t of s.trades || []) {
+    if (s.tick - t[4] >= DAY || rnd(s) >= 0.02) continue;
+    const A = s.settlements[t[0] - 1], B = s.settlements[t[1] - 1];
+    if (!A || !B || !A.pop || !B.pop || A.clan === B.clan) continue;
+    const a = clanOfSt(s, A), b = clanOfSt(s, B);
+    for (const [from, to, at] of [[a, b, B], [b, a, A]]) {
+      const id = Object.keys(from.cures || {}).find((x) => REMEDIES[x] && !knows(to, x) && to.techs.herbalism && (!REMEDIES[x].need || to.techs[REMEDIES[x].need]));
+      if (!id) continue;
+      (to.cures = to.cures || {})[id] = { at: s.tick, from: from.name, st: at.name };
+      if (isMine(to)) log(s, `Traders from the ${from.name} taught the healers of ${at.name} a remedy: ${REMEDIES[id].name}.`, 'discover');
+      break;
+    }
+  }
+  const keep = new Set();
+  for (const p of s.people) if (p.job === 'healer') keep.add(kp(s, p).id);
+  for (const c of s.clans) {
+    if (!c.cures || c.techs.writing || keep.has(c.id)) {
+      if (c.healerless) delete c.healerless;
+      continue;
+    }
+    c.healerless = c.healerless || s.tick;
+    if (s.tick - c.healerless < YEAR) continue;
+    const lost = Object.keys(c.cures).filter((id) => REMEDIES[id]).map((id) => REMEDIES[id].name);
+    delete c.cures;
+    delete c.healerless;
+    if (lost.length && isMine(c)) log(s, `The last healer of the ${c.name} left no one who had learned from them, and what they knew is forgotten: ${andList(lost)}.`, 'hurt');
+  }
+}
+// an outbreak as it stands: who is down, who has someone with them, whom a healer has seen
+function outbreakNow(s, t) {
+  const o = t.outbreak, beds = s.people.filter((p) => p.settle === t.id && isAbed(p));
+  return { first: o.first || null, from: o.from, cases: o.cases, abed: beds.length, alone: beds.filter((p) => { const n = p.sick.by && byId(s, p.sick.by); return !n || isAbed(n); }).length, seen: beds.filter((p) => p.sick.healer).length };
+}
+// the Sickness part of the People screen: what is loose, what the healers know, and what has passed
+function sickView(s, c, sts) {
+  const ids = new Set(sts.map((t) => t.id));
+  const healers = s.people.filter((p) => p.job === 'healer' && ids.has(p.settle)).sort((a, b) => (b.pulled || 0) - (a.pulled || 0) || (b.xp || 0) - (a.xp || 0));
+  const now = sts.filter((t) => t.outbreak).map((t) => ({ place: t.name, name: DISEASES[t.outbreak.k].name, ill: s.people.filter((p) => p.settle === t.id && p.sick).length, dead: t.outbreak.dead, ...outbreakNow(s, t) }));
+  const past = sts.flatMap((t) => (t.ills || []).map((o) => ({ ...o, place: t.name, name: DISEASES[o.k].name, ago: Math.floor(((dayOf(s) - o.end) * DAY) / YEAR) }))).sort((a, b) => b.end - a.end || b.cases - a.cases).slice(0, 8);
+  return {
+    now, past, healers: healers.length, best: healers.slice(0, 3).map((p) => ({ name: fullName(s, p), place: stOf(s, p).name, pulled: p.pulled || 0 })),
+    cures: Object.keys(c.cures || {}).filter((id) => REMEDIES[id]).map((id) => ({ name: REMEDIES[id].name, for: REMEDIES[id].for.map((k) => (k === 'wound' ? 'wounds' : DISEASES[k].name.replace(/^(a|the) /, ''))), works: REMEDIES[id].eff > 0 || !!REMEDIES[id].spread, harm: REMEDIES[id].eff < 0, who: c.cures[id].who || null, st: c.cures[id].st || null, from: c.cures[id].from || null })),
+    written: !!c.techs.writing,
+  };
+}
+// how someone's sickness stands, for their card
+function sickNote(s, p) {
+  const q = p.sick;
+  if (!q || !isAbed(p)) return null;
+  const n = q.by && byId(s, q.by), h = q.healer && byId(s, q.healer);
+  return [q.turn === 0 && !q.fatal ? 'over the worst' : q.fatal ? 'sinking' : 'lying abed', n ? `nursed by ${q.word === 'neighbour' ? 'a neighbour' : `${hisHer(p)} ${q.word}`} ${n.name}` : 'nobody to nurse them', h ? `seen by the healer ${h.name}` : null].filter(Boolean).join(', ');
 }
 
 // ---------- storage and soil ----------
@@ -10956,9 +11230,18 @@ function decide(s, p) {
     }
   }
   // the very sick lie abed and work at nothing
-  if (p.sick && p.health < 45 && age >= 6) {
-    const h = homeSpot(s, p);
-    return { type: 'socialize', tx: h.x, ty: h.y, t: 60 };
+  if (isAbed(p) && (age >= 6 || p.sick.abed)) {
+    return { type: 'socialize', ...bedSpot(s, p, st), t: 60, abed: true };
+  }
+  // the healer goes round the beds first, even before their own
+  if (p.job === 'healer' && st.beds) {
+    const q = wantsHealer(s, p, st);
+    if (q) return { type: 'heal', who: q.id };
+  }
+  // someone of theirs lies sick: they sit with them, with an hour snatched here and there for work
+  if (p.tends && rnd(s) < 0.8) {
+    const q = bedOf(s, p, st);
+    if (q) return { type: 'nurse', who: q.id };
   }
   // everyone gathers in the square on a festival day
   if (st.feastUntil > s.tick && age >= 6 && rnd(s) < 0.6) return { type: 'socialize', tx: st.x + (rnd(s) - 0.5) * 5, ty: st.y + (rnd(s) - 0.5) * 5, t: 60 };
@@ -11098,7 +11381,7 @@ function decide(s, p) {
     if (holy) options.push({ w: 3, task: { type: 'pray', tx: holy.x + 0.5, ty: holy.y + 1.3, t: 60 } });
   }
   if (job === 'healer') {
-    const hurt = s.people.find((q) => q.settle === st.id && q !== p && q.health < 80);
+    const hurt = s.people.find((q) => q.settle === st.id && q !== p && (q.health < 80 || (q.hurt && !q.hurt.dressed && q.hurt.until > s.tick)));
     if (hurt) options.push({ w: 4, task: { type: 'heal', who: hurt.id } });
   }
   if (job === 'forester' && !st.nomad) {
@@ -11734,13 +12017,31 @@ function act(s, p, task) {
       addKnowledge(s, 0.2, p, 'chop');
       return true;
     }
+    case 'nurse': {
+      const q = byId(s, task.who);
+      if (!q || !isAbed(q) || q.settle !== p.settle) return true;
+      if (!walk(s, p, ...bedside(s, q, 1))) return false;
+      task.work = (task.work || 0) + STRIDE;
+      q.sick.nursed = (q.sick.nursed || 0) + STRIDE;
+      p.tendedAt = s.tick;
+      if (task.work < 24) return false;
+      // broth and water, a spoonful at a time
+      if (q.hunger < 75 && st.food >= 1) {
+        st.food -= 1;
+        if ((st.grain || 0) > st.food) st.grain = st.food;
+        tally(st, 'us', 'food', 1);
+        q.hunger = Math.min(100, q.hunger + 12 * fxOf(kx).meal);
+      }
+      return true;
+    }
     case 'heal': {
       const q = byId(s, task.who);
-      if (!q || q.health >= 95) return true;
-      if (!walk(s, p, q.x, q.y)) return false;
+      if (!q || (q.health >= 95 && !(q.sick && q.sick.turn) && !(q.hurt && !q.hurt.dressed && q.hurt.until > s.tick))) return true;
+      if (!walk(s, p, ...bedside(s, q, -1))) return false;
       task.work = (task.work || 0) + STRIDE;
       if (task.work < 10 * workMul(s, kx, p)) return false;
       if (!(q.sick && q.sick.fatal)) q.health = Math.min(100, q.health + 12 * fxOf(kx).heal); // some cannot be saved
+      healVisit(s, kx, p, q);
       payTo(s, st, q, p, 1); // the patient pays the healer's fee (the chest, if they cannot)
       addKnowledge(s, 0.3, p, 'forage');
       return true;
@@ -13378,6 +13679,7 @@ function dailyEvents(s) {
   demoDay(s);
   gatesDay(s);
   sicknessDay(s);
+  careDay(s);
   townFireDay(s);
   wolfDay(s);
   herdPlagueDay(s);
@@ -15484,7 +15786,7 @@ function lifeDay(s) {
     const age = ageYears(s, p);
     const now = {
       partner: p.partner, settle: p.settle, clan: c.id, job: p.job, master: (p.xp || 0) > 60, rank: rankOf(s, p, c), surname: p.surname || null,
-      sick: p.sick ? p.sick.k : null, unfree: !!p.unfree, outlaw: !!p.outlaw, reads: !!p.reads, feud: feudLines.has(lineOf(p)) ? feudLines.get(lineOf(p)).since : null,
+      unfree: !!p.unfree, outlaw: !!p.outlaw, reads: !!p.reads, feud: feudLines.has(lineOf(p)) ? feudLines.get(lineOf(p)).since : null,
       jobAt: s.tick, told: null,
     };
     const was = lifeSeen.get(p);
@@ -15518,10 +15820,6 @@ function lifeDay(s) {
       else lifeAdd(s, p, 'rank', `No longer ${was.rank}.`);
     }
     if (now.surname && now.surname !== was.surname && age >= 1) lifeAdd(s, p, 'name', `Took the family name ${now.surname}, and was known as ${fullName(s, p)}.`);
-    if (was.sick && !now.sick) {
-      const d = DISEASES[was.sick];
-      if (d) lifeAdd(s, p, 'sick', `Lived through ${d.name}.`);
-    }
     if (now.unfree && !was.unfree) lifeAdd(s, p, 'captive', `Taken captive and made to work for strangers in ${stOf(s, p).name}.`);
     else if (!now.unfree && was.unfree) lifeAdd(s, p, 'free', 'Freed from bondage.');
     if (now.outlaw && !was.outlaw) lifeAdd(s, p, 'outlaw', 'Fled to the woods and lived as an outlaw.');
@@ -15541,7 +15839,7 @@ const TASK_LABEL = {
   pilgrim: 'On pilgrimage',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
-  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the hurt', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
+  haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the sick and hurt', nurse: 'Nursing the sick', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
   raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
@@ -15673,6 +15971,7 @@ function economyView(s, clanId) {
           born: Math.round(d.born), died: Math.round(d.died),
           infant: d.born >= 3 ? Math.round((100 * d.infant) / d.born) : null,
           reach15: d.born >= 3 ? Math.max(0, Math.round(100 - (100 * d.child) / d.born)) : null,
+          sickness: sickView(s, c, sts),
           life: d.died >= 3 ? Math.round(d.ageSum / d.died) : null,
           kids: d.mothers >= 1 ? +(d.kids / d.mothers).toFixed(1) : null,
           children: ages.filter((a) => a < 15).length, adults: ages.filter((a) => a >= 15 && a < 60).length, old: ages.filter((a) => a >= 60).length,
@@ -15693,7 +15992,7 @@ function economyView(s, clanId) {
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
         left: t.left || 0,
-        outbreak: t.outbreak ? { name: DISEASES[t.outbreak.k].name, ill: s.people.filter((p) => p.settle === t.id && p.sick).length, dead: t.outbreak.dead } : null,
+        outbreak: t.outbreak ? { name: DISEASES[t.outbreak.k].name, ill: s.people.filter((p) => p.settle === t.id && p.sick).length, dead: t.outbreak.dead, ...outbreakNow(s, t) } : null,
       })),
     country: c.econ
       ? { relations: live.filter((k) => k !== c).map((k) => {
@@ -15794,11 +16093,11 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.supper ? 'Eating supper' : p.task.abed ? 'Lying sick in bed' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
-    sick: p.sick ? DISEASES[p.sick.k].name : null,
+    sick: p.sick ? DISEASES[p.sick.k].name : null, sickNote: sickNote(s, p), pulled: p.pulled || 0, tends: (() => { const q = p.tends && byId(s, p.tends); return q && isAbed(q) ? q.name : null; })(),
     hurt: hurtNow(s, p) ? `${p.hurt.until < 0 ? 'lame for life' : 'mending'}: ${p.hurt.k}` : null,
     had: Object.keys(p.immune || {}).filter((k) => DISEASES[k]).map((k) => DISEASES[k].name),
     wealth: Math.round(p.wealth || 0), standing: classOf(p.wealth || 0), mood: moodOf(p.content),
@@ -15875,6 +16174,7 @@ function snapshot(s) {
   const rulers = new Set(s.clans.filter((c) => c.techs.chiefdom).map((c) => c.ruler).filter(Boolean)); // elders wear no crown
   const nobleSet = new Set(s.clans.flatMap((c) => c.nobles || []).concat(s.settlements.filter((t) => t.pop && t.holder).map((t) => t.holder)));
   const warOf = new Map((s.raids || []).map((r) => [r.id, r]));
+  const illAt = new Set(s.people.filter((p) => p.home && isAbed(p)).map((p) => p.home)); // the houses with someone sick in bed
   // the side panel follows the largest tribe group; the tech screen can show any of them
   const clanPop = (c) => s.settlements.filter((t) => t.clan === c.id).reduce((n, t) => n + t.pop, 0);
   const live = livingClans(s);
@@ -15997,7 +16297,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : p.task && p.task.abed && Math.hypot(p.task.tx - p.x, p.task.ty - p.y) < 0.4 ? (seasonOf(s) === 3 && indoors(p, homesBuilt) ? 2 : 3) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
@@ -16015,7 +16315,7 @@ function snapshot(s) {
       const i = +k, b = s.bridges[k], x = i % W, y = (i / W) | 0, dry = (a, c) => (inMap(x + a, y + c) && s.tiles[idx(x + a, y + c)] !== T.WATER ? 1 : 0);
       return [x, y, b.ferry ? (b.boat ? 3 : 2) : b.stone ? 1 : 0, dry(1, 0) + dry(-1, 0) >= dry(0, 1) + dry(0, -1) ? 0 : 1];
     }) : [],
-    buildings: s.buildings.map((b) => ({ mem: b.type === 'memorial' && b.mem ? Culture.memView(s, b) : null, holy: holyFameOf.get(b.id) || 0, yard: yards.get(b.id) || null, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
+    buildings: s.buildings.map((b) => ({ mem: b.type === 'memorial' && b.mem ? Culture.memView(s, b) : null, holy: holyFameOf.get(b.id) || 0, yard: yards.get(b.id) || null, ill: illAt.has(b.id) ? 1 : 0, id: b.id, w: b.type && b.type !== 'hut' ? 1 : houseTier(homeWealth.get(b.id) || 0), settle: b.settle, x: b.x, y: b.y, built: b.built, kind: b.type || 'hut', style: b.style || 'hide', progress: b.built ? 1 : b.slow ? Math.min(1, b.work / b.slow) : (b.wood / (b.need || 8)) * 0.5 + Math.min(1, b.work / civicWork(b.type)) * 0.5, fire: b.fire ? 1 : 0, burnt: !b.built && b.burnt && s.tick - b.burnt < DAY * 2 ? 1 : 0, fell: !b.built && ((b.fell && s.tick - b.fell < DAY * 3 && b.wood === 0) || b.ruin) ? 1 : 0 })),
     log: s.log.slice(-60),
     extinct: s.people.length === 0,
     startedAt: s.startedAt,
@@ -16113,6 +16413,8 @@ const api = {
   _onRoad: (s, x, y) => onRoad(s, x, y),
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),
+  _turnSick: (s, p) => turnSick(s, p),
+  _careDay: (s) => careDay(s),
   _declare: (s, a, b, A, B) => declareWar(s, a, b, A, B, (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0.8, truce: 0, raids: 0, taken: 0 })),
   _warsDay: (s) => warsDay(s),
   _warOf: (s, w, c, from, to) => launchWar(s, c, from, to, (s.rel[relKey(c, clanOfSt(s, to))] = s.rel[relKey(c, clanOfSt(s, to))] || { t: 0.8, truce: 0, raids: 0, taken: 0 }), w),
