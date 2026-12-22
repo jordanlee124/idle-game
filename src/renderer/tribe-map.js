@@ -1035,6 +1035,7 @@ const TribeMap = (() => {
       e = { c, P, nw, nh };
     }
     const g = e.c.getContext('2d');
+    g.clearRect(0, 0, e.c.width, e.c.height); // the water is left clear: last season's ice must not stay under it
     g.imageSmoothingEnabled = true;
     g.drawImage(groundTmp, 0, 0, nw * GR, nh * GR, 0, 0, nw * P, nh * P);
     g.save();
