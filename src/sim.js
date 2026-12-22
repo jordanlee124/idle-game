@@ -10842,6 +10842,17 @@ function summerOf(s, st) {
 const summerOn = (s, st) => seasonOf(s) === 1 && (st.herd || 0) >= 8 && !st.nomad && !st.steppe && !!st.summer;
 // where the flocks are today
 const grazeAt = (s, st) => (summerOn(s, st) ? st.summer : st.pasture);
+// is this open grazing: mostly grass round about, and no houses on it?
+function openGrass(s, x, y, share) {
+  let g = 0, n = 0;
+  for (let dy = -3; dy <= 3; dy++)
+    for (let dx = -3; dx <= 3; dx++) {
+      if (!inMap(x + dx, y + dy)) continue;
+      n++;
+      if (s.tiles[idx(x + dx, y + dy)] === T.GRASS) g++;
+    }
+  return g >= n * share && !(share && s.buildings.some((b) => Math.abs(b.x - x) <= 3 && Math.abs(b.y - y) <= 3));
+}
 // where a settlement's flocks graze: open grass on its own land, a little way out
 function pasture(s, st) {
   if (seasonOf(s) === 1 && (st.herd || 0) >= 8 && !st.nomad && !st.steppe && summerOf(s, st)) {
@@ -10851,11 +10862,16 @@ function pasture(s, st) {
     }
     return { tx: st.summer.x + 0.5 + (rnd(s) - 0.5) * 3, ty: st.summer.y + 0.5 + (rnd(s) - 0.5) * 3 };
   }
-  if (!st.pasture || s.tiles[idx(st.pasture.x, st.pasture.y)] !== T.GRASS) {
+  // the common grazing lies on open grass beyond the houses, and moves out as the place grows
+  if (!st.pasture || s.tiles[idx(st.pasture.x, st.pasture.y)] !== T.GRASS || (s.tick - (st.pastureAt || 0) > YEAR * 2 && !openGrass(s, st.pasture.x, st.pasture.y, 0.55))) {
+    const plan = planOf(s, st), out = Math.max(5, plan ? plan.R + 4 : 6);
+    const ok = (far, share) => (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > far && !onRoad(s, x, y) && openGrass(s, x, y, share);
     landOf = st.id;
-    const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 14, st.y + (rnd(s) - 0.5) * 14, (i, x, y) => s.tiles[i] === T.GRASS && Math.hypot(x - st.x, y - st.y) > 5 && !onRoad(s, x, y), 10);
+    const spot = nearestTile(s, st.x + (rnd(s) - 0.5) * 6, st.y + (rnd(s) - 0.5) * 6, ok(out, 0.75), out + 12) || nearestTile(s, st.x, st.y, ok(5, 0.55), out + 12)
+      || (st.pasture && s.tiles[idx(st.pasture.x, st.pasture.y)] === T.GRASS ? st.pasture : nearestTile(s, st.x, st.y, ok(5, 0), 14));
     landOf = 0;
     st.pasture = spot ? { x: spot.x, y: spot.y } : { x: Math.floor(st.x) + 4, y: Math.floor(st.y) };
+    st.pastureAt = s.tick;
   }
   return { tx: st.pasture.x + 0.5 + (rnd(s) - 0.5) * 3, ty: st.pasture.y + 0.5 + (rnd(s) - 0.5) * 3 };
 }

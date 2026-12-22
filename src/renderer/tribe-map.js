@@ -8653,11 +8653,13 @@ const TribeMap = (() => {
   }
   // where the kth beast of a flock grazes, in tiles from the middle of the pasture: on dry open ground, off the
   // fields and clear of the houses; null if there is no room for it
+  // a big herd spreads over more of the grass
+  const flockWide = (st) => Math.round(10 * Math.max(1, Math.sqrt(st.herd / 32))) / 10;
   function flockSpot(st, k) {
-    const cx = st.pasture.x + 0.5, cy = st.pasture.y + 0.5, key = `${st.id}|${cx}|${cy}|${snap.buildings.length}`;
+    const wide = flockWide(st), cx = st.pasture.x + 0.5, cy = st.pasture.y + 0.5, key = `${st.id}|${cx}|${cy}|${wide}|${snap.buildings.length}`;
     let near = null;
     return scatter(st.id, k, key, (u, v) => {
-      const x = cx + u * 3.1, y = cy + v * 2.5, q = tileAt(Math.floor(x), Math.floor(y));
+      const x = cx + u * 3.1 * wide, y = cy + v * 2.5 * wide, q = tileAt(Math.floor(x), Math.floor(y));
       if (q !== T.GRASS && q !== T.BUSH && q !== T.SAND) return false;
       near = near || snap.buildings.filter((b) => Math.abs(b.x - cx) < 8 && Math.abs(b.y - cy) < 8);
       return !near.some((b) => Math.hypot(b.x + 0.5 - x, b.y + 0.5 - y) < (b.kind === 'hut' ? 0.95 : 1.6));
@@ -8701,12 +8703,12 @@ const TribeMap = (() => {
           ctx.fillRect(hx - 1.5, hy - 1.5, 3, 3);
         }
       }
-      const mix = flockMix(st), young = snap.season === 0 || snap.season === 1;
+      const mix = flockMix(st), wide = flockWide(st), young = snap.season === 0 || snap.season === 1;
       for (let k = 0; k < st.herd; k++) {
         const idk = st.id * 97 + k, kind = mixAt(mix, h(idk, 90)), spot = flockSpot(st, k) || (mv > 0 ? [0, 0] : null);
         if (!spot) continue;
         const [u, v] = spot;
-        let ox = u * 3.1 + Math.sin(t * 0.11 + k * 1.9) * 0.12, oy = v * 2.5 + Math.cos(t * 0.09 + k * 2.7) * 0.1;
+        let ox = u * 3.1 * wide + Math.sin(t * 0.11 + k * 1.9) * 0.12, oy = v * 2.5 * wide + Math.cos(t * 0.09 + k * 2.7) * 0.1;
         if (mv > 0) {
           // strung out along the way: each beast its own distance back, wandering a little either side
           const back = h(idk, 84) * Math.min(12, 2 + st.herd * 0.12), side = (h(idk, 85) - 0.5) * 2.2 + Math.sin(t * 1.3 + k) * 0.15;
