@@ -227,7 +227,7 @@ class Ties {
           if (v < 20) this.set(s, p, q, v);
           else if (here) this.lendHand(s, p, q);
         } else if (here && v >= FRIEND_AT && young >= 9) this.befriend(s, p, q, v);
-        else if (here && v <= SOUR_AT && young >= 15 && this.dice(s, p.id * 5 + q.id, 7) < 0.009) this.quarrel(s, p, q);
+        else if (here && v <= SOUR_AT && young >= 15 && this.dice(s, p.id * 5 + q.id, 7) < 0.006) this.quarrel(s, p, q);
       }
     }
   }
@@ -440,8 +440,8 @@ class Ties {
     for (const [a, b, e] of [[p, q, ep], [q, p, eq]]) {
       if (!e) continue;
       if (c.techs.chiefdom && e.id === c.ruler && !(c.nobles || []).includes(b.id) && this.pair(s, p, q, 5) < 0.85) return { side: a, by: e, why: 'rank' };
-      if (customOf(c) && familyWealth(s, a) > 40 + 4 * familyWealth(s, b) && this.pair(s, p, q, 5) < 0.6) return { side: a, by: e, why: 'poor' };
-      if (this.temper(s, e).warm < 0.25 && this.pair(s, p, q, 5) < 0.3) return { side: a, by: e, why: 'dislike' };
+      if (customOf(c) && familyWealth(s, a) > 25 + 2.5 * familyWealth(s, b) && this.pair(s, p, q, 5) < 0.75) return { side: a, by: e, why: 'poor' };
+      if (this.temper(s, e).warm < 0.35 && this.pair(s, p, q, 5) < 0.45) return { side: a, by: e, why: 'dislike' };
     }
     return null;
   }
