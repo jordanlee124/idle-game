@@ -1607,7 +1607,6 @@ const TribeMap = (() => {
   // kinds as the simulation sends them, one more than its own codes: 1 axe or club, 2 spear, 3 bow,
   // 4 horseman, 5 man-at-arms, 6 crossbow, 7 knight, 8 horse archer
   const MOUNTED = new Set([4, 7, 8]);
-  const HORSE_COAT = ['#6a4128', '#8a5430', '#3a2a20', '#9a9088', '#5a3a26'];
   let battleMap = new Map(), shooters = [];
   // where a man in a battle should face (square to the lines, so the ranks stay even), and how deep in his side's
   // ranks he stands: 0 at the front, more behind it
@@ -1707,48 +1706,10 @@ const TribeMap = (() => {
     const d = v * (0.62 + (f.depth < 0.4 ? Math.sin(t * 2.1 + pr[0] * 1.7) * 0.1 : 0));
     return { x: p.x + f.dx * d, y: p.y + f.dy * d };
   }
+  // a horse under its rider, or tethered (no saddle); a knight's wears a cloth of his colours
   function drawMount(px, py, r, dx, dy, t, id, moving, coat, trim) {
-    const a = Math.atan2(dy, dx);
-    ctx.save();
-    ctx.translate(px, py + r * 0.55);
-    ctx.rotate(a);
-    ctx.fillStyle = 'rgba(0,0,0,0.25)';
-    ctx.beginPath(); ctx.ellipse(r * 0.2, r * 0.35, r * 1.5, r * 0.6, 0, 0, Math.PI * 2); ctx.fill();
-    // legs, swinging at a trot
-    const leg = HORSE_COAT[Math.floor(h(id, 31) * HORSE_COAT.length)];
-    ctx.strokeStyle = '#2a1c12';
-    ctx.lineWidth = Math.max(1, r * 0.16);
-    ctx.beginPath();
-    for (const [lx, ph] of [[0.85, 0], [0.55, Math.PI], [-0.65, Math.PI], [-0.95, 0]]) {
-      const sw = moving ? Math.sin(t * 12 + ph + id) * r * 0.35 : 0;
-      for (const side of [-1, 1]) {
-        ctx.moveTo(lx * r, side * r * 0.38);
-        ctx.lineTo(lx * r + sw, side * r * 0.62);
-      }
-    }
-    ctx.stroke();
-    ctx.fillStyle = leg;
-    ctx.beginPath(); ctx.ellipse(0, 0, r * 1.35, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
-    if (coat) {
-      // a knight's horse in a cloth of his colours
-      ctx.fillStyle = coat;
-      ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 1.2, r * 0.62, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = trim || '#f0e6cc';
-      ctx.lineWidth = Math.max(0.8, r * 0.1);
-      ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 1.08, r * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
-    }
-    // neck and head, and the tail behind
-    ctx.fillStyle = leg;
-    ctx.beginPath(); ctx.ellipse(r * 1.45, 0, r * 0.5, r * 0.26, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#1e140c';
-    ctx.beginPath(); ctx.ellipse(r * 1.15, 0, r * 0.32, r * 0.12, 0, 0, Math.PI * 2); ctx.fill(); // mane
-    ctx.strokeStyle = '#1e140c';
-    ctx.lineWidth = Math.max(1, r * 0.18);
-    ctx.beginPath();
-    ctx.moveTo(-r * 1.3, 0);
-    ctx.lineTo(-r * 1.8, Math.sin(t * 3 + id) * r * 0.2);
-    ctx.stroke();
-    ctx.restore();
+    const look = { coat: Math.floor(h(id, 31) * 5), saddle: !coat, cloth: coat || '', trim: coat ? trim || '#f0e6cc' : '' };
+    drawAnimal('horse', look, px, py + r * 0.4, r * 3.3, Math.atan2(dy, dx), { moving, clock: t + id * 0.13 });
   }
   // what he carries, the way he faces (fx, fy): the weapon in his right hand, his people's shield on the left arm,
   // a helm on his head at (hx, hy). In the front rank spears are levelled and thrust; behind it they are held up
@@ -1800,8 +1761,7 @@ const TribeMap = (() => {
       ctx.beginPath(); ctx.ellipse(r * 0.3, r * 0.3, r * 1.5, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
       if (kind === 3 || kind === 6) {
         // a horse down beside him
-        ctx.fillStyle = HORSE_COAT[v % HORSE_COAT.length];
-        ctx.beginPath(); ctx.ellipse(r * 0.6, -r * 1.2, r * 1.5, r * 0.55, 0.2, 0, Math.PI * 2); ctx.fill();
+        drawAnimal('horse', { coat: v, frame: 'dead' }, r * 0.6, -r * 1.2, r * 3.4, 0.2, { flat: true });
       }
       ctx.fillStyle = CLOTH[v % CLOTH.length];
       ctx.beginPath(); ctx.ellipse(0, 0, r * 1.15, r * 0.5, 0, 0, Math.PI * 2); ctx.fill();
@@ -2243,18 +2203,17 @@ const TribeMap = (() => {
         y = b.y;
       }
     } else if (boat === 3 && !asleep) {
-      // an ox pulling the plough ahead of its driver
-      const ox = sx(x) + r * 2.6, oy = sy(y) - r * 0.2, sw = Math.sin(t * 4 + id) * r * 0.08;
-      ctx.fillStyle = 'rgba(0,0,0,0.25)';
-      ctx.beginPath(); ctx.ellipse(ox + r * 0.2, oy + r * 0.3, r * 1.5, r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#7a5a3a';
-      ctx.beginPath(); ctx.ellipse(ox, oy + sw, r * 1.5, r * 0.85, 0, 0, Math.PI * 2); ctx.fill();
-      circle(ox + r * 1.5, oy + sw, r * 0.55, '#6a4a2e');
-      ctx.strokeStyle = '#e8dcc0'; ctx.lineWidth = Math.max(1, r * 0.15);
-      ctx.beginPath(); ctx.moveTo(ox + r * 1.6, oy - r * 0.4 + sw); ctx.lineTo(ox + r * 2.1, oy - r * 0.8 + sw);
-      ctx.moveTo(ox + r * 1.6, oy + r * 0.4 + sw); ctx.lineTo(ox + r * 2.1, oy + r * 0.8 + sw); ctx.stroke();
-      ctx.strokeStyle = '#5a4228'; ctx.lineWidth = Math.max(1, r * 0.2);
-      ctx.beginPath(); ctx.moveTo(sx(x) + r * 0.5, sy(y)); ctx.lineTo(ox - r * 1.4, oy); ctx.stroke();
+      // a yoke of oxen drawing the plough ahead of its driver
+      const ox = sx(x) + s * 1.02, oy = sy(y), hitch = ox + s * 0.35, stem = Math.max(1, s * 0.055);
+      ctx.lineCap = 'round';
+      const pole = (c, w, x1, y1, x2, y2) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+      pole('rgba(52,34,20,0.5)', s * 0.12, sx(x) - s * 0.5, oy + s * 0.04, sx(x) + s * 0.45, oy + s * 0.04); // the fresh furrow
+      for (const sd of [-1, 1]) drawAnimal('cow', { coat: id % 5, male: true }, ox, oy + sd * s * 0.2, s * 0.9, 0, { moving: true, clock: t * 0.7 + (sd > 0 ? 0.3 : 0) + id });
+      pole('#5a4228', stem, sx(x) + s * 0.4, oy, hitch, oy); // the beam between them
+      pole('#7a5c38', stem * 1.3, hitch, oy - s * 0.34, hitch, oy + s * 0.34); // the yoke across their necks
+      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy - s * 0.1, sx(x) + s * 0.46, oy); // the stilts he steers by
+      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy + s * 0.1, sx(x) + s * 0.46, oy);
+      ctx.lineCap = 'butt';
     }
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     // at war a man wears his people's colour, no two dyed quite alike, and mail dulls it
@@ -4185,10 +4144,15 @@ const TribeMap = (() => {
         circle(w * 0.26, w * 0.22, u * 0.16, '#c9a84e');
         break;
       }
-      case 'pen': { // a fold with a few sheep
+      case 'pen': { // a sty or a fold, with two or three beasts and straw underfoot
+        rect(-w * 0.36, -w * 0.36, w * 0.72, w * 0.72, 'rgba(186,160,98,0.35)');
         ctx.strokeStyle = 'rgba(110,84,52,0.9)';
         ctx.strokeRect(-w * 0.36, -w * 0.36, w * 0.72, w * 0.72);
-        for (let k = 0; k < 3; k++) circle(-w * 0.2 + r(k) * w * 0.4, -w * 0.2 + r(k + 5) * w * 0.4, u * 0.09, '#eae4d6');
+        const st = snap.settlements[b.settle - 1], kind = r(1) < 0.45 ? 'pig' : st && knows(st.clan, 'weaving') ? 'sheep' : 'goat';
+        for (let k = 0; k < 3; k++) {
+          const graze = Math.sin(t * 0.5 + b.id + k * 2) > 0 ? 1 : 0;
+          drawAnimal(kind, { coat: Math.floor(r(k + 5) * 4) }, w * (k === 2 ? 0.16 : -0.14), w * (k - 1) * 0.22, u * f.k * 0.62, (k === 1 ? Math.PI : 0) + (r(k + 8) - 0.5) * 0.7, { graze, flat: true });
+        }
         break;
       }
       case 'woodpile': { // stacked logs and a chopping block
@@ -8399,7 +8363,7 @@ const TribeMap = (() => {
     const bob = Math.sin(t * 6 + k) * L * 0.02;
     {
       // a soft shadow, so the train stands off the ground at every zoom
-      const [c, n] = good === 'horses' ? [-0.4, 1.1] : kind === 2 ? [0.15, 0.8] : kind === 1 ? [-0.1, 0.8] : [-0.45, 0.65];
+      const [c, n] = good === 'horses' ? [-0.9, 1.3] : kind === 2 ? [0.15, 0.8] : kind === 1 ? [-0.1, 0.8] : [-0.45, 0.65];
       ctx.fillStyle = simple ? 'rgba(20,12,4,0.45)' : 'rgba(0,0,0,0.2)';
       ctx.beginPath();
       ctx.ellipse(L * (c + 0.05), L * 0.06, L * n, L * 0.3, 0, 0, Math.PI * 2);
@@ -8407,26 +8371,20 @@ const TribeMap = (() => {
     }
     if (good === 'horses') {
       // a string of horses led on a rope
-      for (let j = 0; j < 3; j++) {
-        const x = -j * L * 0.75, sw = Math.sin(t * 7 + j + k) * L * 0.03;
-        ctx.fillStyle = j === 1 ? '#8a6a46' : '#5a3a22';
-        ctx.beginPath();
-        ctx.ellipse(x, sw, L * 0.34, L * 0.13, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + L * 0.36, sw, L * 0.08, ctx.fillStyle);
-      }
+      ctx.strokeStyle = '#c8b088';
+      ctx.lineWidth = Math.max(0.6, L * 0.02);
+      ctx.beginPath();
+      ctx.moveTo(L * 0.6, 0);
+      ctx.lineTo(-L * 1.7, 0);
+      ctx.stroke();
+      for (let j = 0; j < 3; j++) drawAnimal('horse', { coat: j + k }, -j * L * 0.98 - L * 0.16, 0, L * 0.62, 0, { moving: true, clock: t * 0.7 + j * 0.31 + k, flat: true });
       circle(L * 0.55, 0, L * 0.12, '#8a5a3a');
       ctx.restore();
       return;
     }
     if (kind === 2) {
       // an ox in the shafts, and the cart behind with its load heaped on it
-      const sw = Math.sin(t * 5 + k) * L * 0.03;
-      ctx.fillStyle = '#7a5a3a';
-      ctx.beginPath();
-      ctx.ellipse(L * 0.5, sw, L * 0.3, L * 0.15, 0, 0, Math.PI * 2);
-      ctx.fill();
-      circle(L * 0.8, sw, L * 0.09, '#5a3e28');
+      drawAnimal('cow', { coat: k % 5, male: true }, L * 0.52, 0, L * 0.85, 0, { moving: true, clock: t * 0.7 + k, flat: true });
       ctx.fillStyle = '#2e2216'; // wheels, seen edge on from above
       ctx.fillRect(-L * 0.3, -L * 0.3, L * 0.34, L * 0.07);
       ctx.fillRect(-L * 0.3, L * 0.23, L * 0.34, L * 0.07);
@@ -8448,18 +8406,8 @@ const TribeMap = (() => {
       }
     } else if (kind === 1) {
       // pack beasts in file, a pannier hanging each side, and the drover ahead
-      for (let j = 0; j < 2; j++) {
-        const x = -j * L * 0.7, sw = Math.sin(t * 6 + j * 2 + k) * L * 0.03;
-        ctx.fillStyle = col;
-        ctx.fillRect(x - L * 0.16, -L * 0.24 + sw, L * 0.3, L * 0.13);
-        ctx.fillRect(x - L * 0.16, L * 0.11 + sw, L * 0.3, L * 0.13);
-        ctx.fillStyle = '#7a6a5a';
-        ctx.beginPath();
-        ctx.ellipse(x, sw, L * 0.28, L * 0.12, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + L * 0.3, sw, L * 0.07, '#5a4c40');
-      }
-      if (!simple) walker(L * 0.6, 0, L, k);
+      for (let j = 0; j < 2; j++) drawAnimal('donkey', { coat: k + j, pack: col }, -j * L * 0.86, 0, L * 0.9, 0, { moving: true, clock: t * 0.8 + j * 0.4 + k, flat: true });
+      if (!simple) walker(L * 0.78, 0, L, k);
     } else {
       // carriers in file, each bent under a load on the back
       for (let j = 0; j < 3; j++) {
@@ -8824,6 +8772,61 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  const FLECK = { sheep: '#eee8da', goat: '#a8825a', pig: '#c09078', cow: '#7a5a3a', horse: '#5e4028' };
+  // which beasts a people keeps, as shares of its flock: goats first, sheep once they weave, cattle once they
+  // plough, a few pigs where they farm; the herders of the steppe have horses among their sheep
+  function flockMix(st) {
+    if (st.steppe) return [['sheep', 0.55], ['goat', 0.2], ['horse', 0.25]];
+    const pigs = knows(st.clan, 'farming') ? 0.1 : 0;
+    if (knows(st.clan, 'plough')) return [['sheep', 0.5], ['cow', 0.28], ['goat', 0.22 - pigs], ['pig', pigs]];
+    if (knows(st.clan, 'weaving')) return [['sheep', 0.7], ['goat', 0.3 - pigs], ['pig', pigs]];
+    return [['goat', 1 - pigs], ['pig', pigs]];
+  }
+  function mixAt(mix, u) {
+    for (const [kind, share] of mix) if ((u -= share) < 0) return kind;
+    return mix[0][0];
+  }
+  // a place's cattle and pigs are mostly of one breed; in a flock of sheep the odd one is black or brown
+  function coatOf(kind, place, id) {
+    if (kind === 'sheep') return h(id, 88) < 0.07 ? 3 + (id & 1) : Math.floor(h(id, 89) * 3);
+    if (kind === 'cow' || kind === 'pig') return (place + (h(id, 88) < 0.3 ? 1 + (id & 1) : 0)) % 5;
+    return Math.floor(h(id, 89) * 5);
+  }
+  // where the kth beast of a herd stands, inside a circle of radius 1: each keeps its distance from those
+  // before it, so they do not stand on top of one another
+  // ok(x, y): whether a beast can stand there; when the circle has no room it looks a little outside it
+  const scatters = new Map();
+  function scatter(id, k, key = id, ok = null) {
+    let P = scatters.get(key);
+    if (!P) {
+      if (scatters.size > 300) scatters.clear();
+      scatters.set(key, (P = []));
+    }
+    while (P.length <= k) {
+      let best = null, far = -1;
+      for (let q = 0; q < (best ? 10 : 40); q++) {
+        const i = id * 1009 + P.length * 41 + q, a = h(i, 81) * Math.PI * 2, d = Math.sqrt(h(i, 83)) * (1 + Math.max(0, q - 10) * 0.03), x = Math.cos(a) * d, y = Math.sin(a) * d;
+        if (ok && !ok(x, y)) continue;
+        let near = 9;
+        for (const p of P) if (p) near = Math.min(near, (p[0] - x) ** 2 + (p[1] - y) ** 2);
+        if (near > far) { far = near; best = [x, y]; }
+      }
+      P.push(best);
+    }
+    return P[k];
+  }
+  // where the kth beast of a flock grazes, in tiles from the middle of the pasture: on dry open ground, off the
+  // fields and clear of the houses; null if there is no room for it
+  function flockSpot(st, k) {
+    const cx = st.pasture.x + 0.5, cy = st.pasture.y + 0.5, key = `${st.id}|${cx}|${cy}|${snap.buildings.length}`;
+    let near = null;
+    return scatter(st.id, k, key, (u, v) => {
+      const x = cx + u * 3.1, y = cy + v * 2.5, q = tileAt(Math.floor(x), Math.floor(y));
+      if (q !== T.GRASS && q !== T.BUSH && q !== T.SAND) return false;
+      near = near || snap.buildings.filter((b) => Math.abs(b.x - cx) < 8 && Math.abs(b.y - cy) < 8);
+      return !near.some((b) => Math.hypot(b.x + 0.5 - x, b.y + 0.5 - y) < (b.kind === 'hut' ? 0.95 : 1.6));
+    });
+  }
   // flocks grazing on each settlement's pasture, drifting slowly
   function drawFlocks(s, t, far) {
     if (far >= 1) return;
@@ -8856,57 +8859,44 @@ const TribeMap = (() => {
           ctx.lineTo(hx + s * 0.4, hy - s * 0.7);
           ctx.stroke();
           const dgx = sx(px - dx * tail + Math.sin(t * 3) * 0.8 * -dy), dgy = sy(py - dy * tail + Math.sin(t * 3) * 0.8 * dx);
-          if (!window.__oldBeasts) drawAnimal('dog', st.id & 1, dgx, dgy, s, Math.atan2(dy, dx) + Math.cos(t * 3) * 0.6, true, t * 1.4, false, false);
-          else {
-            ctx.fillStyle = '#3a3028';
-            ctx.beginPath();
-            ctx.ellipse(dgx, dgy, s * 0.28, s * 0.12, Math.atan2(dy, dx), 0, Math.PI * 2);
-            ctx.fill();
-          }
+          drawAnimal('dog', { coat: st.id & 1 }, dgx, dgy, s, Math.atan2(dy, dx) + Math.cos(t * 3) * 0.6, { moving: true, clock: t * 0.7 });
         } else {
           ctx.fillStyle = '#c9a640';
           ctx.fillRect(hx - 1.5, hy - 1.5, 3, 3);
         }
       }
+      const mix = flockMix(st), young = snap.season === 0 || snap.season === 1;
       for (let k = 0; k < st.herd; k++) {
-        const ang = h(st.id * 97 + k, 81) * Math.PI * 2 + t * 0.03 * (h(k, 82) - 0.5);
-        const rad = 0.6 + h(st.id * 97 + k, 83) * 2.6;
-        let ox = Math.cos(ang) * rad + Math.sin(t * 0.2 + k) * 0.15, oy = Math.sin(ang) * rad * 0.8;
+        const idk = st.id * 97 + k, kind = mixAt(mix, h(idk, 90)), spot = flockSpot(st, k) || (mv > 0 ? [0, 0] : null);
+        if (!spot) continue;
+        const [u, v] = spot;
+        let ox = u * 3.1 + Math.sin(t * 0.11 + k * 1.9) * 0.12, oy = v * 2.5 + Math.cos(t * 0.09 + k * 2.7) * 0.1;
         if (mv > 0) {
           // strung out along the way: each beast its own distance back, wandering a little either side
-          const back = h(st.id * 97 + k, 84) * Math.min(12, 2 + st.herd * 0.12), side = (h(st.id * 97 + k, 85) - 0.5) * 2.2 + Math.sin(t * 1.3 + k) * 0.15;
+          const back = h(idk, 84) * Math.min(12, 2 + st.herd * 0.12), side = (h(idk, 85) - 0.5) * 2.2 + Math.sin(t * 1.3 + k) * 0.15;
           ox += (-dx * back - dy * side - ox) * mv;
           oy += (-dy * back + dx * side - oy) * mv;
         }
         const x = sx(px + ox), y = sy(py + oy);
-        const cow = st.id % 3 === 0 && k % 3 === 0;
         if (s < CLOSE * 0.6) {
-          ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
+          ctx.fillStyle = FLECK[kind];
           ctx.fillRect(x - 1, y - 1, 2, 2);
           continue;
         }
-        if (!window.__oldBeasts) {
-          // grazing beasts face this way and that, turning slowly; on the drove road they face along it
-          const idk = st.id * 97 + k, heading = mv > 0.5 ? Math.atan2(dy, dx) + (h(idk, 86) - 0.5) * 0.5 : h(idk, 87) * Math.PI * 2 + Math.sin(t * 0.07 + k) * 0.8;
-          const coat = cow ? (st.id + (h(idk, 88) < 0.3 ? 1 : 0)) % 4 : h(idk, 88) < 0.06 ? 3 + (h(idk, 89) < 0.4 ? 1 : 0) : (h(idk, 89) * 3) | 0;
-          drawAnimal(cow ? 'cow' : 'sheep', coat, x, y, s, heading, mv > 0.5, t + k * 0.37, mv <= 0.5 && Math.sin(t * 0.4 + k * 2.3) > 0, false);
-          continue;
-        }
-        const r = s * (cow ? 0.3 : 0.22), dir = mv > 0.5 ? (dx >= 0 ? 1 : -1) : Math.cos(ang + 1) > 0 ? 1 : -1;
-        circle(x + r * 0.3, y + r * 0.4, r * 1.1, 'rgba(0,0,0,0.22)');
-        ctx.fillStyle = cow ? '#7a5a3a' : '#eee8da';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r * 1.3, r, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + dir * r * 1.2, y - r * 0.2, r * 0.45, cow ? '#5a3e28' : '#3a3430');
+        // grazing beasts face this way and that, turning slowly; on the drove road they face along it
+        const heading = mv > 0.5 ? Math.atan2(dy, dx) + (h(idk, 86) - 0.5) * 0.5 : h(idk, 87) * Math.PI * 2 + Math.sin(t * 0.07 + k) * 0.8;
+        const graze = mv > 0.5 || Math.sin(t * 0.4 + k * 2.3) < -0.3 ? 0 : Math.sin(t * 0.9 + k * 1.3) > 0 ? 1 : -1;
+        const calf = young && k % 5 === 4 && kind !== 'horse';
+        drawAnimal(kind, { coat: coatOf(kind, st.id, idk), male: !calf && h(idk, 91) < 0.12 }, x, y, s * (calf ? 0.6 : 1), heading, { moving: mv > 0.5, clock: t + k * 0.37, graze });
       }
       if (st.herdIll) drawMurrain(st, px, py, s, t);
     }
   }
-  // a cattle plague: dead beasts lying on their sides with their legs in the air, and a pyre of
+  // a cattle plague: dead beasts lying on their sides with their legs stiff, and a pyre of
   // carcasses burning at the edge of the pasture (and the need-fire, where an old faith lit one)
   function drawMurrain(st, px, py, s, t) {
     const ill = st.herdIll, dead = Math.max(2, Math.round(Math.min(18, 3 + 14 * ill.f * ill.p)));
+    const kind = ill.k !== 'rot' && knows(st.clan, 'plough') ? 'cow' : knows(st.clan, 'weaving') || knows(st.clan, 'plough') ? 'sheep' : 'goat';
     for (let k = 0; k < dead; k++) {
       const ang = h(st.id * 61 + k, 91) * Math.PI * 2, rad = 0.8 + h(st.id * 61 + k, 92) * 2.8;
       const x = sx(px + Math.cos(ang) * rad), y = sy(py + Math.sin(ang) * rad * 0.8);
@@ -8916,20 +8906,7 @@ const TribeMap = (() => {
         ctx.fillRect(x - 1.5, y - 0.5, 3, 1.5);
         continue;
       }
-      const r = s * 0.34;
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.ellipse(x, y, r * 1.4, r * 0.75, h(k, 93) - 0.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(40,30,25,0.85)';
-      ctx.lineWidth = Math.max(1, s * 0.05);
-      ctx.beginPath();
-      for (let l = 0; l < 4; l++) {
-        const lx = x + (l - 1.5) * r * 0.55;
-        ctx.moveTo(lx, y - r * 0.5);
-        ctx.lineTo(lx + (l % 2 ? 1 : -1) * r * 0.15, y - r * 1.3);
-      }
-      ctx.stroke();
+      drawAnimal(kind, { coat: coatOf(kind, st.id, st.id * 61 + k), frame: 'dead' }, x, y, s, Math.PI + (h(k, 93) - 0.5) * 2, { flat: true });
     }
     // the pyre: smoke from afar, flames close up
     const fx = sx(px + 3.4), fy = sy(py - 1.2), z = Math.max(s, 5);
@@ -8984,13 +8961,9 @@ const TribeMap = (() => {
         }
       }
       // horses tethered on a line
+      if (s >= 6) rect(sx(st.x - 2.5), sy(st.y + 1.98), s * 0.62 * Math.min(6, 1 + Math.floor(st.pop / 10)), Math.max(1, s * 0.05), '#8a6a42');
       if (s >= 6) for (let k = 0; k < Math.min(6, 1 + Math.floor(st.pop / 10)); k++) {
-        const x = sx(st.x - 2.2 + k * 0.6), y = sy(st.y + 2.6), r = s * 0.22;
-        ctx.fillStyle = k % 2 ? '#6b4a2f' : '#3d2c22';
-        ctx.beginPath();
-        ctx.ellipse(x, y, r * 1.5, r * 0.8, 0, 0, Math.PI * 2);
-        ctx.fill();
-        circle(x + r * 1.5, y - r * 0.5, r * 0.5, ctx.fillStyle);
+        drawAnimal('horse', { coat: st.id + k, frame: k % 3 === 1 ? 'left' : 0 }, sx(st.x - 2.2 + k * 0.62), sy(st.y + 2.6), s * 0.9, -Math.PI / 2 + (h(st.id, k + 40) - 0.5) * 0.4, { flat: true });
       }
     }
   }
@@ -9860,356 +9833,52 @@ const TribeMap = (() => {
     }
     for (const k of wildDir.keys()) if (!wildCur.has(k)) wildDir.delete(k);
   }
-  // a deer or a wild bull, side on, its legs going as it walks
-  // ---- animals seen from above: each kind painted once per coat, stride and zoom step, then turned to face the
-  // way it goes. Length 1 is the beast's body from rump to chest; the picture is 2 lengths across, centred.
-  const BEAST = {
-    sheep: { len: 0.5, wide: 0.34, h: 0.22 },
-    cow: { len: 0.74, wide: 0.46, h: 0.38 },
-    aurochs: { len: 0.9, wide: 0.54, h: 0.45 },
-    deer: { len: 0.6, wide: 0.36, h: 0.4 },
-    wolf: { len: 0.6, wide: 0.3, h: 0.24 },
-    dog: { len: 0.46, wide: 0.3, h: 0.18 },
-  };
-  const COATS = {
-    sheep: [['#e6dfcc', '#c8bea6', '#2e2824'], ['#ddd1b8', '#c0b292', '#3a302a'], ['#ebe6d8', '#d0c8b4', '#4a3c34'], ['#6e5a48', '#58473a', '#2a221c'], ['#3a3330', '#2a2522', '#1c1816']],
-    cow: [['#8a5a36', '#6e4428', '#3a2618'], ['#a8703e', '#8a5a30', '#4a3020'], ['#3e3430', '#2c2422', '#1a1614'], ['#d8cdb8', '#b8a88e', '#5a4030']],
-    aurochs: [['#2e2620', '#1e1814', '#0e0b09'], ['#6e4226', '#52301a', '#24160c']], // the bull black, the cow red-brown
-    deer: [['#9a6a40', '#7e5232', '#4a3020']],
-    wolf: [['#6a655d', '#4e4a44', '#2a2826'], ['#7e766a', '#5e584e', '#2e2a26']],
-    dog: [['#4a3c30', '#3a2e24', '#1e1812'], ['#c8a070', '#a07c50', '#3a2c20']],
-  };
-  const beastPics = new Map();
-  let beastPicBytes = 0;
-  // frame: 0 standing, 1-4 the stride, 5 grazing (head down)
-  function beastPic(kind, coat, frame, stag, s) {
-    const B = BEAST[kind], sq = Math.pow(HOME_STEP, Math.ceil(Math.log(Math.max(4, s * dpr * B.len)) / Math.log(HOME_STEP)));
-    const key = kind + coat + '|' + frame + '|' + (stag ? 1 : 0) + '|' + sq.toFixed(1);
-    let e = beastPics.get(key);
-    if (e) return e;
-    const n = Math.max(6, Math.ceil(sq * 2));
-    const c = document.createElement('canvas');
-    c.width = c.height = n;
-    const g = c.getContext('2d');
-    g.setTransform(sq, 0, 0, sq, n / 2, n / 2);
-    paintBeast(g, kind, COATS[kind][coat % COATS[kind].length], frame, stag, sq, B);
-    e = { c, n };
-    if (beastPicBytes > 24e6) {
-      beastPics.clear();
-      beastPicBytes = 0;
-    }
-    beastPics.set(key, e);
-    beastPicBytes += n * n * 4;
-    return e;
-  }
-  function paintBeast(g, kind, [main, shade, dark], frame, stag, px1, B) {
-    if (kind === 'aurochs') return paintAurochs(g, [main, shade, dark], frame, stag, px1, B);
-    const ell = (x, y, rx, ry, c, a = 0) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, Math.PI * 2); g.fill(); };
-    const w = B.wide / B.len; // body width for a length of 1
-    const ph = frame >= 1 && frame <= 4 ? ((frame - 1) / 4) * Math.PI * 2 : 0, st = frame >= 1 && frame <= 4 ? 0.16 : 0;
-    const graze = frame === 5, fine = px1 >= 18;
-    // legs, splayed a little past the flanks, diagonal pairs moving together
-    if ((kind !== 'sheep' || fine) && kind !== 'cow') { // a cow's legs hide under its bulk, seen from above
-      for (const [fx, sy, k] of [[0.32, 1, 0], [0.32, -1, 1], [-0.3, 1, 1], [-0.3, -1, 0]]) {
-        const sw = Math.sin(ph + k * Math.PI) * st;
-        if (kind === 'deer') {
-          // slender legs show past the flanks as the deer steps
-          g.strokeStyle = dark;
-          g.lineWidth = 0.035;
-          g.lineCap = 'round';
-          g.beginPath();
-          g.moveTo(fx * 0.9, sy * w * 0.3);
-          g.lineTo(fx + sw * 1.4, sy * w * 0.62);
-          g.stroke();
-        } else ell(fx + sw, sy * w * 0.42, kind === 'cow' || kind === 'aurochs' ? 0.07 : 0.055, 0.045, dark);
-      }
-    }
-    // tail
-    g.strokeStyle = kind === 'deer' ? '#efe6d6' : shade;
-    g.lineWidth = kind === 'wolf' || kind === 'dog' ? 0.09 : 0.045;
-    g.lineCap = 'round';
-    g.beginPath();
-    g.moveTo(-0.46, 0);
-    if (kind === 'wolf' || kind === 'dog') g.quadraticCurveTo(-0.66, 0.06 + Math.sin(ph) * 0.05, -0.78, 0.02);
-    else g.lineTo(-0.58, Math.sin(ph) * 0.03);
-    g.stroke();
-    if (kind === 'deer') ell(-0.43, 0, 0.1, w * 0.3, '#efe6d6'); // the pale rump
-    // the body, rounded and lit from the top left
-    const grad = g.createRadialGradient(-0.12, -w * 0.22, 0.05, 0, 0, 0.6);
-    grad.addColorStop(0, main);
-    grad.addColorStop(1, shade);
-    if (kind === 'sheep') {
-      // a fleece: a lumpy rim of curls round a soft back
-      g.fillStyle = grad;
-      g.beginPath();
-      for (let k = 0; k < 20; k++) {
-        const a = (k / 20) * Math.PI * 2, rx = 0.42, ry = w * 0.44;
-        g.moveTo(Math.cos(a) * rx + 0.06, Math.sin(a) * ry);
-        g.arc(Math.cos(a) * rx, Math.sin(a) * ry, 0.06, 0, Math.PI * 2);
-      }
-      g.fill();
-      g.strokeStyle = 'rgba(60,48,36,0.4)'; // a grubby rim, so a flock still shows on snow
-      g.lineWidth = 0.03;
-      g.stroke();
-      ell(0, 0, 0.42, w * 0.44, main);
-      ell(-0.05, -w * 0.12, 0.3, w * 0.26, 'rgba(255,255,255,0.18)');
-      if (fine) {
-        g.fillStyle = 'rgba(0,0,0,0.07)';
-        for (let k = 0; k < 9; k++) {
-          g.beginPath();
-          g.arc(-0.3 + (k % 3) * 0.25 + ((k / 3) | 0) * 0.04, (((k / 3) | 0) - 1) * w * 0.28, 0.05, 0, Math.PI * 2);
-          g.fill();
-        }
-      }
-    } else {
-      g.fillStyle = grad;
-      g.beginPath();
-      // chest broader than the rump; the deer and wolf slimmer at the waist
-      g.moveTo(-0.5, 0);
-      g.bezierCurveTo(-0.5, -w * 0.5, 0.15, -w * (kind === 'deer' || kind === 'wolf' ? 0.42 : 0.52), 0.48, -w * 0.3);
-      g.quadraticCurveTo(0.56, 0, 0.48, w * 0.3);
-      g.bezierCurveTo(0.15, w * (kind === 'deer' || kind === 'wolf' ? 0.42 : 0.52), -0.5, w * 0.5, -0.5, 0);
-      g.fill();
-      g.strokeStyle = 'rgba(20,14,10,0.35)'; // a soft dark rim, so the beast stands off the grass
-      g.lineWidth = 0.025;
-      g.stroke();
-      // the spine, and patches on the pied cattle
-      if (kind !== 'deer') {
-        g.strokeStyle = 'rgba(0,0,0,0.14)';
-        g.lineWidth = 0.035;
-        g.beginPath();
-        g.moveTo(-0.42, 0);
-        g.lineTo(0.4, 0);
-        g.stroke();
-      }
-      if (kind === 'cow' && main === '#d8cdb8') {
-        ell(-0.15, -w * 0.18, 0.16, w * 0.2, '#4a3426', 0.4);
-        ell(0.22, w * 0.15, 0.12, w * 0.16, '#4a3426', -0.3);
-      }
-      if (kind === 'wolf' && fine) ell(0.05, 0, 0.3, w * 0.22, 'rgba(30,28,26,0.25)'); // the dark saddle
-    }
-    // the head, on its neck; lowered to the grass when grazing
-    const hx = graze ? 0.56 : kind === 'sheep' ? 0.56 : kind === 'deer' ? 0.72 : 0.6, hl = kind === 'sheep' ? 0.15 : kind === 'wolf' || kind === 'dog' ? 0.2 : kind === 'deer' ? 0.17 : 0.2;
-    const hw = kind === 'cow' || kind === 'aurochs' ? 0.13 : kind === 'sheep' ? 0.11 : 0.09;
-    if (kind === 'deer') ell(0.5, 0, 0.16, hw * 0.75, main); // a long slim neck
-    else if (kind !== 'sheep') ell(0.46, 0, 0.1, hw * 0.95, shade); // neck
-    ell(hx, 0, hl, hw, kind === 'sheep' ? dark : kind === 'deer' ? main : graze ? dark : shade);
-    if (kind === 'deer') ell(hx + hl * 0.85, 0, hl * 0.3, hw * 0.5, dark); // the dark muzzle
-    if (kind === 'wolf' || kind === 'dog') ell(hx + hl * 0.8, 0, hl * 0.45, hw * 0.5, dark); // muzzle
-    // ears
-    const ex = hx - hl * 0.45, ey = hw * (kind === 'sheep' ? 1.25 : 1.05);
-    if (kind === 'wolf') {
-      g.fillStyle = dark;
-      for (const sd of [1, -1]) { g.beginPath(); g.moveTo(ex + 0.05, sd * hw * 0.4); g.lineTo(ex - 0.06, sd * hw * 1.25); g.lineTo(ex - 0.04, sd * hw * 0.3); g.fill(); }
-    } else for (const sd of [1, -1]) ell(ex, sd * ey * (kind === 'deer' ? 1.3 : 1), kind === 'deer' ? 0.1 : 0.055, kind === 'deer' ? 0.055 : 0.03, kind === 'sheep' ? dark : shade, sd * 0.5);
-    // horns and antlers
-    g.lineCap = 'round';
-    if (kind === 'cow' || kind === 'aurochs') {
-      g.strokeStyle = kind === 'aurochs' ? '#e4dcc8' : '#d8ceb6';
-      g.lineWidth = kind === 'aurochs' ? 0.05 : 0.035;
-      const L = kind === 'aurochs' ? 0.26 : 0.14;
-      // out to the sides from the poll, the tips turning up and a little forward
-      for (const sd of [1, -1]) {
-        g.beginPath();
-        g.moveTo(hx - hl * 0.55, sd * hw * 0.5);
-        g.quadraticCurveTo(hx - hl * 0.75, sd * (hw + L * 0.9), hx - hl * 0.2 + L * 0.25, sd * (hw + L * 0.95));
-        g.stroke();
-      }
-    } else if (kind === 'deer' && stag) {
-      // antlers swept back and out over the neck, branching
-      g.strokeStyle = '#cdb88e';
-      g.lineWidth = 0.04;
-      for (const sd of [1, -1]) {
-        g.beginPath();
-        g.moveTo(hx - hl * 0.4, sd * hw * 0.5);
-        g.quadraticCurveTo(hx - 0.12, sd * 0.24, hx - 0.26, sd * 0.27);
-        g.moveTo(hx - 0.12, sd * 0.2);
-        g.lineTo(hx - 0.06, sd * 0.29);
-        g.moveTo(hx - 0.2, sd * 0.26);
-        g.lineTo(hx - 0.2, sd * 0.35);
-        g.stroke();
-      }
-    }
-    if (fine && kind !== 'sheep') {
-      // a catch of light along the back of the head
-      ell(hx - hl * 0.2, -hw * 0.35, hl * 0.5, hw * 0.25, 'rgba(255,255,255,0.12)');
-    }
-    g.lineCap = 'butt';
-  }
-  // the wild ox from above: a great hump of shoulder tapering to narrow hips, a pale stripe down the bull's back,
-  // a heavy head with a pale muzzle, horns sweeping out and forward, and the legs showing at the flanks as it walks
-  function paintAurochs(g, [main, shade, dark], frame, stag, px1, B) {
-    const ell = (x, y, rx, ry, c, a = 0) => { g.fillStyle = c; g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, Math.PI * 2); g.fill(); };
-    const w = B.wide / B.len;
-    const ph = frame >= 1 && frame <= 4 ? ((frame - 1) / 4) * Math.PI * 2 : 0, st = frame >= 1 && frame <= 4 ? 1 : 0;
-    const graze = frame === 5, fine = px1 >= 18;
-    g.lineCap = 'round';
-    // walking: the body rolls a little from side to side (from above the legs are hidden under its bulk)
-    const roll = Math.sin(ph) * 0.02 * st;
-    // tail with its tuft
-    g.strokeStyle = shade;
-    g.lineWidth = 0.04;
-    g.beginPath();
-    g.moveTo(-0.46, 0);
-    g.quadraticCurveTo(-0.58, Math.sin(ph) * 0.04, -0.64, Math.sin(ph + 1) * 0.05);
-    g.stroke();
-    ell(-0.66, Math.sin(ph + 1) * 0.05, 0.04, 0.03, dark);
-    // the body: broad deep shoulders, narrow hips, the backbone ridge catching the light
-    const grad = g.createLinearGradient(0, -w * 0.55, 0, w * 0.55);
-    grad.addColorStop(0, main);
-    grad.addColorStop(0.45, main);
-    grad.addColorStop(1, shade);
-    g.fillStyle = grad;
-    g.beginPath();
-    // square hips, a slight waist, deep broad shoulders, the chest rounding to the neck: smoothed through midpoints
-    const P = [[-0.5, 0], [-0.48, -0.38], [-0.3, -0.47], [0, -0.42], [0.24, -0.52], [0.42, -0.36], [0.5, 0], [0.42, 0.36], [0.24, 0.52], [0, 0.42], [-0.3, 0.47], [-0.48, 0.38]];
-    const pt = (k) => [P[k % P.length][0], P[k % P.length][1] * w + roll];
-    let [x0, y0] = pt(0), [x1, y1] = pt(1);
-    g.moveTo((x0 + x1) / 2, (y0 + y1) / 2);
-    for (let k = 1; k <= P.length; k++) {
-      const [ax, ay] = pt(k), [bx, by] = pt(k + 1);
-      g.quadraticCurveTo(ax, ay, (ax + bx) / 2, (ay + by) / 2);
-    }
-    g.fill();
-    g.strokeStyle = 'rgba(10,8,6,0.45)';
-    g.lineWidth = 0.022;
-    g.stroke();
-    // hip bones, the hump over the shoulders
-    ell(-0.34, -w * 0.2, 0.07, w * 0.09, 'rgba(255,240,220,0.07)');
-    ell(-0.34, w * 0.2, 0.07, w * 0.09, 'rgba(0,0,0,0.12)');
-    ell(0.18, -w * 0.08, 0.2, w * 0.26, 'rgba(255,240,220,0.09)');
-    // the pale stripe down the bull's back; the cow's back a little lighter
-    g.strokeStyle = stag ? 'rgba(206,176,128,0.75)' : 'rgba(255,220,180,0.12)';
-    g.lineWidth = stag ? 0.035 : 0.05;
-    g.beginPath();
-    g.moveTo(-0.44, 0);
-    g.quadraticCurveTo(0.05, -w * 0.04, 0.36, 0);
-    g.stroke();
-    // a thick neck and a long heavy head reaching out ahead of the shoulders, lowered when grazing
-    const hx = graze ? 0.72 : 0.68, hl = 0.2, hw = 0.115;
-    ell(0.52, roll, 0.13, w * 0.3, shade);
-    ell(hx, roll * 1.5, hl, hw, graze ? dark : shade);
-    ell(hx + hl * 0.72, roll * 1.5, hl * 0.42, hw * 0.7, '#a8987e'); // the pale muzzle
-    ell(hx + hl * 0.95, roll * 1.5, hl * 0.16, hw * 0.4, '#3a302a'); // nose
-    if (fine) ell(hx - hl * 0.35, roll * 1.5, hl * 0.38, hw * 0.6, stag ? 'rgba(150,110,70,0.5)' : 'rgba(255,220,180,0.15)'); // curly forelock
-    for (const sd of [1, -1]) ell(hx - hl * 0.55, roll * 1.5 + sd * hw * 1.15, 0.065, 0.032, shade, sd * 0.5); // ears
-    // horns rising from the poll: seen from above they show short, out to the sides and turning forward, pale with dark tips
-    const L = stag ? 0.17 : 0.13;
-    for (const sd of [1, -1]) {
-      const x0 = hx - hl * 0.5, y0 = roll * 1.5 + sd * hw * 0.5, xm = hx - hl * 0.45, ym = y0 + sd * L * 0.9, x2 = hx - hl * 0.05, y2 = y0 + sd * L;
-      g.strokeStyle = '#ddd2b8';
-      g.lineWidth = 0.05;
-      g.beginPath();
-      g.moveTo(x0, y0);
-      g.quadraticCurveTo(xm, ym, (xm + x2) / 2, (ym + y2) / 2);
-      g.stroke();
-      g.strokeStyle = '#2a241e';
-      g.lineWidth = 0.03;
-      g.beginPath();
-      g.moveTo((xm + x2) / 2, (ym + y2) / 2);
-      g.lineTo(x2, y2);
-      g.stroke();
-    }
-    g.lineCap = 'butt';
-  }
-  // draw one beast at screen x, y facing ang (radians); stride from its own clock
-  function drawAnimal(kind, coat, x, y, s, ang, moving, clock, graze, stag) {
-    const B = BEAST[kind];
-    const frame = moving ? 1 + (Math.floor(clock * (kind === 'wolf' || kind === 'dog' ? 10 : 6)) & 3) : graze ? 5 : 0;
-    const e = beastPic(kind, coat, frame, stag, s), L = B.len * s, sz = L * 2;
-    if (!glOn) {
+  // draw one beast at x, y facing ang (radians), s pixels a tile. The pictures are AnimalArt's; look says which.
+  // o: moving, with clock running its stride; graze: -1 or 1 with the head down; flat: only a soft shadow, for a
+  // beast drawn inside something already turned (a cart's team, a pen) or lying down
+  const NOTHING = {};
+  function drawAnimal(kind, look, x, y, s, ang, { moving, clock = 0, graze, flat } = NOTHING) {
+    const K = AnimalArt.KINDS[kind], L = K.len * s;
+    if (look.frame === undefined) look.frame = moving ? 1 + (Math.floor(clock * K.pace) & (AnimalArt.STRIDE - 1)) : graze ? (graze < 0 ? 'left' : 'right') : 0;
+    const e = AnimalArt.pic(kind, look, L * dpr), z = L * e.half;
+    if (!glOn || flat) {
       ctx.fillStyle = 'rgba(0,0,0,0.2)';
       ctx.beginPath();
-      ctx.ellipse(x + L * 0.12, y + L * 0.18, L * 0.52, L * 0.32, ang, 0, Math.PI * 2);
+      ctx.ellipse(x + L * 0.08, y + L * 0.12, L * 0.52, K.wide * s * 0.5, ang, 0, Math.PI * 2);
       ctx.fill();
-    } else maskStamp((m) => { m.beginPath(); m.ellipse(x, y, L * 0.45, B.wide * s * 0.45, ang, 0, Math.PI * 2); m.fill(); }, B.h);
+    } else maskStamp((m) => { m.beginPath(); m.ellipse(x, y, L * 0.45, K.wide * s * 0.45, ang, 0, Math.PI * 2); m.fill(); }, K.h);
     const ca = Math.cos(ang), sa = Math.sin(ang);
     ctx.save();
     ctx.transform(ca, sa, -sa, ca, x, y);
-    ctx.drawImage(e.c, -sz / 2, -sz / 2, sz, sz);
+    ctx.drawImage(e.c, -z, -z, z * 2, z * 2);
     ctx.restore();
   }
-
-  function drawBeast(x, y, s, face, kind, walk, stag) {
-    // deer keep their side-on look: seen from straight above, a slim long-necked beast reads as a beetle
-    if (s >= 6 && kind && !window.__oldBeasts) {
-      drawAnimal('aurochs', stag ? 0 : 1, x, y, s, face + (walk ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), !!walk, walk + x * 0.01, false, stag);
-      return;
-    }
-    const r = s * (kind ? 0.36 : 0.3), dir = Math.cos(face) >= 0 ? 1 : -1;
-    circle(x + r * 0.3, y + r * 0.9, r * 1.1, 'rgba(0,0,0,0.18)');
-    if (glOn) maskStamp((m) => { m.beginPath(); m.ellipse(x, y, r * 1.3, r * 0.8, 0, 0, Math.PI * 2); m.fill(); }, 0.35); // so the canopy thins over it
-    const body = kind ? '#33281f' : '#8a6440', dark = kind ? '#201812' : '#6a4a2e';
-    // legs
-    ctx.strokeStyle = dark;
-    ctx.lineWidth = Math.max(1, r * (kind ? 0.26 : 0.18));
+  // a deer, seen from the side and facing left or right, leaning a little into the way it goes. form: 'hind',
+  // 'stag' or 'fawn'. The coat turns grey-brown for the winter; antlers grow in velvet from spring.
+  function drawDeer(x, y, s, dir, form, frame) {
+    const K = AnimalArt.KINDS.deer, cold = snap.season >= 2, L = K.len * s * (form === 'fawn' ? 0.62 : form === 'stag' ? 1.08 : 1);
+    const e = AnimalArt.pic('deer', { coat: cold ? 1 : 0, form, antler: form === 'stag' ? (cold ? 2 : 1) : 0, frame }, L * dpr), z = L * e.half;
+    const side = Math.cos(dir) >= 0 ? 1 : -1, lean = Math.max(-0.22, Math.min(0.22, Math.sin(dir) * 0.3)) * side;
+    // x, y is under the middle of the body; the hooves are below it
+    const foot = y + L * 0.45;
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
     ctx.beginPath();
-    for (let l = 0; l < 4; l++) {
-      const lx = x + (l < 2 ? -0.75 : 0.75) * r + (l % 2) * r * 0.2, sw = walk ? Math.sin(walk * 9 + l * 1.7) * r * 0.35 : 0;
-      ctx.moveTo(lx, y + r * 0.3);
-      ctx.lineTo(lx + sw, y + r * (kind ? 1.05 : 1.25));
-    }
-    ctx.stroke();
-    ctx.fillStyle = body;
-    ctx.beginPath();
-    ctx.ellipse(x, y, r * 1.25, r * (kind ? 0.68 : 0.55), 0, 0, Math.PI * 2);
+    ctx.ellipse(x + L * 0.04, foot, L * 0.5, L * 0.12, 0, 0, Math.PI * 2);
     ctx.fill();
-    if (!kind) circle(x - dir * r * 1.05, y - r * 0.1, r * 0.3, '#e8dcc4'); // the pale rump
-    // neck and head
-    const hx = x + dir * r * 1.35, hy = y - r * (kind ? 0.35 : 0.75);
-    ctx.strokeStyle = body;
-    ctx.lineWidth = r * (kind ? 0.7 : 0.4);
-    ctx.beginPath();
-    ctx.moveTo(x + dir * r * 0.8, y - r * 0.1);
-    ctx.lineTo(hx, hy);
-    ctx.stroke();
-    ctx.fillStyle = dark;
-    ctx.beginPath();
-    ctx.ellipse(hx + dir * r * 0.15, hy, r * 0.38, r * 0.26, dir * 0.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = Math.max(1, r * 0.12);
-    if (kind) {
-      // the great pale horns of the wild bull, curving forward
-      ctx.strokeStyle = '#d8cfb8';
-      ctx.beginPath();
-      ctx.moveTo(hx - dir * r * 0.05, hy - r * 0.2);
-      ctx.quadraticCurveTo(hx - dir * r * 0.2, hy - r * 0.85, hx + dir * r * 0.45, hy - r * 0.8);
-      ctx.stroke();
-    } else if (stag) {
-      ctx.strokeStyle = '#c9b48e';
-      ctx.beginPath();
-      ctx.moveTo(hx, hy - r * 0.2);
-      ctx.lineTo(hx - dir * r * 0.2, hy - r * 1.05);
-      ctx.moveTo(hx - dir * r * 0.08, hy - r * 0.6);
-      ctx.lineTo(hx + dir * r * 0.25, hy - r * 0.85);
-      ctx.moveTo(hx - dir * r * 0.15, hy - r * 0.85);
-      ctx.lineTo(hx - dir * r * 0.5, hy - r * 1.05);
-      ctx.stroke();
-    }
+    if (glOn) maskStamp((m) => { m.beginPath(); m.ellipse(x, foot - L * 0.3, L * 0.5, L * 0.32, 0, 0, Math.PI * 2); m.fill(); }, K.h); // so the canopy thins over it
+    ctx.save();
+    ctx.transform(side, 0, 0, 1, x, foot);
+    ctx.rotate(lean);
+    ctx.drawImage(e.c, -z, -z - L * AnimalArt.FOOT, z * 2, z * 2);
+    ctx.restore();
+  }
+  const deerStep = (clock) => 1 + (Math.floor(clock * AnimalArt.KINDS.deer.pace) & (AnimalArt.STRIDE - 1));
+  // the wild cattle, the bull black and the cows red-brown
+  function drawAurochs(x, y, s, face, moving, clock, bull) {
+    drawAnimal('aurochs', { coat: bull ? 0 : 1, male: bull }, x, y, s, face + (moving ? 0 : Math.sin(x * 0.37 + y * 0.11) * 0.5), { moving, clock });
   }
   function drawWolf(x, y, s, dir) {
-    if (s >= 6 && !window.__oldBeasts) {
-      drawAnimal('wolf', (x * 7) & 1, x, y, s, dir > 0 ? 0.15 * Math.sin(x) : Math.PI + 0.15 * Math.sin(x), true, performance.now() / 1000 + x * 0.01, false, false);
-      return;
-    }
-    circle(x + s * 0.12, y + s * 0.2, s * 0.36, 'rgba(0,0,0,0.2)');
-    ctx.fillStyle = '#5d5953';
-    ctx.beginPath();
-    ctx.ellipse(x, y, s * 0.42, s * 0.18, 0, 0, Math.PI * 2);
-    ctx.fill();
-    circle(x + dir * s * 0.4, y - s * 0.12, s * 0.14, '#4a4741');
-    ctx.fillStyle = '#4a4741'; // pricked ears
-    ctx.beginPath();
-    ctx.moveTo(x + dir * s * 0.36, y - s * 0.2);
-    ctx.lineTo(x + dir * s * 0.4, y - s * 0.38);
-    ctx.lineTo(x + dir * s * 0.47, y - s * 0.2);
-    ctx.fill();
-    ctx.strokeStyle = '#5d5953';
-    ctx.lineWidth = Math.max(1, s * 0.08);
-    ctx.beginPath();
-    ctx.moveTo(x - dir * s * 0.34, y);
-    ctx.lineTo(x - dir * s * 0.6, y + s * 0.12);
-    ctx.stroke();
+    drawAnimal('wolf', { coat: (x * 7) & 1 }, x, y, s, (dir > 0 ? 0 : Math.PI) + 0.15 * Math.sin(x), { moving: true, clock: performance.now() / 1000 + x * 0.01 });
   }
   const onScreen = (x, y, m) => x > -m && y > -m && x < W + m && y < H + m;
   function drawWildLand(s, t, a, far) {
@@ -10222,9 +9891,9 @@ const TribeMap = (() => {
       const P = wildAt('h' + id, a), dir = wildDir.get('h' + id) || 0;
       if (!onScreen(sx(P.x), sy(P.y), s * 10 + 10)) continue;
       const m = Math.min(16, Math.max(3, Math.round(n / (kind ? 2 : 2.5)))), spread = 0.7 + Math.sqrt(n) * 0.33;
-      const ca = Math.cos(dir), sa = Math.sin(dir);
+      const ca = Math.cos(dir), sa = Math.sin(dir), herd = [];
       for (let k = 0; k < m; k++) {
-        let u = (h(id * 131 + k, 201) - 0.5) * 2, v = (h(id * 131 + k, 202) - 0.5) * 2;
+        let [u, v] = scatter(-id, k);
         // on the move the herd strings out along the way; grazing it scatters loosely
         if (moving) {
           u = u * spread * 1.7 + Math.sin(t * 0.9 + k) * 0.08;
@@ -10244,9 +9913,19 @@ const TribeMap = (() => {
           ctx.fillRect(x - w / 2, y - hh / 2, w, hh);
           continue;
         }
-        const face = moving ? dir : h(id * 131 + k, 204) < 0.5 ? 0 : Math.PI;
-        const grazing = !moving && Math.sin(t * 0.5 + k * 3.1) > 0.2;
-        drawBeast(x, y + (grazing ? s * 0.05 : 0), s, face, kind, moving ? t : 0, !kind && k % 4 === 0);
+        herd.push([x, y, k]);
+      }
+      // the nearer ones over those behind
+      herd.sort((p, q) => p[1] - q[1]);
+      for (const [x, y, k] of herd) {
+        const i = id * 131 + k, face = moving ? dir : h(i, 204) < 0.5 ? 0 : Math.PI, mood = Math.sin(t * 0.35 + k * 3.1);
+        if (kind) {
+          drawAurochs(x, y, s, face, !!moving, t + k * 0.41, k % 4 === 0);
+          continue;
+        }
+        // hinds with a stag or two among them, fawns from summer until they are grown; some lie chewing the cud
+        const form = k % 5 === 0 ? 'stag' : k % 4 === 3 && snap.season > 0 ? 'fawn' : 'hind';
+        drawDeer(x, y, s, face, form, moving ? deerStep(t + h(i, 205)) : h(i, 206) < 0.22 ? 'lie' : mood > 0.75 ? 'look' : mood > 0.55 ? 0 : Math.sin(t * 0.8 + k) > 0 ? 'left' : 'right');
       }
     }
     // the packs, a little way off the herds: single file at a trot when they go for a flock
@@ -10644,7 +10323,9 @@ const TribeMap = (() => {
       const px = sx(x), py = sy(y);
       if (!onScreen(px, py, s * 2)) continue;
       const mv = Math.hypot(c[0] - p[0], c[1] - p[1]) > 0.01;
-      drawBeast(px, py, s, c[0] - p[0] < 0 ? Math.PI : 0, c[2] || 0, mv ? performance.now() / 1000 : 0, !c[2] && k % 4 === 0);
+      const dir = Math.atan2(c[1] - p[1], c[0] - p[0]);
+      if (c[2]) drawAurochs(px, py, s, dir, mv, t, false);
+      else drawDeer(px, py, s, dir, k % 4 === 0 ? 'stag' : 'hind', mv ? deerStep(t + k * 0.3) : Math.sin(t * 0.4 + k * 2) > 0.2 ? 'look' : 'left');
     }
 
     // heroes' stones: a tall carved stone over each remembered grave, its name cut into it
@@ -11009,7 +10690,6 @@ const TribeMap = (() => {
       }
     },
     // for checks: the sharp close-up squares held, and how sharp they are
-    _beast(kind, coat, frame, stag, s) { return beastPic(kind, coat, frame, stag, s).c; }, // for checking the pictures
     _detail() {
       return { n: detail.size, P: detailP, dpr, s: cam && cam.s };
     },
