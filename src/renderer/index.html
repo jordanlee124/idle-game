@@ -32,6 +32,7 @@
         <button data-z="world">World</button>
       </div>
       <button id="histBtn" class="ghost" title="How the world got here: people over time, ages, wars, plagues and rulers">⌇ History</button>
+      <button id="songBtn" class="ghost" title="What each people sings, paints and raises stones for, and what really happened">♪ Songs</button>
       <button id="landBtn" class="ghost" title="Show how valuable the land is to live on">▦ Land</button>
       <button id="centre" class="ghost" title="Back to the first fire">◎ Home</button>
       <button id="followLife" class="ghost" title="Follow someone worth watching (a ruler, a fighter, whoever has lived the fullest life); click again for another">👤 Follow a life</button>
@@ -194,6 +195,18 @@
     </div>
   </div>
 
+  <div id="songs" class="modal hidden">
+    <div class="econ-card">
+      <div class="tree-head">
+        <h2>Songs and art</h2>
+        <span class="muted small-text sg-sub">what each people remembers of its own past</span>
+        <button id="songsClose" class="ghost small" title="Close (Esc)">✕</button>
+      </div>
+      <div id="songsClans" class="clan-tabs"></div>
+      <div id="songsBody" class="econ-body"></div>
+    </div>
+  </div>
+
   <div id="hist" class="modal hidden">
     <div class="econ-card hist-card">
       <div class="tree-head">
@@ -248,11 +261,13 @@
   <script src="boat-art.js"></script>
   <script src="war-art.js"></script>
   <script src="animal-art.js"></script>
+  <script src="culture-art.js"></script>
   <script src="tribe-map.js"></script>
   <script src="tech-tree.js"></script>
   <script src="start.js"></script>
   <script src="economy.js"></script>
   <script src="history.js"></script>
+  <script src="songs.js"></script>
   <script src="blessings.js"></script>
   <script src="app.js"></script>
 </body>

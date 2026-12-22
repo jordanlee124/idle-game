@@ -373,6 +373,7 @@ function wireIpc() {
   });
   ipcMain.handle('game:economy', (_e, clan) => sim.economyView(state, clan));
   ipcMain.handle('game:history', () => sim.historyView(state));
+  ipcMain.handle('game:culture', (_e, clan) => sim.cultureView(state, clan));
   ipcMain.handle('game:landMap', (_e, clan) => sim.landMap(state, clan));
   ipcMain.handle('game:person', (_e, id) => {
     const p = state.people.find((q) => q.id === id);

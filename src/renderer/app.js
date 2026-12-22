@@ -283,6 +283,7 @@ $('openTree').addEventListener('click', (e) => {
 $('techBox').addEventListener('click', () => TechTree.open());
 $('openEcon').addEventListener('click', () => Economy.open());
 $('histBtn').addEventListener('click', () => History.open());
+$('songBtn').addEventListener('click', () => Songs.open());
 $('aheadPanel').addEventListener('click', () => History.open('miles'));
 $('stores').addEventListener('click', () => Economy.open());
 $('treeClose').addEventListener('click', () => TechTree.close());

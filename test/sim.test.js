@@ -453,3 +453,74 @@ test('goals added later are counted quietly in an older world, the first ones st
   for (const k of later) assert.strictEqual(s.miles[k], -1);
   assert.ok(!s.log.some((e) => e.tick > t0 && e.kind === 'mile' && /lives|ideas|one place/.test(e.text)));
 });
+
+// a world with one people of singers, stepped a year at a time through the culture code alone
+function singers() {
+  const s = S.newTribe(0, 5), Y = S.YEAR || 1920, c = s.clans[0], st = s.settlements[0];
+  Object.assign(c.techs, { storytelling: 1, fire: 1, digging: 1, woodworking: 1 });
+  st.nomad = false;
+  const years = (n) => {
+    for (let i = 0; i < n; i++) {
+      s.tick += Y;
+      S._culture.year(s);
+    }
+  };
+  return { s, c, st, years };
+}
+
+test('songs are made about what happened, grow in the telling, and what really happened is kept', () => {
+  const { s, c, st, years } = singers();
+  S._culture.recall(s, c, 'plague', { at: st.name, n: 12, what: 'the spotted plague' });
+  years(30);
+  const g = c.songs.find((q) => q.k === 'plague');
+  assert.ok(g, 'the plague has a song');
+  assert.ok(c.songs.some((q) => q.k === 'walk'), 'and there is a song of where they came from');
+  const truth = S._culture.truth(g), first = S._culture.verse(s, c, { ...g, v: 0 }).join(' ');
+  years(120);
+  const now = c.songs.find((q) => q.id === g.id);
+  if (now) {
+    assert.ok(now.v > 0, 'after generations of singing it has changed');
+    assert.notStrictEqual(S._culture.verse(s, c, now).join(' '), first);
+  }
+  assert.match(truth, /^12 people died of the spotted plague/);
+  assert.strictEqual(S._culture.truth({ ...g, v: 3 }), truth, 'the truth does not change with the song');
+  assert.ok(S.restore(JSON.parse(JSON.stringify(S.serialize(s)))).clans[0].songs.length === c.songs.length, 'songs are saved');
+});
+
+test('a people keeps only so many songs, and a written one stays as it is', () => {
+  const { s, c, years } = singers();
+  years(3);
+  c.songs[0].written = s.tick;
+  const v = c.songs[0].v, id = c.songs[0].id;
+  for (let i = 0; i < 40; i++) {
+    S._culture.recall(s, c, ['won', 'lost', 'plague', 'hunger', 'fell'][i % 5], { at: `Place${i}`, n: 5 + i, foe: { name: 'Saltkin', id: 99 } });
+    years(8);
+  }
+  assert.ok(c.songs.length <= 9, `kept ${c.songs.length}`);
+  assert.ok(c.lost > 0, 'some were forgotten');
+  assert.strictEqual((c.songs.find((g) => g.id === id) || { v }).v, v);
+});
+
+test('a daughter people keeps the emblem and changes something', () => {
+  const { s, c, years } = singers();
+  years(1);
+  const d = { ...c, id: s.clans.length + 1, parent: c.id, name: 'Testkin', art: undefined, songs: undefined };
+  const a = S._culture.artOf(s, c), b = S._culture.artOf(s, Object.assign(d, {}));
+  assert.strictEqual(a.m, b.m);
+  assert.ok(a.band !== b.band || a.e1 !== b.e1);
+});
+
+test('conquerors throw down the stone that boasts of beating them', () => {
+  const { s, c, st, years } = singers();
+  years(1);
+  st.pop = 20;
+  const foe = s.clans[1] || c;
+  const b = { id: s.nextId++, type: 'memorial', mk: 'stone', settle: st.id, x: 5, y: 5, need: 1, built: true, raised: s.tick, art: S._culture.artView(s, c), mem: { k: 'won', at: 'Ulreach', foe: foe.name, fid: foe.id, n: 9, clan: c.id, folk: c.id, cname: c.name } };
+  s.buildings.push(b);
+  years(1);
+  assert.ok(!b.down, 'it stands while its people hold the place');
+  st.clan = foe.id;
+  years(1);
+  assert.ok(b.down);
+  assert.match(S._culture.memView(s, b).text, /victory over/);
+});
