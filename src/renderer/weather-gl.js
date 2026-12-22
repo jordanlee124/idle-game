@@ -80,7 +80,7 @@ vec3 weatherOver(vec3 col, vec3 raw, vec2 uv) {
       float edge = mix(0.9, 0.68, wet);
       float pud = smoothstep(edge, edge + 0.035, hollow) * smoothstep(0.3, 0.6, m.g) * (1.0 - 0.9 * land.b) * low * dry * close;
       if (pud > 0.0) {
-        vec3 sky = mix(vec3(0.5, 0.56, 0.62), vec3(0.09, 0.11, 0.18), dark) * (0.85 + 0.3 * noise(world * 0.8 + uFront.w * 0.15)) + lamp * vec3(0.55, 0.4, 0.25);
+        vec3 sky = mix(vec3(0.5, 0.56, 0.62), vec3(0.09, 0.11, 0.18), dark) * (0.85 + 0.3 * noise(world * 0.8 + uFront.w * 0.15)) + lamp * vec3(1.5, 1.05, 0.65); // (they shine back the firelight)
         float rim = pud * (1.0 - smoothstep(edge + 0.035, edge + 0.07, hollow));
         col = mix(col, col * 0.45 + sky * 0.42, pud * 0.85) * (1.0 - rim * 0.18);
         col += rings(world * 2.6, 0.75 * R) * pud * (0.12 + 0.2 * day);
