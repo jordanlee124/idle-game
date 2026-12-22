@@ -70,6 +70,20 @@ const TribeMap = (() => {
     return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
   }
   const isWater = (x, y) => (tileAt(x, y) === T.WATER ? 1 : 0);
+  const isTree = (x, y) => (tileAt(x, y) === T.TREE ? 1 : 0);
+  // whether any of the four tiles round a point is wooded
+  const nearWood = (fx, fy) => {
+    const x = Math.floor(fx - 0.5), y = Math.floor(fy - 0.5);
+    return isTree(x, y) || isTree(x + 1, y) || isTree(x, y + 1) || isTree(x + 1, y + 1);
+  };
+  const inX = (x) => Math.max(0, Math.min(world.W - 1, x)), inY = (y) => Math.max(0, Math.min(world.H - 1, y));
+  // the conifers of the world, worked out once for each new world (the ground asks for every pixel)
+  let conifers = null;
+  function findConifers() {
+    conifers = new Uint8Array(world.W * world.H);
+    for (let y = 0; y < world.H; y++) for (let x = 0; x < world.W; x++) conifers[y * world.W + x] = isConifer(x, y, y * world.W + x) ? 1 : 0;
+  }
+  const isPine = (x, y) => (tileAt(x, y) === T.TREE ? conifers[inY(y) * world.W + inX(x)] : 0);
   const isSand = (x, y) => (tileAt(x, y) === T.SAND ? 1 : 0);
   // water with 5 fish or more looks full (the game only reports fish changes below that)
   const fishAt = (x, y) => (tileAt(x, y) === T.WATER ? Math.min(5, resAt(x, y)) / 5 : 1);
@@ -214,6 +228,19 @@ const TribeMap = (() => {
       r = mix(124, 68, soil) + p * 26;
       g = mix(130, 112, soil) + p * 30;
       b = mix(72, 50, soil) + p * 14;
+      // the forest floor: brown leaf mould under the broadleaves, rust-red needles under the conifers, moss in soft
+      // patches, darker in the depth of the wood; ragged where it meets the grass
+      if (nearWood(fx, fy)) {
+        const wood = field(fx, fy, isTree), edge = Math.max(0, Math.min(1, (wood + (n2 - 0.5) * 0.5 - 0.22) / 0.4));
+        if (edge > 0) {
+          const pine = Math.min(1, field(fx, fy, isPine) / Math.max(0.2, wood)), fine = vnoise(fx * 2.7, fy * 2.7, 59), moss = Math.max(0, Math.min(1, (vnoise(fx * 0.9, fy * 0.9, 60) + (fine - 0.5) * 0.4 - 0.52) * 4));
+          const lum = (0.84 + fine * 0.3) * (1 - 0.14 * wood);
+          const k = edge * 0.86;
+          r = mix(r, mix(mix(94, 114, pine), 72, moss) * lum, k);
+          g = mix(g, mix(mix(88, 86, pine), 102, moss) * lum, k);
+          b = mix(b, mix(mix(52, 54, pine), 44, moss) * lum, k);
+        }
+      }
       // beaches: sand tiles, and a soft rim along every shore
       const sf = field(fx, fy, isSand) + (n2 - 0.5) * 0.45 + (n1 - 0.5) * 0.3;
       const sand = Math.max(Math.max(0, Math.min(1, (sf - 0.35) / 0.25)), Math.max(0, Math.min(1, (sd + 0.3) / 0.22)));
@@ -246,7 +273,8 @@ const TribeMap = (() => {
         if (gs.snow > 0) {
           // snow lying in drifts: bright on top, blue-grey in the hollows, thin where the grass pokes through
           const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
-          const cover = Math.min(1, gs.snow * 1.25) * (0.86 + 0.14 * Math.max(0, Math.min(1, drift * 2 - 0.3)));
+          const under = nearWood(fx, fy) ? field(fx, fy, isPine) : 0; // little snow gets down through the conifers
+          const cover = Math.min(1, gs.snow * 1.25) * (1 - 0.42 * under * (0.5 + n2)) * (0.86 + 0.14 * Math.max(0, Math.min(1, drift * 2 - 0.3)));
           const sh = Math.max(0, Math.min(1, (0.55 - drift) * 1.8));
           r = mix(r, 246 - sh * 44, cover);
           g = mix(g, 249 - sh * 36, cover);
@@ -275,10 +303,26 @@ const TribeMap = (() => {
     out[o + 3] = 255;
   }
 
-  // where a tree stands in its tile and how big it is (tile units)
+  // Which trees are pines, firs and the like: they keep to stands (slow noise), thick on some hillsides and only
+  // a scattered few in the broadleaf woods, about a third of all trees. Fixed by the place, never by the game's state.
+  const isConifer = (x, y, i) => {
+    const v = vnoise(x * 0.11, y * 0.11, 73) * 0.7 + vnoise(x * 0.31, y * 0.31, 74) * 0.3;
+    return h(i, 64) < Math.max(0.05, Math.min(0.92, 0.33 + (v - 0.5) * 3.2));
+  };
+  // the kinds of conifer: 0 spruce (dark, feathered boughs), 1 Scots pine (rounded, clumps of needles on red limbs),
+  // 2 fir (dense blue-green whorls), 3 an old spruce, thin and ragged. One kind leads in each stand.
+  const coniferKind = (x, y, i) => {
+    if (h(i, 75) < 0.07) return 3;
+    const u = vnoise(x * 0.16, y * 0.16, 76) * 0.75 + h(i, 77) * 0.25;
+    return u < 0.42 ? 0 : u < 0.62 ? 1 : 2;
+  };
+  // where a tree stands in its tile and how big it is (tile units), and whether it is a conifer
   function treeShape(x, y, i, r) {
+    const conifer = conifers[i] === 1;
+    // conifers differ more in size: slim young ones under tall old ones
+    const rad = (0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16) * (conifer ? 0.72 + h(i, 78) * 0.44 : 1); // a young or cut-back tree is smaller
     // set off the tile grid by up to a quarter tile, so a wood doesn't stand in rows
-    return [x + 0.5 + (h(i, 61) - 0.5) * 0.5, y + 0.5 + (h(i, 62) - 0.5) * 0.5, 0.27 + 0.1 * Math.min(3, r) + h(i, 63) * 0.16, h(i, 64) < 0.3]; // a young or cut-back tree is smaller
+    return [x + 0.5 + (h(i, 61) - 0.5) * 0.5, y + 0.5 + (h(i, 62) - 0.5) * 0.5, rad, conifer];
   }
   function drawTree(c, x, y, i, r, P = TPX) {
     const [tx, ty, tr, conifer] = treeShape(x, y, i, r), cx = tx * P, cy = ty * P, rad = tr * P;
@@ -292,54 +336,158 @@ const TribeMap = (() => {
       base = crownPalette(x, y, i);
       if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
     }
-    treeBody(c, cx, cy, rad, i, conifer, base);
+    if (conifer) drawConifer(c, cx, cy, rad, i, coniferKind(x, y, i));
+    else treeBody(c, cx, cy, rad, i, base);
   }
-  // a tree's crown (no shadow): a pine's star of branches, or a broadleaf's clumps in the colours given
-  function treeBody(c, cx, cy, rad, i, conifer, base) {
-    if (conifer) {
-      // a pine or fir seen from above: tiers of boughs, each smaller and lighter toward the top, which leans
-      // a little to the light; boughs ragged at their tips, and at size, needles along them
-      const tiers = rad >= 10 ? 4 : 2, sp = 9 + ((h(i, 69) * 4) | 0), fir = h(i, 68) < 0.5;
-      const cols = fir ? ['#17402a', '#1f5032', '#2a633c', '#3a7848'] : ['#1f4a2c', '#2a5a32', '#356a3a', '#4a8048'];
-      for (let t = 0; t < tiers; t++) {
-        const f = 1 - t / (tiers + 0.6), ox = -rad * 0.07 * t, oy = -rad * 0.08 * t, rot = h(i, 200 + t) * 6.283;
-        c.fillStyle = cols[Math.min(3, t + (tiers === 2 ? 1 : 0))];
-        c.beginPath();
-        for (let k = 0; k < sp * 2; k++) {
-          const a = (k / (sp * 2)) * Math.PI * 2 + rot, rr = (k % 2 ? 0.5 + h(i, 210 + k) * 0.1 : 0.88 + h(i, 240 + k) * 0.12) * rad * f;
-          c.lineTo(cx + ox + Math.cos(a) * rr, cy + oy + Math.sin(a) * rr);
-        }
-        c.closePath();
-        c.fill();
-        if (rad >= 14) {
-          c.strokeStyle = 'rgba(160,200,140,0.16)';
-          c.lineWidth = Math.max(0.6, rad * 0.025);
-          c.beginPath();
-          for (let k = 0; k < sp; k++) {
-            const a = (k / sp) * Math.PI * 2 + rot;
-            c.moveTo(cx + ox + Math.cos(a) * rad * f * 0.25, cy + oy + Math.sin(a) * rad * f * 0.25);
-            c.lineTo(cx + ox + Math.cos(a) * rad * f * 0.8, cy + oy + Math.sin(a) * rad * f * 0.8);
-          }
-          c.stroke();
-        }
+  // ---- conifers seen from above (no shadow) ----
+  const CONIFER = [
+    ['#143822', '#21502e', '#33693c', '#56904f'], // spruce
+    ['#22402c', '#355a38', '#4d7446', '#74955a'], // Scots pine
+    ['#173c35', '#265649', '#3b7262', '#63997f'], // fir
+    ['#2c3a2c', '#46523a', '#626a48', '#86876a'], // an old, thinning spruce
+  ];
+  // how much a bough pointing this way catches the light (0 lower right .. 1 upper left)
+  const boughLit = (a) => 0.5 + 0.5 * Math.cos(a + Math.PI * 0.75);
+  function drawConifer(c, cx, cy, rad, i, kind) {
+    const cols = CONIFER[kind], fine = rad >= 14, snow = gs && gs.snow > 0.05 ? Math.min(1, gs.snow * 1.15) : 0;
+    c.lineCap = 'round';
+    if (kind === 1) drawScotsPine(c, cx, cy, rad, i, cols, fine, snow);
+    else drawTiers(c, cx, cy, rad, i, kind, cols, fine, snow);
+    c.lineCap = 'butt';
+  }
+  // a spruce or fir: whorls of boughs one above the other round a leading shoot, each bough a tapering feather of
+  // needles, uneven in length, light on the side towards the sun and dark where the whorl above shades it
+  function drawTiers(c, cx, cy, rad, i, kind, cols, fine, snow) {
+    const fir = kind === 2, old = kind === 3, tiers = rad >= 10 ? (old ? 4 : 5) : 3;
+    const boughs = (fir ? 11 : old ? 12 : 9) + ((h(i, 69) * 3) | 0), wide = fir ? 0.3 : old ? 0.13 : 0.24;
+    if (!old) {
+      c.fillStyle = cols[0];
+      c.beginPath();
+      c.arc(cx, cy, rad * (fir ? 0.74 : 0.6), 0, Math.PI * 2);
+      c.fill();
+    } else {
+      // the trunk and dead lower limbs show through
+      c.strokeStyle = '#5c5145';
+      c.lineWidth = Math.max(0.6, rad * 0.04);
+      c.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k + h(i, 270 + k)) * 1.047, L = rad * (0.7 + h(i, 280 + k) * 0.3);
+        c.moveTo(cx, cy);
+        c.lineTo(cx + Math.cos(a) * L, cy + Math.sin(a) * L);
       }
-      if (gs && gs.snow > 0.05) {
-        // snow caught on the tiers of branches: white along the lit side of each bough
-        c.globalAlpha = Math.min(1, gs.snow * 1.15);
-        c.fillStyle = '#eef3f8';
-        for (let k = 0; k < 8; k++) {
-          const a = (k / 8) * Math.PI * 2 + h(i, 70 + k) * 0.4, d = rad * (0.35 + h(i, 78 + k) * 0.4);
-          c.beginPath();
-          c.ellipse(cx + Math.cos(a) * d - rad * 0.06, cy + Math.sin(a) * d - rad * 0.08, rad * 0.2, rad * 0.11, a, 0, Math.PI * 2);
-          c.fill();
-        }
+      c.stroke();
+    }
+    for (let t = 0; t < tiers; t++) {
+      const f = 1 - (t / tiers) * 0.86, up = t / (tiers - 1), n = Math.max(5, boughs - t), rot = h(i, 200 + t) * 6.283;
+      const ox = cx - rad * 0.09 * up, oy = cy - rad * 0.1 * up; // the top leans to the light
+      if (t && fine) {
+        // the shade this whorl throws on the one below
+        c.fillStyle = 'rgba(4,20,14,0.26)';
         c.beginPath();
-        c.arc(cx - rad * 0.12, cy - rad * 0.12, rad * 0.16, 0, Math.PI * 2);
+        c.arc(ox + rad * 0.07, oy + rad * 0.08, rad * f * 0.8, 0, Math.PI * 2);
         c.fill();
+      }
+      for (let k = 0; k < n; k++) {
+        if (old && h(i, 300 + t * 16 + k) < 0.3) continue; // boughs lost
+        const a = ((k + (h(i, 210 + t * 16 + k) - 0.5) * 0.55) / n) * Math.PI * 2 + rot;
+        const L = rad * f * (fir ? 0.86 + h(i, 340 + t * 16 + k) * 0.14 : old ? 0.45 + h(i, 340 + t * 16 + k) * 0.55 : 0.74 + h(i, 340 + t * 16 + k) * 0.26), w = Math.max(L * wide, rad * 0.07);
+        const lit = boughLit(a), ca = Math.cos(a), sa = Math.sin(a);
+        const pt = (u, v) => [ox + ca * u - sa * v, oy + sa * u + ca * v];
+        c.fillStyle = cols[Math.max(0, Math.min(3, Math.round(up * 1.5 + lit * 1.5)))];
+        c.beginPath();
+        c.moveTo(ox, oy);
+        c.quadraticCurveTo(...pt(L * 0.62, w * 1.5), ...pt(L, 0));
+        c.quadraticCurveTo(...pt(L * 0.62, -w * 1.5), ox, oy);
+        c.fill();
+        if (!fine) continue;
+        // needles: short strokes slanting off the bough, and its spine
+        c.strokeStyle = cols[Math.min(3, Math.round(up + lit * 1.6) + 1)];
+        c.globalAlpha = 0.35 + 0.3 * lit;
+        c.lineWidth = Math.max(0.5, rad * 0.022);
+        c.beginPath();
+        for (let q = 0; q < 4; q++) {
+          const u = L * (0.34 + q * 0.17), e = w * (1.05 - q * 0.2);
+          c.moveTo(...pt(u, 0));
+          c.lineTo(...pt(u + e * 0.8, e));
+          c.moveTo(...pt(u, 0));
+          c.lineTo(...pt(u + e * 0.8, -e));
+        }
+        c.moveTo(...pt(L * 0.25, 0));
+        c.lineTo(...pt(L * 0.94, 0));
+        c.stroke();
         c.globalAlpha = 1;
       }
-      return;
+      if (snow) {
+        // snow lying along the boughs, thicker on some than on others, the green showing between
+        c.fillStyle = t < 2 ? '#d3dfe9' : '#f1f5f9';
+        c.globalAlpha = snow * (0.75 + 0.2 * up);
+        for (let k = 0; k < n; k++) {
+          const q = h(i, 420 + t * 16 + k);
+          if (q < 0.3) continue;
+          const a = ((k + (h(i, 210 + t * 16 + k) - 0.5) * 0.55) / n) * Math.PI * 2 + rot, L = rad * f * (0.62 + q * 0.26);
+          c.beginPath();
+          c.ellipse(ox + Math.cos(a) * L * 0.66 - rad * 0.02, oy + Math.sin(a) * L * 0.66 - rad * 0.03, L * 0.27, Math.max(L * 0.1, rad * 0.05) * (0.7 + q * 0.5), a, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.globalAlpha = 1;
+      }
     }
+    // the leading shoot
+    c.fillStyle = snow > 0.5 ? '#f6f9fc' : old ? '#8d8a68' : cols[3];
+    c.beginPath();
+    c.arc(cx - rad * 0.09, cy - rad * 0.1, rad * 0.07, 0, Math.PI * 2);
+    c.fill();
+  }
+  // a Scots pine: an open, lopsided crown, tufts of needles held out on bent red limbs with gaps between them
+  function drawScotsPine(c, cx, cy, rad, i, cols, fine, snow) {
+    const n = rad >= 7 ? 9 + ((h(i, 69) * 4) | 0) : 6, tufts = [];
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 * 1.62 + h(i, 210 + k) * 0.7, d = rad * (0.12 + 0.58 * Math.sqrt((k + 0.5) / n)) * (0.85 + h(i, 230 + k) * 0.25);
+      tufts.push([cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.92, rad * (0.23 + h(i, 250 + k) * 0.13)]);
+    }
+    c.fillStyle = cols[0];
+    c.globalAlpha = 0.8;
+    for (const [x, y, r] of tufts) {
+      c.beginPath();
+      c.arc(x + r * 0.2, y + r * 0.25, r * 1.08, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.globalAlpha = 1;
+    c.strokeStyle = '#8a5636';
+    c.lineWidth = Math.max(0.7, rad * 0.055);
+    c.beginPath();
+    for (const [x, y] of tufts) {
+      c.moveTo(cx, cy);
+      c.quadraticCurveTo((cx + x) / 2 + (y - cy) * 0.18, (cy + y) / 2 - (x - cx) * 0.18, x, y);
+    }
+    c.stroke();
+    tufts.sort((p, q) => q[0] + q[1] - p[0] - p[1]);
+    tufts.forEach(([x, y, r], k) => {
+      const lit = Math.max(0, Math.min(1, 0.5 - (x - cx + y - cy) / (rad * 1.9))), m = fine ? 13 : 7, rot = h(i, 270 + k) * 6.283;
+      for (let l = 0; l < 2; l++) {
+        // a round brush of needles, and a smaller lit one on it
+        const R = r * (l ? 0.68 : 1), x1 = x - r * 0.16 * l, y1 = y - r * 0.18 * l;
+        c.fillStyle = cols[Math.min(3, (lit > 0.55 ? 1 : 0) + 1 + l)];
+        c.globalAlpha = l ? 0.55 + 0.4 * lit : 1;
+        c.beginPath();
+        for (let q = 0; q < m * 2; q++) {
+          const a = (q / (m * 2)) * Math.PI * 2 + rot + l, rr = R * (q % 2 ? 0.74 : 0.94 + 0.14 * h(i, 500 + k * 27 + q));
+          c.lineTo(x1 + Math.cos(a) * rr, y1 + Math.sin(a) * rr);
+        }
+        c.fill();
+      }
+      if (snow && h(i, 290 + k) > 0.2) {
+        c.fillStyle = lit > 0.4 ? '#f1f5f9' : '#d6e1ea';
+        c.globalAlpha = snow * 0.92;
+        c.beginPath();
+        c.ellipse(x - r * 0.12, y - r * 0.16, r * 0.72, r * 0.52, h(i, 310 + k) * 3, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.globalAlpha = 1;
+    });
+  }
+  // a broadleaf tree's crown (no shadow), in the colours given
+  function treeBody(c, cx, cy, rad, i, base) {
     // a broadleaf crown: a lobed mass in shade, then clumps of leaves standing out of it, each lit on its
     // top-left and shaded below, brighter toward the sun; at size, specks of light and dark gaps between leaves
     const big = rad >= 14, n = big ? 15 : rad >= 7 ? 9 : 5;
@@ -645,12 +793,110 @@ const TribeMap = (() => {
       for (let px = 0; px < wpx; px++) groundPixel(x0 + (px + 0.5) / res, y0 + (py + 0.5) / res, d, (py * wpx + px) * 4);
     return img;
   }
-  // fields, then bushes, then trees (whose crowns spill into neighbouring tiles), P pixels a tile, clipped
+  // What lies on the forest floor, seen close: ferns, fallen logs, mossy stones, cones and twigs, toadstools in
+  // autumn, seedlings, thickest at the wood's sunny edge, where bracken spills out onto the grass
+  function drawFloor(c, x, y, i, P) {
+    let out = 0;
+    for (let d = 0; d < 4; d++) if (!isTree(x + [1, -1, 0, 0][d], y + [0, 0, 1, -1][d])) out++;
+    const pine = isPine(x, y), px = x * P, py = y * P, snow = gs ? gs.snow : 0, autumn = gs ? gs.autumn : 0;
+    // by the water everything keeps well inside the tile, so nothing lies out on the pond
+    let shore = false;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isWater(x + dx, y + dy)) shore = true;
+    const sp = shore ? 0.3 : 1.3, off = (1 - sp) / 2;
+    const at = (k) => [px + (h(i, 600 + k) * sp + off) * P, py + (h(i, 620 + k) * sp + off) * P];
+    c.lineCap = 'round';
+    if (snow < 0.6) {
+      // litter: needles and twigs, or fallen leaves
+      c.lineWidth = Math.max(0.6, P * 0.014);
+      for (let g = 0; g < 2; g++) {
+        c.strokeStyle = pine ? (g ? 'rgba(168,112,66,0.5)' : 'rgba(52,32,18,0.45)') : g ? 'rgba(150,122,70,0.45)' : 'rgba(44,34,18,0.45)';
+        c.beginPath();
+        for (let k = g; k < 26; k += 2) {
+          const u = px + h(i, 640 + k) * P, v = py + h(i, 670 + k) * P, a = h(i, 700 + k) * 6.283, L = P * (pine ? 0.05 : 0.035);
+          c.moveTo(u, v);
+          c.lineTo(u + Math.cos(a) * L, v + Math.sin(a) * L);
+        }
+        c.stroke();
+      }
+    }
+    if (!shore && h(i, 601) < 0.09) {
+      // a fallen trunk, mossy on top, its broken end pale
+      const [u, v] = at(1), a = h(i, 602) * 3.14, L = P * (0.45 + h(i, 603) * 0.35), w = P * 0.11;
+      c.save();
+      c.translate(u, v);
+      c.rotate(a);
+      c.fillStyle = 'rgba(10,14,6,0.35)';
+      c.fillRect(-L * 0.98, -w * 0.2, L * 2, w * 1.1);
+      c.fillStyle = '#5a4430';
+      c.fillRect(-L, -w / 2, L * 2, w);
+      c.fillStyle = snow > 0.3 ? '#e9eff5' : '#6d7a3c';
+      for (let k = 0; k < 4; k++) c.fillRect(-L * 0.9 + k * L * 0.45, -w * 0.5, L * (0.16 + h(i, 604 + k) * 0.26), w * 0.42);
+      c.fillStyle = '#c2a276';
+      c.beginPath();
+      c.ellipse(L, 0, w * 0.22, w * 0.5, 0, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    } else if (h(i, 608) < 0.1) {
+      // stones with moss on them
+      const [u, v] = at(9);
+      for (let k = 0; k < 3; k++) {
+        const z = P * (0.05 + h(i, 610 + k) * 0.07), X = u + (h(i, 613 + k) - 0.5) * P * 0.3, Y = v + (h(i, 616 + k) - 0.5) * P * 0.24;
+        for (const [d, col, q] of [[0.25, 'rgba(10,14,6,0.35)', 1.1], [0, '#7d7c70', 1], [-0.22, snow > 0.3 ? '#eef3f8' : '#77884a', 0.66]]) {
+          c.fillStyle = col;
+          c.beginPath();
+          c.ellipse(X + z * d, Y + z * d, z * q, z * q * 0.8, 0.4, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+    }
+    if (snow > 0.45) {
+      c.lineCap = 'butt';
+      return; // the rest lies under the snow
+    }
+    // ferns: a rosette of arching fronds, bronze in autumn
+    const ferns = (h(i, 630) < (pine ? 0.3 : 0.45) ? 1 : 0) + (out ? 1 + (h(i, 631) < 0.5 ? 1 : 0) : 0);
+    for (let f = 0; f < ferns; f++) {
+      const [u, v] = at(2 + f), z = P * (0.15 + h(i, 632 + f) * 0.1), n = 7, rot = h(i, 635 + f) * 6.283;
+      c.fillStyle = 'rgba(8,18,6,0.28)';
+      c.beginPath();
+      c.arc(u + z * 0.2, v + z * 0.25, z * 0.85, 0, Math.PI * 2);
+      c.fill();
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * 6.283 + rot, lit = boughLit(a), L = z * (0.8 + h(i, 740 + f * 8 + k) * 0.35), ca = Math.cos(a), sa = Math.sin(a), w = L * 0.17;
+        c.fillStyle = autumn > 0.4 ? (lit > 0.5 ? '#b0803a' : '#86592a') : lit > 0.5 ? '#79a048' : '#4c7836';
+        c.beginPath();
+        c.moveTo(u, v);
+        c.quadraticCurveTo(u + ca * L * 0.5 - sa * w * 1.6, v + sa * L * 0.5 + ca * w * 1.6, u + ca * L, v + sa * L);
+        c.quadraticCurveTo(u + ca * L * 0.5 + sa * w * 1.6, v + sa * L * 0.5 - ca * w * 1.6, u, v);
+        c.fill();
+      }
+    }
+    if (autumn > 0.3 ? h(i, 650) < 0.3 : h(i, 650) < 0.05) {
+      // toadstools
+      const [u, v] = at(6), red = h(i, 651) < 0.4;
+      for (let k = 0; k < 4; k++) {
+        const X = u + (h(i, 652 + k) - 0.5) * P * 0.28, Y = v + (h(i, 656 + k) - 0.5) * P * 0.28, z = P * (0.022 + h(i, 660 + k) * 0.018);
+        c.fillStyle = 'rgba(10,14,6,0.4)';
+        c.beginPath();
+        c.arc(X + z * 0.5, Y + z * 0.6, z, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = red ? '#b8402c' : '#cda878';
+        c.beginPath();
+        c.arc(X, Y, z, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+    c.lineCap = 'butt';
+  }
+  // the forest floor, then fields, then bushes, then trees (whose crowns spill into neighbouring tiles), P pixels a tile, clipped
   function paintObjects(c, x0, y0, x1, y1, P) {
     c.save();
     c.beginPath();
     c.rect(x0 * P, y0 * P, (x1 - x0 + 1) * P, (y1 - y0 + 1) * P);
     c.clip();
+    if (P >= 20)
+      for (let y = Math.max(0, y0 - 1); y <= Math.min(world.H - 1, y1 + 1); y++)
+        for (let x = Math.max(0, x0 - 1); x <= Math.min(world.W - 1, x1 + 1); x++) if (isTree(x, y)) drawFloor(c, x, y, y * world.W + x, P);
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
@@ -679,6 +925,7 @@ const TribeMap = (() => {
     dirtyDetail(x, y);
   }
   function buildTerrain() {
+    findConifers();
     buildShoreRaw();
     buildShoreUp(0, 0, world.W - 1, world.H - 1);
     terrain = document.createElement('canvas');
@@ -886,9 +1133,8 @@ const TribeMap = (() => {
   // Autumn is laid on in the 'color' blend, so the crowns keep their own light and shade and only turn colour.
   const SPX = 4; // overlay pixels per tile
   let over = null, overAt = 0, overDirty = false, overTiles = null;
-  const isTree = (x, y) => (tileAt(x, y) === T.TREE ? 1 : 0);
-  // a broadleaf tree (drawTree makes about a third of the trees pines, by the same hash)
-  const isLeafy = (x, y) => (tileAt(x, y) === T.TREE && h(Math.max(0, Math.min(world.H - 1, y)) * world.W + Math.max(0, Math.min(world.W - 1, x)), 64) >= 0.3 ? 1 : 0);
+  // a broadleaf tree (the conifers keep their green)
+  const isLeafy = (x, y) => isTree(x, y) - isPine(x, y);
   function buildOverlays() {
     const w = world.W * SPX, hh = world.H * SPX;
     const mk = () => {
@@ -5077,6 +5323,7 @@ const TribeMap = (() => {
   }
   // ---- trees on the GPU: pictures for each kind in the season, one sprite per tree up close ----
   const TCELL = 128, TR0 = 44; // a cell's size, and a crown's radius in it
+  const LEAF0 = 18; // the first broadleaf cell
   let treeAtlasSK = null, treeMode = 'summer', treeKey = '', treeAtlasVer = 0;
   function treeAtlas() {
     const se = detailSeason || { snow: 0, bare: 0, autumn: 0 };
@@ -5084,8 +5331,8 @@ const TribeMap = (() => {
     if (sk === treeAtlasSK) return;
     treeAtlasSK = sk;
     treeMode = se.bare >= 0.5 ? 'bare' : se.autumn > 0 ? 'autumn' : 'summer';
-    // cells: 0 the shadow, 1-4 pines, then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 6
-    const n = 5 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : 6), cols = 10;
+    // cells: 0 the shadow, 1 a conifer's, 2-17 conifers (4 kinds x 4 shapes), then broadleaves: summer 12 colourings x 4 shapes, autumn 20 x 4, bare 6
+    const n = LEAF0 + (treeMode === 'summer' ? 48 : treeMode === 'autumn' ? 80 : 6), cols = 10;
     const c = document.createElement('canvas');
     c.width = cols * TCELL;
     c.height = Math.ceil(n / cols) * TCELL;
@@ -5094,22 +5341,37 @@ const TribeMap = (() => {
     // the shadow: a soft dark pool, a crown's width
     {
       const [x, y] = at(0), gr = g.createRadialGradient(x, y, TR0 * 0.2, x, y, TR0 * 1.05);
-      gr.addColorStop(0, 'rgba(10,25,10,0.42)');
-      gr.addColorStop(0.7, 'rgba(10,25,10,0.3)');
+      const thin = treeMode === 'bare' ? 0.35 : 1; // bare limbs throw hardly any
+      gr.addColorStop(0, `rgba(10,25,10,${0.42 * thin})`);
+      gr.addColorStop(0.7, `rgba(10,25,10,${0.3 * thin})`);
       gr.addColorStop(1, 'rgba(10,25,10,0)');
       g.fillStyle = gr;
       g.fillRect(x - TCELL / 2, y - TCELL / 2, TCELL, TCELL);
     }
+    // a conifer's shadow tapers to a point, away from the sun (the sprite is turned to lie that way)
+    {
+      const [x, y] = at(1);
+      for (let k = 0; k < 7; k++) {
+        const q = 1 - k * 0.11;
+        g.fillStyle = 'rgba(8,20,14,0.1)';
+        g.beginPath();
+        g.moveTo(x + TR0 * 1.3 * q, y);
+        g.quadraticCurveTo(x + TR0 * 0.35, y + TR0 * 0.62 * q, x - TR0 * 0.35, y + TR0 * 0.92 * q);
+        g.quadraticCurveTo(x - TR0 * 1.25 * q, y, x - TR0 * 0.35, y - TR0 * 0.92 * q);
+        g.quadraticCurveTo(x + TR0 * 0.35, y - TR0 * 0.62 * q, x + TR0 * 1.3 * q, y);
+        g.fill();
+      }
+    }
     const was = gs;
     gs = se;
     const SHAPES = [101, 2203, 3307, 4409, 5501, 6607];
-    for (let k = 0; k < 4; k++) treeBody(g, ...at(1 + k), TR0, SHAPES[k], true, null);
+    for (let d = 0; d < 4; d++) for (let k = 0; k < 4; k++) drawConifer(g, ...at(2 + d * 4 + k), TR0, SHAPES[k] + d * 977, d);
     if (treeMode === 'summer') {
-      for (let v = 0; v < 12; v++) for (let k = 0; k < 4; k++) treeBody(g, ...at(5 + v * 4 + k), TR0, SHAPES[k], false, CROWN_SHADE[(v / 4) | 0][v % 4]);
+      for (let v = 0; v < 12; v++) for (let k = 0; k < 4; k++) treeBody(g, ...at(LEAF0 + v * 4 + k), TR0, SHAPES[k], CROWN_SHADE[(v / 4) | 0][v % 4]);
     } else if (treeMode === 'autumn') {
-      for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(5 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], false, autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
+      for (let b = 0; b < 4; b++) for (let a = 0; a < 5; a++) for (let k = 0; k < 4; k++) treeBody(g, ...at(LEAF0 + (b * 5 + a) * 4 + k), TR0, SHAPES[k], autumnCrown(CROWNS[b], 0, 0, 0, se.autumn, a));
     } else {
-      for (let k = 0; k < 6; k++) drawBareTree(g, ...at(5 + k), TR0, SHAPES[k]);
+      for (let k = 0; k < 6; k++) drawBareTree(g, ...at(LEAF0 + k), TR0, SHAPES[k]);
     }
     gs = was;
     MapGL.setTreeAtlas(c, TCELL, n);
@@ -5117,11 +5379,11 @@ const TribeMap = (() => {
   }
   function treeCell(x, y, i, conifer) {
     const shape = (h(i, 66) * 4) | 0;
-    if (conifer) return 1 + shape;
-    if (treeMode === 'bare') return 5 + ((h(i, 66) * 6) | 0);
-    if (treeMode === 'autumn') return 5 + (((h(i, 65) * 4) | 0) * 5 + autumnPick(x, y, i)) * 4 + shape;
+    if (conifer) return 2 + coniferKind(x, y, i) * 4 + shape;
+    if (treeMode === 'bare') return LEAF0 + ((h(i, 66) * 6) | 0);
+    if (treeMode === 'autumn') return LEAF0 + (((h(i, 65) * 4) | 0) * 5 + autumnPick(x, y, i)) * 4 + shape;
     const [deep, k] = crownPick(x, y, i);
-    return 5 + (deep * 4 + k) * 4 + shape;
+    return LEAF0 + (deep * 4 + k) * 4 + shape;
   }
   // the trees of the close-up squares that are painted (the others still show the baked map's trees)
   function gpuTrees(s) {
@@ -5144,7 +5406,9 @@ const TribeMap = (() => {
             const i = y * world.W + x;
             if (world.tiles[i] !== T.TREE) continue;
             const [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]);
-            list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283]);
+            // each conifer a touch lighter or darker, bluer or browner than the next
+            const q = con ? h(i, 79) : 0, l = 255 - 40 * h(i, 80);
+            list.push([tx, ty, tr, treeCell(x, y, i, con), h(i, 68) * 6.283, con ? 1 : 0, con ? (Math.round(l * (0.86 + 0.14 * q)) << 16) | (Math.round(l) << 8) | Math.round(l * (1 - 0.14 * q)) : 0xffffff]);
           }
       }
       MapGL.setTrees(list);
