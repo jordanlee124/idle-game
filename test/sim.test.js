@@ -116,6 +116,60 @@ test('blessings help only the spirit\'s own people', () => {
   assert.strictEqual(S._upgradeOpen(s, 'waters'), true, 'one already given stays open');
 });
 
+test('a small blessing grows one of two ways, once and for good, and only for the spirit\'s own people', () => {
+  const s = S.newTribe(T0, 5);
+  s.faith = 1e6;
+  const up = (id) => S.snapshot(s).upgrades.find((u) => u.id === id);
+  for (let i = 0; i < 3; i++) S.buyUpgrade(s, 'health');
+  assert.strictEqual(up('health').gifts, null);
+  assert.strictEqual(S.chooseGift(s, 'health', 'elders'), false, 'not before level 4');
+  S.buyUpgrade(s, 'health');
+  assert.strictEqual(up('health').gifts.length, 2);
+  assert.strictEqual(S.chooseGift(s, 'health', 'feet'), false, 'not a gift of this blessing');
+  const faith = s.faith;
+  assert.ok(S.chooseGift(s, 'health', 'elders'));
+  assert.strictEqual(s.faith, faith, 'the choice is free');
+  assert.strictEqual(S.chooseGift(s, 'health', 'mothers'), false, 'the other way is closed');
+  assert.strictEqual(up('health').gift.id, 'elders');
+  assert.strictEqual(up('health').gifts, null);
+  const mine = s.clans.find((c) => !c.stranger), other = s.clans.find((c) => c.stranger);
+  assert.ok(S._gifted(s, mine, 'health', 'elders'));
+  assert.ok(!S._gifted(s, other, 'health', 'elders'));
+  const b = S.restore(JSON.parse(JSON.stringify(S.serialize(s))), T0);
+  assert.deepStrictEqual(b.gifts, { health: 'elders' }, 'kept in the save');
+  assert.strictEqual(S.chooseGift(s, 'waters', 'elders'), false, 'great blessings have none');
+});
+
+test('blessings count what they did, and a world without blessings counts nothing', () => {
+  const plain = S.newTribe(T0, 5), s = S.newTribe(T0, 5);
+  s.upgrades = { devotion: 4, wisdom: 4, backs: 4, caves: 4, fertile: 4 };
+  run(plain, S.DAY * 4);
+  run(s, S.DAY * 4);
+  assert.strictEqual(plain.blessed, undefined);
+  for (const id of ['devotion', 'wisdom', 'backs', 'caves', 'fertile']) assert.ok(s.blessed[id] > 0, id);
+  assert.ok(Math.abs(s.blessed.wisdom / s.blessed.learned - (1 - 1 / 1.2 ** 4)) < 1e-6);
+  const done = S.snapshot(s).upgrades.find((u) => u.id === 'devotion').done;
+  assert.match(done, /faith more/);
+  const away = S.awayStart(s);
+  s.blessed.health = 12;
+  assert.ok(S.awaySummary(s, away).blessings.some((t) => /12 times/.test(t)), 'the summary after a time away tells what they did');
+  assert.strictEqual(S.snapshot(plain).upgrades[0].done, null);
+});
+
+test('prayers in hardship and songs of thanks follow how the spirit\'s people fare', () => {
+  const s = S.newTribe(T0, 5), st = s.settlements[0];
+  st.food = 500;
+  s.gifts = { devotion: 'trial' };
+  assert.strictEqual(S._prayer(s), 1);
+  s.gifts = { devotion: 'thanks' };
+  assert.strictEqual(S._prayer(s), 1.33);
+  st.food = 0;
+  s.troubled = null;
+  assert.strictEqual(S._prayer(s), 1);
+  s.gifts = { devotion: 'trial' };
+  assert.strictEqual(S._prayer(s), 2);
+});
+
 test('devotion raises faith income', () => {
   const a = S.newTribe(T0, 6), b = S.newTribe(T0, 6);
   b.upgrades = { devotion: 4 };
