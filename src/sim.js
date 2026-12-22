@@ -2974,10 +2974,14 @@ function rulersDay(s) {
           heir = h;
           how = 'inherit';
         }
-        // or one who fled when he lost his claim, and is still of the ruling blood
+        // or one who fled when he lost his claim, and still has friends at home
         const ex = !heir && seat && exilesOf(s, c).filter((p) => ageYears(s, p) >= 16 && !p.unfree).sort((a, b) => a.claim.at - b.claim.at || a.id - b.id)[0];
         if (ex) {
           const from = kp(s, ex), y = Math.max(1, Math.round((s.tick - ex.claim.at) / YEAR));
+          if (ex.claim.house && ex.claim.house !== c.house) {
+            c.house = ex.claim.house;
+            c.reign = 0;
+          }
           delete ex.claim;
           moveCourt(s, ex, seat);
           log(s, `With no heir at home, the ${c.name} sent to the ${from.name} for ${ex.name}, ${y === 1 ? 'a year' : `${y} years`} in exile there, to come back and rule them.`, 'rule');
@@ -3185,7 +3189,7 @@ function disputeCrown(s, c, heir, prev) {
   const weak = (c.regent ? 1.8 : age < 22 ? 1.3 : 1) * (h >= 70 ? 0.5 : h >= 50 ? 0.9 : h >= 32 ? 1.4 : 2) * (c.techs.law ? 0.75 : 1);
   if (rnd(s) > Math.min(0.75, CLAIM_P * best.w * weak)) return;
   const { p, kin } = best, title = (c.rulerTitle || 'Chief').toLowerCase();
-  if (raiseBanner(s, c, p, heir, KIN_SAY[kin])) return;
+  if (raiseBanner(s, c, p, heir, KIN_SAY[kin], kin === 'lord')) return;
   // no town behind him: a place of his own to keep him quiet, or the road
   const seat = stOf(s, heir);
   const land = s.settlements.find((t) => t.clan === c.id && t.pop >= 20 && t !== seat && !t.holder && !t.nomad && !t.steppe);
@@ -3200,7 +3204,7 @@ function disputeCrown(s, c, heir, prev) {
     c.hold = Math.max(5, gripOf(c) - 4);
     return;
   }
-  if (goExile(s, c, p, `${p.name}, ${KIN_SAY[kin]}, spoke against ${heir.name} becoming ${title} of the ${c.name} and found no town to stand with him.`)) c.hold = Math.min(95, gripOf(c) + 3);
+  if (goExile(s, c, p, `${p.name}, ${KIN_SAY[kin]}, spoke against ${heir.name} becoming ${title} of the ${c.name} and found no town to stand with him.`, false, kin === 'lord')) c.hold = Math.min(95, gripOf(c) + 3);
 }
 // a household moves: the man, his wife and his small children
 function moveCourt(s, p, to) {
@@ -3218,7 +3222,7 @@ function moveCourt(s, p, to) {
 }
 // The realm splits. Each place stands with the claimant or with the ruler: the near ones follow the
 // near lord, the angry ones follow whoever is against the crown.
-function raiseBanner(s, c, p, heir, who) {
+function raiseBanner(s, c, p, heir, who, stranger) {
   const seat = stOf(s, heir), mine = s.settlements.filter((t) => t.clan === c.id && t.pop && !t.nomad && !t.steppe);
   if (mine.length < 2 || !seat.pop || seat.nomad || seat.steppe) return false;
   const pop = mine.reduce((n, t) => n + t.pop, 0), h = gripOf(c);
@@ -3249,6 +3253,7 @@ function raiseBanner(s, c, p, heir, who) {
     t.clan = n.id;
     t.defiant = false;
   }
+  if (stranger) n.house = p.name; // a great lord founds a house of his own
   n.ruler = p.id;
   n.rulerSince = s.tick;
   n.rulerTrait = traitOf(s, p);
@@ -3308,6 +3313,13 @@ function civilDay(s, w, a, b) {
   return false;
 }
 // the end of a civil war: one side wins the whole realm, or it stays split
+// a ruler of the old house is the next of its line; one of another house begins his own
+function newHouse(c, house) {
+  if (house && house !== c.house) {
+    c.house = house;
+    c.reign = 1;
+  } else c.reign = (c.reign || 0) + 1;
+}
 function endCivil(s, w, a, b, how, dead) {
   const p = byId(s, w.claimant), old = rulerOf(s, b), years = Math.round((s.tick - w.at) / YEAR);
   const ran = `after ${years < 1 ? 'a few months' : years === 1 ? 'a year' : `${years} years`} of war`;
@@ -3353,7 +3365,7 @@ function endCivil(s, w, a, b, how, dead) {
     b.regent = b.minorSince = null;
     b.usurper = p.id;
     b.came = 'won it in a civil war';
-    b.reign = (b.reign || 0) + 1;
+    newHouse(b, a.house);
     b.hold = 45;
     b.triumphAt = s.tick;
     const seat = s.settlements[w.target - 1];
@@ -3389,7 +3401,7 @@ function endCivil(s, w, a, b, how, dead) {
     if (rnd(s) < hard) {
       fate = ` ${p.name} was taken and put to death.`;
       die(s, p, 'was put to death for raising war against his ruler', true);
-    } else if (goExile(s, b, p, '', true)) fate = ` ${p.name} got away to ${stOf(s, p).name}, among the ${kp(s, p).name}.`;
+    } else if (goExile(s, b, p, '', true, a.house !== b.house)) fate = ` ${p.name} got away to ${stOf(s, p).name}, among the ${kp(s, p).name}.`;
     else fate = ` ${p.name} knelt and was pardoned.`;
   }
   log(s, `The civil war of the ${b.name} is over. ${dead ? 'The claimant is dead, and' : `${ran.charAt(0).toUpperCase() + ran.slice(1)}`} his towns came back to ${old ? `${title.toLowerCase()} ${old.name}` : 'the realm'}.${fate}`, 'rule');
@@ -3397,7 +3409,7 @@ function endCivil(s, w, a, b, how, dead) {
   return true;
 }
 // a man who lost a throne goes to a foreign court, to one that has no love for his own people if he can
-function goExile(s, c, p, why, quiet) {
+function goExile(s, c, p, why, quiet, stranger) {
   const at = stOf(s, p);
   let host = null, best = 0;
   for (const o of livingClans(s)) {
@@ -3417,7 +3429,7 @@ function goExile(s, c, p, why, quiet) {
   }
   const seat = seatOf(s, host), ru = rulerOf(s, host);
   moveCourt(s, p, seat);
-  p.claim = { c: c.id, at: s.tick };
+  p.claim = { c: c.id, at: s.tick, house: stranger ? p.name : c.house };
   if (!quiet) log(s, `${why} He fled to ${seat.name}, to the court of ${host.rulerTitle || 'Chief'} ${ru.name} of the ${host.name}.`, 'rule');
   lifeAdd(s, p, 'claim', `Fled into exile at ${seat.name}, among the ${host.name}, still claiming the rule of the ${c.name}.`);
   const rel = (s.rel[relKey(host, c)] = s.rel[relKey(host, c)] || { t: 0, truce: 0, raids: 0, taken: 0 });
@@ -3491,6 +3503,7 @@ function exilesDay(s) {
 function crownExile(s, w, a, b) {
   const p = byId(s, w.claimant), seat = s.settlements[w.target - 1], old = rulerOf(s, b);
   if (!p || !seat || !seat.pop) return '';
+  const house = p.claim ? p.claim.house : null;
   moveCourt(s, p, seat);
   delete p.claim;
   b.regent = b.minorSince = null;
@@ -3500,7 +3513,7 @@ function crownExile(s, w, a, b) {
   b.rulerTitle = titleOf(s, b, p);
   b.usurper = p.id;
   b.came = `came home from exile with the ${a.name}`;
-  b.reign = (b.reign || 0) + 1;
+  newHouse(b, house);
   b.hold = 38;
   const mine = seatOf(s, a), silver = Math.max(0, seat.chest || 0) * 0.3;
   if (mine && silver > 0) {
