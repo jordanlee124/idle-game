@@ -662,3 +662,9 @@ test('a ship of discovery finds an island, and its people know it from then on',
   assert.ok(S._knows(s, s.clans[got.found.clan - 1], got.x, got.y));
   assert.ok(s.people.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
 });
+
+test('people find the long way round water: nobody is left on a spit of shore', () => {
+  const s = S.newTribe(T0, 1);
+  // a spit where the way home goes a long way round a lake (rounding used to lose it)
+  assert.ok(S._findPath(s, 50.77, 72.32, 78, 56, false), 'there is a way');
+});
