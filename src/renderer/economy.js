@@ -257,6 +257,7 @@ const Economy = (() => {
       if (t.cathedral != null) top.appendChild(el('span', 'muted', t.cathedral >= 100 ? 'its cathedral is the pride of its people' : `a cathedral is rising: ${t.cathedral}% built`));
       if (t.lord) top.appendChild(el('span', t.lord.defiant ? 'e-short' : 'muted', t.lord.defiant ? `Lord ${t.lord.name} defies the ruler: no men, no dues` : `the estate of Lord ${t.lord.name}${t.lord.fields ? ` · ${t.lord.fields} fields` : ''}${t.lord.free ? ' · keeps its own dues' : ''}`));
       if (t.faiths) top.appendChild(el('span', t.clash ? 'e-short' : 'muted', `faiths: ${t.faiths.map((f) => `${f.share}% ${f.name}`).join(', ')}${t.clash ? ' · they quarrel' : ''}`));
+      if (t.keeper) top.appendChild(el('span', 'muted', `${t.keeper} keeps its shrine${t.fest ? ` · holding ${t.fest} now` : ''}`));
       if (t.tradeTown) top.appendChild(el('span', 'muted', 'a trading town: caravans from far lands meet here'));
       if (t.salt) top.appendChild(el('span', 'muted', t.salt === 'sea' ? 'makes salt in pans by the sea' : 'boils salt at its spring'));
       if (t.rare && t.rare.length) top.appendChild(el('span', 'muted', t.rare.map((k) => (k === 'amber' ? 'gathers amber on its beach' : 'makes the costly dyes')).join(' · ')));
@@ -359,6 +360,38 @@ const Economy = (() => {
     box.appendChild(s);
   }
 
+  // what this people believes, its feasts and shrine keepers, and all the faiths of the world
+  function faiths(v, box) {
+    const F = v.faiths;
+    if (!F) return;
+    const s = section(`What the ${v.name} believe`);
+    const g = el('div', 'e-facts');
+    const fact = (k, val, bad) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', bad ? 'e-short' : '', val));
+      g.appendChild(d);
+    };
+    fact('They pray first to', F.name ? `${F.god} · ${F.name}` : F.god);
+    fact(`${F.god[0].toUpperCase() + F.god.slice(1)} is`, F.trustWord, F.trust < 45);
+    if (F.helps) fact('Asked for help against', F.helps.join(' and '));
+    if (F.others.length) fact(F.name ? 'The old gods, half remembered' : 'Also honoured', F.others.join(', '));
+    if (F.woe) fact('The last trouble held against the god', `${F.woe.what}, ${F.woe.years ? `${F.woe.years} year${F.woe.years > 1 ? 's' : ''} ago` : 'this year'}`);
+    if (F.turned) fact('Turned to another god', F.turned === 1 ? 'once' : `${F.turned} times`);
+    for (const q of F.stance) fact(q.ban ? 'Forbidden here' : 'Let be', `${q.name}${q.dead ? ` · ${q.dead} put to death` : ''}`, q.ban);
+    s.appendChild(g);
+    s.appendChild(table(['Feast', 'Season', ''], F.feasts.map((f) => [f.name[0].toUpperCase() + f.name.slice(1), f.season, `${f.great ? 'the greatest of their year' : ''}${f.now ? `${f.great ? ' · ' : ''}being held now` : ''}`])));
+    if (F.keepers.length) s.appendChild(el('p', 'muted small-text', `Shrine keepers: ${F.keepers.slice(0, 12).map((k) => `${k.name} (${k.place})`).join(', ')}${F.keepers.length > 12 ? ` and ${F.keepers.length - 12} more` : ''}.`));
+    s.appendChild(el('p', 'muted small-text', 'A people judges its god by how its troubles end. A god blamed for deaths gets a great offering first; if that does not help, the people turns to another god, often one its neighbours do well by, and keeps the old one in second place. To the great feast the neighbours are asked, and peoples who eat together are slower to quarrel.'));
+    box.appendChild(s);
+    const w = section('The faiths of the world');
+    w.appendChild(table(['Faith', 'Followers', 'Held by', 'Holy places'], F.world.map((f) => [
+      f.old ? f.name : `${f.name}, to ${f.god}. Preached by ${f.prophet}${f.home ? ` in ${f.home}` : ''}, ${f.years ? `${f.years} years ago` : 'this year'}${f.martyrs ? ` · ${f.martyrs} martyr${f.martyrs > 1 ? 's' : ''}` : ''}`,
+      `${f.people.toLocaleString()} (${f.share}%)`, f.peoples.length ? f.peoples.map((n) => `the ${n}`).join(', ') : 'no ruler', f.holy.join(', ') || '·',
+    ])));
+    w.appendChild(el('p', 'muted small-text', 'Late in the age of temples prophets may preach new faiths. A ruler lets a new faith be or forbids it; those who die for it are remembered, and those who flee carry it further.'));
+    box.appendChild(w);
+  }
+
   async function refresh() {
     const v = await window.tribe.economy(clan);
     if (!v) return;
@@ -384,7 +417,7 @@ const Economy = (() => {
     const box = $('econBody');
     const scroll = box.scrollTop;
     box.innerHTML = '';
-    ({ people, towns, country })[tab](v, box);
+    ({ people, towns, country, faiths })[tab](v, box);
     box.scrollTop = scroll;
   }
   function open() {

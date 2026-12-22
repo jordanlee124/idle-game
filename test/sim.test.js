@@ -312,3 +312,55 @@ test('milestones are reached and dated, and the summary of a time away compares 
   assert.ok(Object.values(old.miles).every((t) => t === -1));
   assert.ok(!old.log.some((e) => e.tick > t0 && e.kind === 'mile'));
 });
+
+test('a people whose god lets it down makes an offering, then turns to another god and keeps the old one', () => {
+  const s = S.newTribe(0, 5);
+  for (let i = 0; i < 4000; i++) S.step(s);
+  const c = s.clans.find((k) => k.id === s.settlements.find((t) => t.pop >= 8).clan);
+  Object.assign(c.techs, { fire: true, burial: true });
+  S._beliefDay(s);
+  const was = c.god;
+  s.tick = Math.ceil(s.tick / S.YEAR) * S.YEAR;
+  const seen = [];
+  for (let y = 0; y < 12 && c.god === was; y++) {
+    c.woes = { hunger: 50 };
+    S._beliefDay(s);
+    seen.push(...s.log.filter((l) => l.kind === 'faith').map((l) => l.text));
+    s.tick += S.YEAR;
+  }
+  assert.notEqual(c.god, was);
+  assert.ok(c.gods.includes(was));
+  assert.ok(seen.some((t) => /killed their best beasts/.test(t)));
+  assert.ok(seen.some((t) => /lost trust in/.test(t)));
+  const v = S.economyView(s, c.id).faiths;
+  assert.equal(v.god, c.god);
+  assert.ok(v.world.length >= 1);
+});
+
+test('two old gods in one town are no quarrel, a preached faith beside an old one is', () => {
+  const s = S.newTribe(0, 5);
+  for (let i = 0; i < 4000; i++) S.step(s);
+  const st = s.settlements.find((t) => t.pop >= 8);
+  st.nomad = false;
+  S._faithDay(s);
+  const c = s.clans[st.clan - 1], id = c.faith, other = s.faiths.length + 1;
+  s.faiths.push({ id: other, name: 'the worship of the Test Oak', god: 'the Test Oak', old: true });
+  st.fs = { [id]: 0.5, [other]: 0.5 };
+  S._faithDay(s);
+  assert.equal(st.faithClash, false);
+  s.faiths[other - 1] = { id: other, name: 'the Way of Oro', god: 'the One God', at: s.tick, prophet: 'Oro' };
+  st.fs = { [id]: 0.5, [other]: 0.5 };
+  S._faithDay(s);
+  assert.equal(st.faithClash, true);
+});
+
+test('feasts: a people keeps harvest home, midwinter and the feast of its own god', () => {
+  const { GODS, feastsOf, reckon } = require('../src/faiths');
+  for (const g of GODS) {
+    const f = feastsOf(g);
+    assert.equal(f.filter((q) => q.great).length, 1);
+    assert.ok(f.some((q) => q.season === 2) && f.some((q) => q.season === 3));
+  }
+  assert.ok(reckon('the Grey Wolf', 55, { war: 0.1 }).trust < reckon('the Green Man', 55, { war: 0.1 }).trust);
+  assert.ok(reckon('the Grey Wolf', 55, { war: 0 }).trust > 55);
+});
