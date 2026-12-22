@@ -6531,8 +6531,8 @@ const TribeMap = (() => {
     if (!w) return null;
     // a few places tried: water under the whole hull, clear of the piers and of the other boats
     let best = null, bs = -1e9;
-    for (let q = 0; q < 7; q++) {
-      let bx = w.x + (h(id, 403 + q * 10) - 0.5) * (0.9 + q * 0.35), by = w.y + (h(id, 404 + q * 10) - 0.5) * (0.9 + q * 0.35);
+    for (let q = 0; q < 14; q++) {
+      let bx = w.x + (h(id, 403 + q * 10) - 0.5) * (0.9 + q * 0.4), by = w.y + (h(id, 404 + q * 10) - 0.5) * (0.9 + q * 0.4);
       // off the shore first
       for (let k = 0; k < 4; k++) {
         const d = shoreD(bx, by), far = snowNow > 0.5 ? 1.5 : 0.7;
@@ -6572,7 +6572,7 @@ const TribeMap = (() => {
       return { x, y };
     }
     let b = berths.get(id);
-    if (!b || b.fx !== Math.floor(x) || b.fy !== Math.floor(y) || b.ice !== snowNow > 0.5) {
+    if (!b || b.fx !== Math.floor(x) || b.fy !== Math.floor(y) || b.lands !== landTileSet || b.ice !== snowNow > 0.5) {
       berths.delete(id);
       if (snapSeq - berthSweep > 40) {
         // those who have gone home leave their place to others
@@ -6583,7 +6583,7 @@ const TribeMap = (() => {
       if (!w) return null;
       const [gx, gy] = shoreDir(w.x, w.y), sd = h(id, 14) > 0.5 ? 1 : -1;
       // broadside to the shore, more or less
-      berths.set(id, (b = { fx: Math.floor(x), fy: Math.floor(y), ice: snowNow > 0.5, x: w.x, y: w.y, ang: Math.atan2(gx * sd, -gy * sd) + (h(id, 405) - 0.5) * 0.7, gx, gy, room: shoreD(w.x + gx * 1.7, w.y + gy * 1.7) > 0.25 }));
+      berths.set(id, (b = { fx: Math.floor(x), fy: Math.floor(y), lands: landTileSet, ice: snowNow > 0.5, x: w.x, y: w.y, ang: Math.atan2(gx * sd, -gy * sd) + (h(id, 405) - 0.5) * 0.7, gx, gy, room: shoreD(w.x + gx * 1.7, w.y + gy * 1.7) > 0.25 }));
     }
     b.seen = snapSeq;
     const ang = b.ang + Math.sin(t * 0.23 + id) * 0.1, bx = b.x + Math.sin(t * 0.31 + id * 2) * 0.05, by = b.y + Math.cos(t * 0.27 + id) * 0.05;
