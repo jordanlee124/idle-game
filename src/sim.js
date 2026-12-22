@@ -3944,6 +3944,7 @@ function woesDay(s, c) {
     c.trust = Math.min(60, c.trust + 12);
     // (out of what they can spare: a handful of people in spring gives a token, not its seed corn)
     for (const t of sts) t.food -= Math.min(t.pop * 0.5, Math.max(0, t.food - t.pop * 5) * 0.1);
+    for (const t of sts) if (t.beasts && !t.steppe && t.beasts[mainBeast(t)] >= 6) t.beasts[mainBeast(t)] -= 1; // and one beast, the best of the herd
     if (isMine(c) || pop >= 150) log(s, `After ${WOES[c.woe.k].after}, the ${c.name} feared they had given ${god} too little. They killed their best beasts at the shrine and prayed for ${WOES[c.woe.k].for}.`, 'faith');
   } else if (c.trust < 28 && faithOfClan(s, c).old && !(c.turnAt > s.tick - YEAR * 25) && rnd(s) < 0.35) turnToGod(s, c, sts);
 }

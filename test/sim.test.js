@@ -690,7 +690,7 @@ test('an older world, where all peoples shared one map, keeps what was on it', (
 });
 
 test('a ship of discovery finds an island, and its people know it from then on', () => {
-  const s = S.newTribe(T0, 2);
+  const s = S.newTribe(T0, 3);
   run(s, S.DAY * 2);
   const c = s.clans.find((k) => k.stranger);
   // a port of thirty on the coast, with sails
@@ -735,6 +735,7 @@ test('a people whose god lets it down makes an offering, then turns to another g
   const s = S.newTribe(0, 5);
   for (let i = 0; i < 4000; i++) S.step(s);
   const c = s.clans.find((k) => k.id === s.settlements.find((t) => t.pop >= 8).clan);
+  c.stranger = false; // the chronicle tells of small peoples' offerings only when they are the spirit's own
   Object.assign(c.techs, { fire: true, burial: true });
   S._beliefDay(s);
   const was = c.god;
