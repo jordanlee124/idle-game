@@ -668,3 +668,11 @@ test('people find the long way round water: nobody is left on a spit of shore', 
   // a spit where the way home goes a long way round a lake (rounding used to lose it)
   assert.ok(S._findPath(s, 50.77, 72.32, 78, 56, false), 'there is a way');
 });
+
+test('no function in the simulation is hidden by a later one of the same name', () => {
+  const src = require('fs').readFileSync(require.resolve('../src/sim'), 'utf8'), seen = new Set();
+  for (const [, name] of src.matchAll(/^function (\w+)/gm)) {
+    assert.ok(!seen.has(name), `${name} is declared twice`);
+    seen.add(name);
+  }
+});
