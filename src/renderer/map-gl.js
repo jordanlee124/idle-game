@@ -888,14 +888,11 @@ void main() {
   function setTreeAtlas(canvas, cell, n) {
     if (!ok) return;
     const P = window.PIXI;
-    if (!atlasTex) {
-      // smaller copies for the zooms where a crown is only a few pixels wide, so its boughs don't turn to grain
-      atlasTex = P.Texture.from(canvas);
-      atlasTex.source.autoGenerateMipmaps = true;
-      atlasTex.source.style.mipmapFilter = 'linear';
-    }
-    atlasTex.source.resize(canvas.width, canvas.height);
-    atlasTex.source.update();
+    // each season's sheet has its own size, and changing the size of a texture already in use left every tree
+    // invisible, so a new season gets a new texture
+    const old = atlasTex, oldCells = cellTex;
+    // smaller copies for the zooms where a crown is only a few pixels wide, so its boughs don't turn to grain
+    atlasTex = new P.Texture({ source: new P.CanvasSource({ resource: canvas, autoGenerateMipmaps: true, mipmapFilter: 'linear' }) });
     const cols = Math.floor(canvas.width / cell);
     cellTex = [];
     for (let k = 0; k < n; k++) cellTex.push(new P.Texture({ source: atlasTex.source, frame: new P.Rectangle((k % cols) * cell, Math.floor(k / cols) * cell, cell, cell) }));
@@ -903,8 +900,13 @@ void main() {
       t.crown.texture = cellTex[t.cell] || cellTex[2];
       t.shadow.texture = cellTex[t.sh];
     }
+    crownPC.texture = shadowPC.texture = null; // (they keep the first sheet they were given)
     crownPC.update();
     shadowPC.update();
+    if (old) {
+      for (const c of oldCells) c.destroy();
+      old.destroy(true);
+    }
   }
   // the trees in view: [x, y (tiles, the crown's middle), radius (tiles), cell, phase, shadow cell, tint]
   function setTrees(list) {
