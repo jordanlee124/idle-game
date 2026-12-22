@@ -4754,7 +4754,7 @@ function wolfDay(s) {
     if (boy) {
       log(s, `Wolves came down on the ${animals} of ${st.name}${harsh ? ' in the hard winter' : ''}, and ${boy.name}, who was minding them, never came home.`, 'hurt');
       die(s, boy, 'was taken by wolves while minding the flock');
-    } else if (!(st.wolfLogged > s.tick - YEAR) && (n >= 3 || harsh)) {
+    } else if (!(st.wolfLogged > s.tick - YEAR) && (n >= (st.steppe ? 3 : 5) || (harsh && n >= 3))) {
       st.wolfLogged = s.tick;
       log(s, `Wolves came down on the ${animals} of ${st.name}${harsh ? ' in the hard winter' : sn === 3 ? ' in the winter dark' : ' in the night'} and killed ${n}.`, 'hurt');
     }
@@ -5208,8 +5208,8 @@ function beastsDay(s, st, c, care) {
     const lost = Math.max(0, 0.6 - fed) * 0.4;
     st.starved = 0;
     if (lost > 0) for (const k of BEAST_KINDS) if (BEASTS[k].hay) {
-      st.starved += b[k] * lost;
-      b[k] *= 1 - lost;
+      st.starved += b[k] * lost * (k === 'cow' ? 0.4 : 1);
+      b[k] *= 1 - lost * (k === 'cow' ? 0.4 : 1); // the oxen are fed first
     }
     st.hayFed = +fed.toFixed(2);
     if (st.starved >= 6 && !(st.starveTold > s.tick - YEAR * 8)) {
@@ -5225,7 +5225,7 @@ function beastsDay(s, st, c, care) {
     const need = hayWant(st), carry = sn === 2 && fieldAge(c) && need >= 4 ? Math.max(0.65, Math.min(1, 0.25 + (st.hay || 0) / need)) : 1;
     let n = 0;
     for (const k of BEAST_KINDS) {
-      const over = b[k] - want[k] * (BEASTS[k].hay ? carry : 1);
+      const over = b[k] - want[k] * (k === 'cow' ? Math.max(0.9, carry) : BEASTS[k].hay ? carry : 1); // the sheep and goats go first, not the oxen
       if (over <= 0) continue;
       const kill = Math.min(over * (sn === 2 ? 0.65 : 0.8), b[k] * 0.6);
       n += kill;
@@ -5282,10 +5282,10 @@ function tamingYear(s) {
       if (keepsBeast(st, k)) { folk[k] = folk[k] || s.tick; continue; }
       if (k === 'pig' && L.tree < 0.08 && !c.techs.farming) continue; // nothing to feed them on
       // from kin, who give freely, or from a people they are not at odds with, for a price
-      const seller = live.filter((o) => o !== st && ((o.beasts && o.beasts[k]) || 0) >= 7 && Math.hypot(o.x - st.x, o.y - st.y) < 45 && !o.herdIll && (canBoat(c) || regionAt(s, o.x, o.y) === regionAt(s, st.x, st.y)) && (o.clan === st.clan || !(s.rel[relKey(c, clanOfSt(s, o))] && s.rel[relKey(c, clanOfSt(s, o))].t >= 0.6)))
+      const seller = live.filter((o) => o !== st && ((o.beasts && o.beasts[k]) || 0) >= (k === 'cow' ? 5 : 7) && Math.hypot(o.x - st.x, o.y - st.y) < 45 && !o.herdIll && (canBoat(c) || regionAt(s, o.x, o.y) === regionAt(s, st.x, st.y)) && (o.clan === st.clan || !(s.rel[relKey(c, clanOfSt(s, o))] && s.rel[relKey(c, clanOfSt(s, o))].t >= 0.6)))
         .sort((x, y) => (y.clan === st.clan) - (x.clan === st.clan) || Math.hypot(x.x - st.x, x.y - st.y) - Math.hypot(y.x - st.x, y.y - st.y))[0];
       if (seller && roll(st, k, 1) < (seller.clan === st.clan ? 0.6 : 0.2)) {
-        const n = 3 + Math.floor(roll(st, k, 2) * 2);
+        const n = k === 'cow' ? 2 : 3 + Math.floor(roll(st, k, 2) * 2);
         seller.beasts[k] -= n;
         b[k] = (b[k] || 0) + n;
         countHerd(seller);
@@ -5434,7 +5434,7 @@ function herdPlagueDay(s) {
     const c = clanOfSt(s, st);
     if (!c.techs.husbandry && !st.steppe) continue;
     // (rolled on a hash, not the world's dice, so that a world where nothing happens runs exactly as before)
-    if (!(st.herdSafe && st.herdSafe.murrain > s.tick) && hash(st.id, s.tick, 4111 + (s.seed | 0)) < MURRAIN_P * (st.herd / 30) * (st.steppe ? 3 : 1) * (sn === 1 ? 1.5 : 1)) {
+    if (!(st.herdSafe && st.herdSafe.murrain > s.tick) && hash(st.id, s.tick, 4111 + (s.seed | 0)) < MURRAIN_P * (st.herd / (st.steppe ? 30 : 75)) * (st.steppe ? 3 : 1) * (sn === 1 ? 1.5 : 1)) {
       herdSick(s, st, 'murrain', null);
       // an old faith lights the need-fire and drives what cattle are left through the smoke
       const f = c.faith && faithById(s, c.faith);
