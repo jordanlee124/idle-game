@@ -31,7 +31,7 @@ function render(snap) {
   if (!snap) return;
   $('pop').textContent = snap.pop;
   $('faith').textContent = Math.floor(snap.faith);
-  $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok));
+  $('dot').classList.toggle('on', snap.upgrades.some((u) => u.ok || u.gifts));
   const e = [...snap.log].reverse().find((x) => x.kind !== 'tally') || snap.log[snap.log.length - 1];
   const line = alertLine(snap) || battleLine(snap);
   $('event').textContent = line ? line.text : e ? e.text : '';

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('tribe', {
   onState: (fn) => ipcRenderer.on('state', (_e, snap) => fn(snap)),
   onCatchup: (fn) => ipcRenderer.on('catchup', (_e, c) => fn(c)),
   upgrade: (id) => ipcRenderer.invoke('game:upgrade', id),
+  gift: (id, gift) => ipcRenderer.invoke('game:gift', id, gift),
   newPair: () => ipcRenderer.invoke('game:newPair'),
   person: (id) => ipcRenderer.invoke('game:person', id),
   pickLife: (after) => ipcRenderer.invoke('game:pickLife', after),
