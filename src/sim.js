@@ -2778,7 +2778,7 @@ function landsView(s, c) {
 // holds, wild grain, ore, the sea, another people. Some never come back, and what they saw is lost with
 // them. When a village next outgrows its land, its young families can go to the best place the scouts
 // told of, even a long way off.
-const SCOUT_P = 0.04; // a day, for a people with unknown land in reach and enough hands
+const SCOUT_P = +(process.env.SCOUT_P || 0.04); // a day, for a people with unknown land in reach and enough hands
 const SCOUT_LOOK = 13; // how far off the path scouts see
 const SCOUT_LOSS = 0.05; // the whole party comes to grief
 const SITE_FAR = 100; // the farthest from home young families will follow a scout's tale
@@ -4572,6 +4572,7 @@ function hazard(a) {
 }
 // chance a married woman conceives in a season (a quarter of a year) when she is not nursing
 const CONCEIVE = +(process.env.CONCEIVE || 0.3);
+const MARRY_OUT = +(process.env.MARRY_OUT || 0.55); // how often a match among farming folk is sought in another village first
 // Mothers nurse for years, and rarely conceive while they do. Foragers have little soft food for a
 // toddler, so children come about four years apart; porridge and animal milk let farmers wean sooner.
 const nursingYears = (c) => (c.techs.farming ? (c.techs.husbandry ? 1.4 : 1.7) : 2.6);
@@ -15353,7 +15354,7 @@ function dailyEvents(s) {
     // those in love marry each other, if they can; the rest take the match that is found for them
     const love = ties.choice(s, p);
     if (love && love.wait) continue;
-    const out = !love && settled && kp(s, p).techs.farming && rnd(s) < (gather ? 0.75 : 0.55);
+    const out = !love && settled && kp(s, p).techs.farming && rnd(s) < (gather ? MARRY_OUT + 0.2 : MARRY_OUT);
     let match = love ? love.q : out ? null : single.find((q) => ok(q) && q.settle === p.settle);
     if (!match && settled && (out || rnd(s) < 0.5)) {
       const near = (q, other) => {

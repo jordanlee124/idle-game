@@ -20,6 +20,7 @@
 const CIRCLE = 8; // how many people one person keeps in mind
 const FRIENDS = 3; // close friends at one time
 const FRIEND_AT = 42, SOUR_AT = -42;
+const WED = process.env.TIES_WED !== '0'; // 0: nobody marries for love or waits for it (growth checks)
 const FOLD_LOG = 150; // in a world with more people than this the small news is left to the life stories
 
 class Ties {
@@ -427,6 +428,7 @@ class Ties {
   }
   // someone already courting is seldom given to another
   promised(s, q, p) {
+    if (!WED) return false;
     return !!q.sweetOn && !q.barred && q.sweet !== p.id && this.pair(s, p, q, 4) < 0.8;
   }
   // why a family will not have a match: { side (whose family), by (who forbids it), why }
@@ -448,6 +450,7 @@ class Ties {
   // Called when someone's turn to marry comes: marry the one they love, wait, or (null) take a match
   // as it is found. { q, how, to } or { wait: true }
   choice(s, p) {
+    if (!WED) return null;
     const { ageYears, heShe, hisHer, byId } = this.K;
     const ready = (a) => ageYears(s, a) >= (a.sex === 'f' ? 16 : 18) && !(a.mourning > s.tick);
     const q = this.mutual(s, p);
