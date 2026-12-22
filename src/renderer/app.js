@@ -182,7 +182,28 @@ function renderLife(p) {
   box.innerHTML = p.life.map((e) => `<div class="lk-${e.kind}"><span>Yr ${e.year.toLocaleString()} · ${e.age}</span><b>${esc(e.text)}</b></div>`).join('');
   if (fresh || atEnd) box.scrollTop = box.scrollHeight; // keep the newest in view
 }
+// the people in their life: click one to follow them instead. The map marks them too
+const TIE_ICON = { mate: '♥', sweet: '♡', lost: '♡', friend: '●', foe: '✖' };
+let tiesKey = '';
+function renderTies(p) {
+  const list = p && p.ties ? p.ties.people : [];
+  const key = JSON.stringify([p && p.id, list]);
+  if (key === tiesKey) return;
+  tiesKey = key;
+  TribeMap.setTies(list);
+  const box = $('pTies');
+  box.innerHTML = '';
+  for (const q of list) {
+    const b = document.createElement('button');
+    b.className = `t-${q.kind}`;
+    b.title = `Follow ${q.name}`;
+    b.innerHTML = `<i>${TIE_ICON[q.kind]}</i><span><b>${esc(q.name)}</b> · ${esc(q.note)}${q.far ? ` · in ${esc(q.far)}` : ''}</span>`;
+    b.addEventListener('click', () => followLife(q.id));
+    box.appendChild(b);
+  }
+}
 function renderGrave(p) {
+  renderTies(null);
   $('person').classList.add('dead');
   $('pName').textContent = p.name;
   const what = p.gone ? 'Went over the sea' : 'Died';
@@ -228,7 +249,9 @@ async function refreshPerson() {
   $('pHealth').style.width = Math.max(0, Math.min(100, p.health)) + '%';
   $('pHealth').classList.toggle('low', p.health < 40);
   const fam = [];
-  if (p.partner) fam.push(`Partner: ${p.partner}`);
+  if (p.ties && p.ties.temper) fam.push(p.ties.temper[0].toUpperCase() + p.ties.temper.slice(1));
+  if (p.ties && p.ties.grief) fam.push(p.ties.grief);
+  if (p.partner && !(p.ties && p.ties.people.some((q) => q.kind === 'mate'))) fam.push(`Partner: ${p.partner}`);
   if (p.mother || p.father) fam.push(`Parents: ${[p.mother, p.father].filter(Boolean).join(' & ')}`);
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
   if (p.reads != null) fam.push(p.reads ? 'Can read and write' : 'Cannot read');
@@ -241,13 +264,17 @@ async function refreshPerson() {
   fam.push(`Generation ${p.gen}${p.home ? ' · has a home' : ''}`);
   fam.push(`Lives in ${p.settlement} · ${p.clan}`);
   $('pFamily').innerHTML = fam.filter(Boolean).map((l) => `<div>${esc(l)}</div>`).join('');
+  renderTies(p);
   renderLife(p);
 }
 function select(id, why) {
   // the one being watched died or left: keep the card, now telling how it ended
   if (id === null && why === 'gone') return refreshPerson();
   selectedId = id;
-  if (id === null) $('person').classList.add('hidden');
+  if (id === null) {
+    $('person').classList.add('hidden');
+    renderTies(null);
+  }
   else refreshPerson();
 }
 function followLife(id) {
