@@ -44,6 +44,10 @@
       <canvas id="map"></canvas>
       <div id="seasonBadge" class="season-badge"><span id="season">Spring</span><span id="weather"></span></div>
       <div id="warBar" class="war-bar hidden"></div>
+      <div id="aheadPanel" class="ahead-panel hidden" title="Click for every milestone, reached and still to come">
+        <h2>Milestones ahead <span id="aheadCount" class="muted"></span></h2>
+        <div id="ahead" class="ahead"></div>
+      </div>
       <div id="person" class="person hidden">
         <div class="p-head"><b id="pName"></b><button id="pClose" class="ghost small">✕</button></div>
         <div id="pLine" class="muted"></div>
@@ -207,7 +211,7 @@
           <div id="hTip" class="h-tip hidden"></div>
           <div id="hEmpty" class="h-empty hidden">History is kept from now on. Come back after a few days of play to see the graph fill in.</div>
         </div>
-        <h3 class="h-ev-head">Milestones <span id="hMileCount" class="muted"></span></h3>
+        <h3 id="hMileHead" class="h-ev-head">Milestones <span id="hMileCount" class="muted"></span></h3>
         <div id="hMiles" class="h-miles"></div>
         <h3 id="hLegHead" class="h-ev-head hidden">Heroes remembered <span class="muted">· the dead whose deeds their peoples still tell of</span></h3>
         <div id="hLegends" class="h-events"></div>
@@ -239,6 +243,7 @@
   <script src="vendor/pixi.min.js"></script>
   <script src="vendor/pixi-unsafe-eval.min.js"></script>
   <script src="map-gl.js"></script>
+  <script src="ways.js"></script>
   <script src="town-walls.js"></script>
   <script src="boat-art.js"></script>
   <script src="war-art.js"></script>

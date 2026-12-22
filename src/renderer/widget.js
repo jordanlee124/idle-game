@@ -37,6 +37,13 @@ function render(snap) {
   $('event').textContent = line ? line.text : e ? e.text : '';
   $('event').title = $('event').textContent;
   $('event').className = 'w-event' + (line ? ` w-alert w-${line.kind}` : '');
+  // the milestone nearest to being reached: its name, and a thin bar along the bottom
+  const g = snap.ahead && snap.ahead.next[0];
+  $('wnext').classList.toggle('hidden', !g);
+  $('wgoal').textContent = g ? `★ Next: ${g.name} · ${goalEta(g) || goalCount(g)}` : '';
+  if (g) {
+    $('wbar').style.width = `${Math.round(g.f * 100)}%`;
+  }
   $('fire').classList.toggle('night', snap.night);
   $('wspeed').textContent = snap.speed === 0 ? 'paused' : snap.speed > 1 ? `${snap.speed}×` : '';
 }
