@@ -10382,7 +10382,7 @@ function trial(s, st, c, p, d, why, did) {
     jusAdd(s, st, 'freed');
     out = ordeal ? `carried the hot iron, and when the burns healed clean ${judge} let ${him} go` : `was heard by ${judge} and let go for want of proof`;
     if (!wrong) order -= 1;
-    if (ordeal) tell = 0.5;
+    tell = ordeal ? 0.5 : 0.015;
   } else if (rich && court >= 1 && d.kind !== 'bread' && lawRnd(s) < (tr === 'greedy' ? 0.6 : tr === 'just' ? 0.02 : court === 2 ? 0.12 : 0.2)) {
     // justice for sale
     const fee = Math.min(p.wealth * 0.15, 40);
@@ -10454,7 +10454,7 @@ function trial(s, st, c, p, d, why, did) {
   lifeAdd(s, p, 'court', `Accused: ${he} ${d.what}. ${cap1(he)} ${out}.${wrong && !cleared ? ` But ${he} had not done it.` : ''}`);
   if (d.victim && byId(s, d.victim.id)) lifeAdd(s, d.victim, 'court', `${d.kind === 'land' ? 'Lost a field when the boundary stones were moved' : 'Was robbed'}, and ${p.name} was accused of it.`);
   // the chronicle tells the cases people talked about, the rest are counted (see tallyLine)
-  if (hang || ((lawRnd(s) < tell || (d.kind !== 'bread' && (!st.triedAt || s.tick - st.triedAt > YEAR * 40))) && !(st.triedAt > s.tick - YEAR * 2))) {
+  if (hang || ((lawRnd(s) < tell || (!cleared && d.kind !== 'bread' && (!st.triedAt || s.tick - st.triedAt > YEAR * 40))) && !(st.triedAt > s.tick - YEAR * 2))) {
     st.triedAt = s.tick;
     const when = d.kind === 'bread' ? ' in a hungry time' : '';
     log(s, cleared || wrong ? `${p.name} of ${st.name} stood accused: people said ${he} ${d.what}${when}. ${p.name} ${out}.` : `${p.name} of ${st.name} ${d.what}${when}, and was found out. ${p.name} ${out}.`, 'rule');
@@ -15707,7 +15707,7 @@ function snapshot(s) {
         boat = c.techs.sailing ? 2 : c.techs.canoes ? 1 : 0;
       } else if (p.task && p.task.type === 'till' && kp(s, p).techs.plough) boat = 3; // walking behind an ox
 
-      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
+      return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.hearth || p.task.supper ? 'hearth' : p.task.type === 'court' ? 'socialize' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
     }),
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
