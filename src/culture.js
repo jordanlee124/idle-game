@@ -305,15 +305,15 @@ module.exports = (K) => {
   function monumentsYear(s, c, pop, places) {
     if (!c.techs.digging || c.raisedAt > s.tick - YEAR * 16) return;
     if (hash(c.id, Math.floor(s.tick / YEAR), 71) > 0.35) return;
-    // a founding is marked where it happened, and only a great dying gets a stone
-    const fits = (q) => (q.k === 'home' ? places.some((t) => t.name === q.at) : q.k === 'plague' || q.k === 'hunger' ? q.n >= Math.max(8, pop * 0.1) : true);
-    let e = (c.past || []).filter((q) => !q.stone && MON[q.k] > 0 && s.tick - q.t < YEAR * 25 && fits(q)).sort((a, b) => MON[b.k] - MON[a.k] || b.t - a.t)[0];
+    // a founding is marked where it happened, a generation later, and only a great dying gets a stone
+    const fits = (q) => (q.k === 'home' ? s.tick - q.t > YEAR * 25 && places.some((t) => t.name === q.at) : q.k === 'plague' || q.k === 'hunger' ? q.n >= Math.max(8, pop * 0.1) : true);
+    let e = (c.past || []).filter((q) => !q.stone && MON[q.k] > 0 && s.tick - q.t < YEAR * (q.k === 'home' ? 70 : 25) && fits(q)).sort((a, b) => MON[b.k] - MON[a.k] || b.t - a.t)[0];
     const r = c.ruler && byId(s, c.ruler), carve = c.techs.masonry && (c.techs.bronze || c.techs.iron), reign = r ? (s.tick - (c.rulerSince || s.tick)) / YEAR : 0;
     // a proud ruler does not wait to be remembered
     if (r && carve && pop >= 60 && reign >= 8 && (c.rulerTrait === 'bold' || c.rulerTrait === 'greedy') && c.statueOf !== r.id && (!e || MON[e.k] < 3)) e = { k: 'ruler', t: s.tick, at: null, foe: null, fid: 0, n: Math.round(reign), who: r.name };
     if (!e) return;
     const count = (t) => s.buildings.filter((b) => b.type === 'memorial' && b.settle === t.id).length;
-    const fit = places.filter((t) => t.pop >= 14 && !t.nomad && !t.steppe && !t.outbreak && count(t) < (t.pop >= 60 ? 4 : 2));
+    const fit = places.filter((t) => t.pop >= 14 && !t.nomad && !t.steppe && !t.outbreak && !t.homeless && !t.hungry && t.food >= t.pop * 5 && count(t) < (t.pop >= 60 ? 4 : 2));
     const st = fit.find((t) => t.name === e.at) || (e.k === 'home' ? null : fit.find((t) => t === seatOf(s, c)) || fit.sort((a, b) => b.pop - a.pop)[0]);
     if (!st) return;
     // carving in stone wants masons; a place with none piles up a cairn or carves a post

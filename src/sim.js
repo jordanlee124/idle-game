@@ -11796,7 +11796,7 @@ function planHut(s, st) {
   if (st.nomad) return; // a wandering band builds nothing
   if (st.hutWait > s.tick) return; // found nowhere to build lately: look again in a while
   const kx = clanOfSt(s, st);
-  if (s.buildings.some((b) => !b.built && !b.slow && b.settle === st.id)) return;
+  if (s.buildings.some((b) => !b.built && !b.slow && b.type !== 'memorial' && b.settle === st.id)) return; // (a cairn half piled up keeps nobody from a roof)
   const free = (minD, maxD, extra) => (i, x, y) => {
     if (s.tiles[i] !== T.GRASS) return false;
     const d = Math.hypot(x - st.x, y - st.y);
