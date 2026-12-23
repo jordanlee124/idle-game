@@ -9,7 +9,7 @@
 <body>
   <header>
     <div class="total">
-      <div class="label"><span id="clock">☀</span> Day <span id="day">1</span> · Year <span id="year">1</span></div>
+      <div class="label"><span id="clock"></span> Day <span id="day">1</span> · Year <span id="year">1</span></div>
       <div class="big"><span id="pop">2</span> <small>people</small></div>
       <div class="rate"><span id="adults">2</span> adults · <span id="children">0</span> children · generation <span id="gen">1</span></div>
     </div>
@@ -19,7 +19,7 @@
     </div>
     <div class="head-actions">
       <div class="zoom speed" id="speed" title="Game speed">
-        <button data-s="0" title="Pause">❚❚</button>
+        <button data-s="0" title="Pause"><i data-ico="pause"></i></button>
         <button data-s="1">1×</button>
         <button data-s="2">2×</button>
         <button data-s="5">5×</button>
@@ -31,12 +31,12 @@
         <button data-z="settlements">Settlements</button>
         <button data-z="world">World</button>
       </div>
-      <button id="histBtn" class="ghost" title="How the world got here: people over time, ages, wars, plagues and rulers">⌇ History</button>
-      <button id="songBtn" class="ghost" title="What each people sings, paints and raises stones for, and what really happened">♪ Songs</button>
-      <button id="landBtn" class="ghost" title="Show how valuable the land is to live on">▦ Land</button>
-      <button id="centre" class="ghost" title="Back to the first fire">◎ Home</button>
-      <button id="followLife" class="ghost" title="Follow someone worth watching (a ruler, a fighter, whoever has lived the fullest life); click again for another">👤 Follow a life</button>
-      <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner">↘ Corner</button>
+      <button id="histBtn" class="ghost" title="How the world got here: people over time, ages, wars, plagues and rulers"><i data-ico="history"></i><span>History</span></button>
+      <button id="songBtn" class="ghost" title="What each people sings, paints and raises stones for, and what really happened"><i data-ico="songs"></i><span>Songs</span></button>
+      <button id="landBtn" class="ghost" title="Show how valuable the land is to live on"><i data-ico="map"></i><span>Land</span></button>
+      <button id="centre" class="ghost" title="Back to the first fire"><i data-ico="home"></i><span>Home</span></button>
+      <button id="followLife" class="ghost" title="Follow someone worth watching (a ruler, a fighter, whoever has lived the fullest life); click again for another"><i data-ico="person"></i><span>Follow a life</span></button>
+      <button id="toWidget" class="ghost" title="Hide this window and keep a small counter in the corner"><i data-ico="corner"></i><span>Corner</span></button>
     </div>
   </header>
 
@@ -46,11 +46,11 @@
       <div id="seasonBadge" class="season-badge"><span id="season">Spring</span><span id="weather"></span></div>
       <div id="warBar" class="war-bar hidden"></div>
       <div id="aheadPanel" class="ahead-panel hidden" title="Click for every milestone, reached and still to come">
-        <h2>Milestones ahead <span id="aheadCount" class="muted"></span></h2>
+        <h2><i data-ico="star"></i>Milestones ahead <span id="aheadCount" class="muted"></span></h2>
         <div id="ahead" class="ahead"></div>
       </div>
       <div id="person" class="person hidden">
-        <div class="p-head"><b id="pName"></b><button id="pClose" class="ghost small">✕</button></div>
+        <div class="p-head"><b id="pName"></b><button id="pClose" class="ghost small x" title="Close"><i data-ico="close"></i></button></div>
         <div id="pLine" class="muted"></div>
         <div id="pJob" class="p-job"></div>
         <div class="bar"><span>Food</span><div><i id="pHunger"></i></div></div>
@@ -71,7 +71,7 @@
 
     <aside>
       <section class="stats-panel">
-        <div class="grid">
+        <div class="grid" title="All your peoples together">
           <div><span>Food</span><b id="food">0</b></div>
           <div><span>Wood</span><b id="wood">0</b></div>
           <div><span>Settlements</span><b id="settlements">1</b></div>
@@ -84,14 +84,18 @@
           <div class="tech-head"><span><span id="techWho" class="muted"></span> Learning <b id="techName"></b></span><span id="techPct" class="muted"></span></div>
           <div class="progress"><i id="techBar"></i></div>
           <div id="techDesc" class="muted small-text"></div>
-          <div class="tech-foot"><span id="techs" class="muted small-text"></span><button id="openTree" class="small">Tech tree ▸</button></div>
+          <div class="tech-foot"><span id="techs" class="muted small-text"></span><button id="openTree" class="small"><i data-ico="tree"></i>Tech tree</button></div>
         </div>
         <div id="stores" class="stores" title="What the largest tribe group has in store, and the change since yesterday"></div>
         <div id="jobs" class="jobs" title="What the largest tribe group's people do for a living"></div>
-        <div class="tech-foot"><span id="econLine" class="muted small-text"></span><button id="openEcon" class="small">Economy ▸</button></div>
+        <div class="tech-foot"><span id="econLine" class="muted small-text"></span><button id="openEcon" class="small"><i data-ico="economy"></i>Economy</button></div>
       </section>
+      <div id="sideTabs" class="side-tabs">
+        <button data-p="log"><i data-ico="book"></i>Chronicle</button>
+        <button data-p="powers"><i data-ico="bless"></i>Blessings <span id="sideBless" class="badge hidden"></span></button>
+      </div>
       <section class="powers-panel">
-        <div class="bl-side-head"><h2>Blessings</h2><button id="openBless" class="small">See all ▸</button></div>
+        <div class="bl-side-head"><h2>Blessings</h2><button id="openBless" class="small">See all</button></div>
         <button id="blessWaiting" class="bl-waiting hidden"></button>
         <div id="powers"></div>
       </section>
@@ -137,7 +141,7 @@
           <div class="st-seed">
             <label for="stSeed">World seed</label>
             <input id="stSeed" type="text" spellcheck="false" maxlength="24" placeholder="a number or any word" />
-            <button id="stReroll" class="small" title="Another random world">🎲 Another</button>
+            <button id="stReroll" class="small" title="Another random world"><i data-ico="dice"></i>Another</button>
           </div>
           <div class="muted small-text">The same seed always makes the same land. The ring marks where the first pair arrive: one of the best places in this land. They have no fire.</div>
           <div id="stWarn" class="st-warn hidden">This replaces your current world. It cannot be undone.</div>
@@ -153,16 +157,16 @@
   <div id="tree" class="modal hidden">
     <div class="tree-card">
       <div class="tree-head">
-        <h2>Tech tree</h2>
+        <h2><i data-ico="tree"></i>Tech tree</h2>
         <span id="treeSummary" class="muted"></span>
         <span class="tree-key"><i class="k known"></i>Known <i class="k now"></i>Learning <i class="k open"></i>Within reach <i class="k locked"></i>Not yet</span>
-        <button id="treeClose" class="ghost small" title="Close (Esc)">✕</button>
+        <button id="treeClose" class="ghost small x" title="Close (Esc)"><i data-ico="close"></i></button>
       </div>
       <div id="clanTabs" class="clan-tabs hidden"></div>
       <div class="tree-tools">
         <div id="eraTabs" class="era-tabs"></div>
-        <button id="treeNow" class="small" title="Show what the tribe is learning now">◎ Now learning</button>
-        <button id="treeFit" class="small" title="See the whole tree at once">⤢ Whole tree</button>
+        <button id="treeNow" class="small" title="Show what the tribe is learning now"><i data-ico="target"></i>Now learning</button>
+        <button id="treeFit" class="small" title="See the whole tree at once"><i data-ico="whole"></i><span>Whole tree</span></button>
         <input id="treeSearch" type="search" placeholder="Find a technology…" spellcheck="false" />
       </div>
       <div id="treeScroll" class="tree-scroll"><div id="treeSizer" class="tree-sizer"><div id="treeInner" class="tree-inner"></div></div></div>
@@ -173,9 +177,9 @@
   <div id="bless" class="modal hidden">
     <div class="econ-card">
       <div class="tree-head">
-        <h2>Blessings</h2>
+        <h2><i data-ico="bless"></i>Blessings</h2>
         <span id="blessFaith" class="bl-faith"></span>
-        <button id="blessClose" class="ghost small" title="Close (Esc)">✕</button>
+        <button id="blessClose" class="ghost small x" title="Close (Esc)"><i data-ico="close"></i></button>
       </div>
       <div class="econ-body">
         <p class="muted small-text bl-note">Blessings last forever and help only your own people.</p>
@@ -187,9 +191,9 @@
   <div id="econ" class="modal hidden">
     <div class="econ-card">
       <div class="tree-head">
-        <h2>Economy</h2>
+        <h2><i data-ico="economy"></i>Economy</h2>
         <div id="econTabs" class="era-tabs"><button class="era-tab" data-t="people">People</button><button class="era-tab" data-t="towns">Towns</button><button class="era-tab" data-t="country">Country</button><button class="era-tab" data-t="faiths">Faiths</button></div>
-        <button id="econClose" class="ghost small" title="Close (Esc)">✕</button>
+        <button id="econClose" class="ghost small x" title="Close (Esc)"><i data-ico="close"></i></button>
       </div>
       <div id="econClans" class="clan-tabs"></div>
       <div id="econBody" class="econ-body"></div>
@@ -199,9 +203,9 @@
   <div id="songs" class="modal hidden">
     <div class="econ-card">
       <div class="tree-head">
-        <h2>Songs and art</h2>
+        <h2><i data-ico="songs"></i>Songs and art</h2>
         <span class="muted small-text sg-sub">what each people remembers of its own past</span>
-        <button id="songsClose" class="ghost small" title="Close (Esc)">✕</button>
+        <button id="songsClose" class="ghost small x" title="Close (Esc)"><i data-ico="close"></i></button>
       </div>
       <div id="songsClans" class="clan-tabs"></div>
       <div id="songsBody" class="econ-body"></div>
@@ -211,10 +215,10 @@
   <div id="hist" class="modal hidden">
     <div class="econ-card hist-card">
       <div class="tree-head">
-        <h2>History</h2>
+        <h2><i data-ico="history"></i>History</h2>
         <div id="hRange" class="era-tabs"><button class="era-tab on" data-r="0">All</button><button class="era-tab" data-r="100">Last 100 days</button><button class="era-tab" data-r="20">Last 20 days</button></div>
         <span id="hSince" class="muted small-text"></span>
-        <button id="histClose" class="ghost small" title="Close (Esc)">✕</button>
+        <button id="histClose" class="ghost small x" title="Close (Esc)"><i data-ico="close"></i></button>
       </div>
       <div class="econ-body">
         <div id="hCharts" class="h-charts">
@@ -229,7 +233,8 @@
         <div id="hMiles" class="h-miles"></div>
         <h3 id="hLegHead" class="h-ev-head hidden">Heroes remembered <span class="muted">· the dead whose deeds their peoples still tell of</span></h3>
         <div id="hLegends" class="h-events"></div>
-        <h3 class="h-ev-head">Turning points <span class="muted">· ✦ new age · ⚔ conquest · ☣ plague · ⚠ famine · ♛ rulers and peoples · ⚑ settling · ★ milestone</span></h3>
+        <h3 class="h-ev-head">Turning points <span class="muted">· pick a kind to see only that</span></h3>
+        <div id="hKinds" class="h-kinds"></div>
         <div id="hEvents" class="h-events"></div>
       </div>
     </div>
@@ -244,7 +249,7 @@
 
   <div id="away" class="modal hidden">
     <div class="card wide">
-      <h2>While you were away</h2>
+      <h2><i data-ico="away"></i>While you were away</h2>
       <p id="awayHead"></p>
       <div id="awayStats" class="away-stats"></div>
       <p id="awayDeaths" class="away-deaths"></p>
@@ -254,6 +259,7 @@
   </div>
 
   <script src="format.js"></script>
+  <script src="ui-icons.js"></script>
   <script src="vendor/pixi.min.js"></script>
   <script src="vendor/pixi-unsafe-eval.min.js"></script>
   <script src="sky.js"></script>
