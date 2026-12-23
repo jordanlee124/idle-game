@@ -81,6 +81,25 @@ const TribeMap = (() => {
     const x = Math.floor(fx - 0.5), y = Math.floor(fy - 0.5);
     return isTree(x, y) || isTree(x + 1, y) || isTree(x, y + 1) || isTree(x + 1, y + 1);
   };
+  // whether there is a tree in the tile of a point or any of the eight round it
+  const woodWithin = (fx, fy) => {
+    const x = Math.floor(fx), y = Math.floor(fy), w = world.W, a = world.tiles, K = T.TREE;
+    if (x > 0 && y > 0 && x < w - 1 && y < world.H - 1) {
+      // asked for every pixel of the ground, so written out
+      const i = y * w + x, u = i - w, d = i + w;
+      return a[i] === K || a[i - 1] === K || a[i + 1] === K || a[u] === K || a[u - 1] === K || a[u + 1] === K || a[d] === K || a[d - 1] === K || a[d + 1] === K;
+    }
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isTree(x + dx, y + dy)) return true;
+    return false;
+  };
+  // A point pushed up to half a tile about by noise: asked there instead, the edge of the forest floor wanders
+  // rather than running along the tiles. Only worth asking where woodWithin is true.
+  const bent = [0, 0];
+  function bendWood(fx, fy) {
+    bent[0] = fx + vnoise(fx * 0.75, fy * 0.75, 97) - 0.5;
+    bent[1] = fy + vnoise(fx * 0.75, fy * 0.75, 98) - 0.5;
+    return bent;
+  }
   const inX = (x) => Math.max(0, Math.min(world.W - 1, x)), inY = (y) => Math.max(0, Math.min(world.H - 1, y));
   // the conifers of the world, worked out once for each new world (the ground asks for every pixel)
   let conifers = null;
@@ -328,10 +347,11 @@ const TribeMap = (() => {
       b = mix(72, 50, soil) + p * 14;
       // the forest floor: brown leaf mould under the broadleaves, rust-red needles under the conifers, moss in soft
       // patches, darker in the depth of the wood; ragged where it meets the grass
-      if (nearWood(fx, fy)) {
-        const wood = field(fx, fy, isTree), edge = Math.max(0, Math.min(1, (wood + (n2 - 0.5) * 0.5 - 0.22) / 0.4));
+      if (woodWithin(fx, fy)) {
+        bendWood(fx, fy);
+        const wood = field(bent[0], bent[1], isTree), edge = Math.max(0, Math.min(1, (wood + (n2 - 0.5) * 0.5 - 0.22) / 0.4));
         if (edge > 0) {
-          const pine = Math.min(1, field(fx, fy, isPine) / Math.max(0.2, wood)), fine = vnoise(fx * 2.7, fy * 2.7, 59), moss = Math.max(0, Math.min(1, (vnoise(fx * 0.9, fy * 0.9, 60) + (fine - 0.5) * 0.4 - 0.52) * 4));
+          const pine = Math.min(1, field(bent[0], bent[1], isPine) / Math.max(0.2, wood)), fine = vnoise(fx * 2.7, fy * 2.7, 59), moss = Math.max(0, Math.min(1, (vnoise(fx * 0.9, fy * 0.9, 60) + (fine - 0.5) * 0.4 - 0.52) * 4));
           const lum = (0.84 + fine * 0.3) * (1 - 0.14 * wood);
           const k = edge * 0.86;
           r = mix(r, mix(mix(94, 114, pine), 72, moss) * lum, k);
@@ -377,7 +397,7 @@ const TribeMap = (() => {
       } else {
         if (gs.autumn > 0) {
           // the grass yellows, and fallen leaves lie thick under the broadleaf trees
-          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
+          const leaf = woodWithin(fx, fy) ? field(...bendWood(fx, fy), isLeafy) : 0, lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
           r = mix(r, 168, lit);
           g = mix(g, 128, lit);
           b = mix(b, 58, lit);
@@ -455,6 +475,43 @@ const TribeMap = (() => {
     }
     if (conifer) drawConifer(c, cx, cy, rad, i, coniferKind(x, y, i));
     else treeBody(c, cx, cy, rad, i, base);
+  }
+  // Young trees and thicket at a wood's edge, growing out over the grass beside the tree at x, y: in some stretches
+  // thick and reaching well out, in others none (slow noise), so the outline swells and draws in instead of running
+  // straight along the tiles. They only stand on grass, never by the water. Calls each(x, y, radius, seed).
+  function edgeGrowth(x, y, i, each) {
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        if ((!dx && !dy) || tileAt(x + dx, y + dy) !== T.GRASS) continue;
+        const thick = smooth(0.34, 0.72, vnoise((x + dx) * 0.37, (y + dy) * 0.37, 99));
+        for (let k = 0; k < 2; k++) {
+          const s = i * 18 + (dy + 1) * 6 + (dx + 1) * 2 + k;
+          if (h(s, 100) > thick * (dx && dy ? 0.45 : 0.95)) continue;
+          // how far past the tile's side, and where along it
+          const out = 0.04 + h(s, 101) * (0.25 + 0.5 * thick), along = h(s, 102) * 1.1 - 0.05;
+          const ex = dx ? (dx > 0 ? x + 1 + out : x - out) : x + along, ey = dy ? (dy > 0 ? y + 1 + out : y - out) : y + along;
+          if (ex < 0 || ey < 0 || ex > world.W || ey > world.H || tileAt(Math.floor(ex), Math.floor(ey)) !== T.GRASS || shoreAt(ex, ey, 0.5) > -0.5) continue;
+          each(ex, ey, (0.17 + h(s, 103) * 0.19) * (1.15 - out * 0.45), s);
+        }
+      }
+  }
+  function drawEdge(c, x, y, i, P) {
+    const conifer = conifers[i] === 1, bare = gs && !conifer && gs.bare >= 0.5;
+    let base = null;
+    edgeGrowth(x, y, i, (ex, ey, er, s) => {
+      const cx = ex * P, cy = ey * P, rad = er * P;
+      if (bare) return drawBareTree(c, cx, cy, rad, BARE0 + ((h(s, 66) * BARE_N) | 0) * 131);
+      c.fillStyle = 'rgba(10,25,10,0.3)';
+      c.beginPath();
+      c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
+      c.fill();
+      if (conifer) return drawConifer(c, cx, cy, rad, s, coniferKind(x, y, i));
+      if (!base) {
+        base = CROWN_SHADE[0][crownPick(x, y, i)[1]];
+        if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
+      }
+      treeBody(c, cx, cy, rad, s, base);
+    });
   }
   // ---- conifers seen from above (no shadow) ----
   const CONIFER = [
@@ -770,8 +827,13 @@ const TribeMap = (() => {
     c.lineCap = 'butt';
   }
 
+  // where a bush stands: a little off the middle of its tile, so bushes don't line up in rows (by the water hardly)
+  function bushAt(x, y, i) {
+    const m = isWater(x - 1, y) || isWater(x + 1, y) || isWater(x, y - 1) || isWater(x, y + 1) ? 0.16 : 0.6;
+    return [x + 0.5 + (h(i, 104) - 0.5) * m, y + 0.5 + (h(i, 105) - 0.5) * m];
+  }
   function drawBush(c, x, y, i, r, P = TPX) {
-    const cx = (x + 0.5) * P, cy = (y + 0.5) * P, rad = P * 0.3;
+    const [bx, by] = bushAt(x, y, i), cx = bx * P, cy = by * P, rad = P * (0.25 + h(i, 106) * 0.1);
     c.fillStyle = 'rgba(10,25,10,0.3)';
     c.beginPath();
     c.ellipse(cx + P * 0.125, cy + P * 0.17, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
@@ -1072,6 +1134,8 @@ const TribeMap = (() => {
           else if (t === T.WATER && waterHoles) WaterArt.tile(c, x, y, i, P, watersNow(), (fx, fy) => shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)), gs, nearHomes(x, y));
           if (t === T.GRASS && world.hills && !(wearLvl && wearLvl[i])) Hills.strew(c, x, y, i, P, world.hills[i], gs);
         }
+    for (let y = Math.max(0, y0 - 2); y <= Math.min(world.H - 1, y1 + 2); y++)
+      for (let x = Math.max(0, x0 - 2); x <= Math.min(world.W - 1, x1 + 2); x++) if (isTree(x, y)) drawEdge(c, x, y, y * world.W + x, P);
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
@@ -1094,11 +1158,13 @@ const TribeMap = (() => {
     if (terrDirty.length < 64) terrDirty.push([x0 * TPX, y0 * TPX, (x1 + 1) * TPX, (y1 + 1) * TPX]);
     else terrVer++; // so much changed: send it all again
   }
-  function paintTile(i) {
+  function paintTile(i, was = world.tiles[i]) {
     const x = i % world.W, y = Math.floor(i / world.W);
+    // by a wood a tile that turns into something else can bring or take the young growth two tiles away
+    const m = was !== world.tiles[i] && (was === T.TREE || woodWithin(x, y)) ? 2 : 1;
     sandChanged(x, y);
-    paintRegion(x - 1, y - 1, x + 1, y + 1);
-    dirtyDetail(x, y);
+    paintRegion(x - m, y - m, x + m, y + m);
+    dirtyDetail(x, y, m);
     if (wornLvl && wornLvl[i]) wornChanged(x, y); // crops hide more of the bare ground than grass does
   }
   function buildTerrain() {
@@ -1186,9 +1252,9 @@ const TribeMap = (() => {
   let groundVer = 0, groundBusy = false, groundKey = '', groundAt = 0, groundSame = false, grainKey = '';
   const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
   const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
-  function dirtyDetail(x, y) {
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
+  function dirtyDetail(x, y, m = 1) {
+    for (let dy = -m; dy <= m; dy++)
+      for (let dx = -m; dx <= m; dx++) {
         const e = detail.get(Math.floor((y + dy) / CH) * 4096 + Math.floor((x + dx) / CH));
         if (e) e.dirty = true;
       }
@@ -1328,16 +1394,44 @@ const TribeMap = (() => {
     overTiles = world.tiles.slice();
     overAt = performance.now();
   }
-  // repaint the season overlays for tiles x0..x1, y0..y1 (plus a tile of margin for the blends)
+  // How much crown stands over each overlay pixel of tiles x0..x1, y0..y1: [every tree, the broadleaves]. Taken from
+  // the trees as they are drawn, each a soft round, so the tints keep to the crowns and not to the tiles.
+  function crownCover(x0, y0, x1, y1) {
+    const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX, all = new Float32Array(w * hh), pine = new Float32Array(w * hh), leafy = new Float32Array(w * hh);
+    const stamp = (a, tx, ty, tr) => {
+      // over the crown and the shadow beside it
+      const X = (tx + tr * 0.1 - x0) * SPX - 0.5, Y = (ty + tr * 0.12 - y0) * SPX - 0.5, R0 = tr * 0.9 * SPX, R1 = (tr * 1.3 + 0.1) * SPX;
+      for (let v = Math.max(0, Math.ceil(Y - R1)); v <= Math.min(hh - 1, Y + R1); v++)
+        for (let u = Math.max(0, Math.ceil(X - R1)); u <= Math.min(w - 1, X + R1); u++) {
+          const d = Math.hypot(u - X, v - Y);
+          if (d >= R1) continue;
+          const f = d <= R0 ? 1 : (R1 - d) / (R1 - R0), k = v * w + u;
+          a[k] = 1 - (1 - a[k]) * (1 - f); // neighbouring crowns close up
+        }
+    };
+    for (let y = Math.max(0, y0 - 2); y <= Math.min(world.H - 1, y1 + 2); y++)
+      for (let x = Math.max(0, x0 - 2); x <= Math.min(world.W - 1, x1 + 2); x++) {
+        if (!isTree(x, y)) continue;
+        const i = y * world.W + x, [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]), a = con ? pine : leafy;
+        stamp(a, tx, ty, tr);
+        edgeGrowth(x, y, i, (ex, ey, er) => stamp(a, ex, ey, er));
+      }
+    for (let k = 0; k < all.length; k++) {
+      all[k] = 1 - (1 - pine[k]) * (1 - leafy[k]);
+      leafy[k] *= 1 - 0.7 * pine[k];
+    }
+    return [all, leafy];
+  }
+  // repaint the season overlays for tiles x0..x1, y0..y1 (plus two tiles of margin for the blends and the young growth)
   function paintOver(x0, y0, x1, y1) {
-    x0 = Math.max(0, x0 - 1);
-    y0 = Math.max(0, y0 - 1);
-    x1 = Math.min(world.W - 1, x1 + 1);
-    y1 = Math.min(world.H - 1, y1 + 1);
+    x0 = Math.max(0, x0 - 2);
+    y0 = Math.max(0, y0 - 2);
+    x1 = Math.min(world.W - 1, x1 + 2);
+    y1 = Math.min(world.H - 1, y1 + 2);
     const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX;
     const snow = over.snow.g.createImageData(w, hh), autumn = over.autumn.g.createImageData(w, hh), bare = over.bare.g.createImageData(w, hh), dry = over.dry.g.createImageData(w, hh);
     const S = snow.data, A = autumn.data, B = bare.data, D = dry.data;
-    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v), [crowns, leaves] = crownCover(x0, y0, x1, y1);
     for (let py = 0; py < hh; py++)
       for (let px = 0; px < w; px++) {
         const fx = x0 + (px + 0.5) / SPX, fy = y0 + (py + 0.5) / SPX, k = (py * w + px) * 4;
@@ -1349,7 +1443,10 @@ const TribeMap = (() => {
           S[k] = 214; S[k + 1] = 230; S[k + 2] = 242; S[k + 3] = 40 + ice * 190;
           continue;
         }
-        const tr = ramp(field(fx, fy, isTree) * 1.25);
+        const at = py * w + px, wooded = woodWithin(fx, fy);
+        if (wooded) bendWood(fx, fy);
+        // inside a wood the gaps between the crowns count as wood too
+        const tr = Math.max(crowns[at], wooded ? ramp(field(bent[0], bent[1], isTree) * 2.5 - 1.5) : 0);
         const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
         // snow: deep on open ground, in drifts; thin under the trees so the crowns stay dark and dusted
         const open = 225 + (drift - 0.5) * 50, under = 95 + drift * 40;
@@ -1359,7 +1456,7 @@ const TribeMap = (() => {
         // mostly yellows, ochres and browns, some still olive, a few russet (pure reds everywhere looked like sweets)
         const [ar, ag, ab] = hue < 0.32 ? [150, 150, 62] : hue < 0.48 ? [212, 172, 52] : hue < 0.6 ? [198, 136, 52] : hue < 0.72 ? [150, 104, 62] : [172, 76, 42];
         // the broadleaf trees turn (pines and firs keep their green); round them, fallen leaves and dry gold
-        const core = ramp((field(fx, fy, isLeafy) * 1.3 - 0.35) / 0.45);
+        const core = Math.max(leaves[at], wooded ? ramp(field(bent[0], bent[1], isLeafy) * 2.5 - 1.5) : 0);
         A[k] = 176 + (ar - 176) * core; A[k + 1] = 140 + (ag - 140) * core; A[k + 2] = 64 + (ab - 64) * core;
         A[k + 3] = 40 + 170 * core;
         // winter: the broadleaf trees stand bare, grey-brown; the pines stay dark green
@@ -1500,9 +1597,10 @@ const TribeMap = (() => {
           const ci = (h(i, 82) * BLOOM_COL.length) | 0, n = 2 + ((h(i, 83) * 4) | 0);
           for (let k = 0; k < n; k++) dot(sx(x + h(i, 84 + k)), sy(y + h(i, 90 + k)), BLOOM_COL[ci], ci === 2 ? '#b07a20' : '#e0b030');
         } else if (t === T.BUSH) {
+          const [bx, by] = bushAt(x, y, i);
           for (let k = 0; k < 6; k++) {
             const an = h(i, 96 + k) * 6.283, d = 0.12 + h(i, 102 + k) * 0.16;
-            dot(sx(x + 0.5 + Math.cos(an) * d), sy(y + 0.5 + Math.sin(an) * d), '#fbf7ee', '#e6c650');
+            dot(sx(bx + Math.cos(an) * d), sy(by + Math.sin(an) * d), '#fbf7ee', '#e6c650');
           }
         }
       }
@@ -10704,10 +10802,11 @@ const TribeMap = (() => {
         if (s.tileChanges.length) overDirty = true;
         const wet = [];
         for (const [i, t, r] of s.tileChanges) {
-          if ((world.tiles[i] === T.WATER) !== (t === T.WATER)) wet.push(i);
+          const was = world.tiles[i];
+          if ((was === T.WATER) !== (t === T.WATER)) wet.push(i);
           world.tiles[i] = t;
           world.res[i] = r;
-          paintTile(i);
+          paintTile(i, was);
         }
         if (s.tileChanges.length) glWaterDirty = true;
         if (wet.length) glShoreDirty = true;
