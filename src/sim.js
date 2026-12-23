@@ -116,6 +116,12 @@ function makeName(s, sex) {
 const idx = (x, y) => y * W + x;
 const inMap = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
 
+// how low-lying a spot is: over 0.67 it is under water
+function lowAt(s, lands, isles, x, y) {
+  const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
+  const wet = fbm(x * 0.06, y * 0.06, s.seed + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+  return lands ? landWet(s, lands, x, y, wet) : isles ? isleWet(s, isles, x, y, wet) : wet;
+}
 function genWorld(s) {
   const sd = s.seed;
   const tiles = new Array(W * H).fill(T.GRASS);
@@ -126,10 +132,7 @@ function genWorld(s) {
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
-      const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
-      let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
-      if (lands) wet = landWet(s, lands, x, y, wet);
-      else if (isles) wet = isleWet(s, isles, x, y, wet);
+      const wet = lowAt(s, lands, isles, x, y);
       low[i] = wet;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) {
@@ -257,9 +260,10 @@ function isleAt(s, x, y) {
 // when the world is made: each spot's way down to the water is found by spreading out from every lake
 // and shore, cheapest through low ground, and a river follows it back down from its spring.
 const FORD_MAX = 4; // the widest water a ford runs across
-function carveRivers(s, tiles, res, low) {
+// How the rain runs off the land: how high each spot lies (elev) and how high water stands there (fill), the
+// sea, the next spot on the way down (to), and how much land drains through it (acc).
+function drainage(s, tiles, low) {
   const sd = s.seed;
-  const A_RIVER = 150, A_WIDE = 900; // how much land must drain through a spot for a river, and for a wide one
   // the lie of the land: low where the lakes are, rising from the coast toward the middle, a little rough
   const elev = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
@@ -312,13 +316,14 @@ function carveRivers(s, tiles, res, low) {
     }
     return top;
   };
-  const to = new Int32Array(W * H).fill(-1), seen = new Uint8Array(W * H), order = [];
+  const to = new Int32Array(W * H).fill(-1), seen = new Uint8Array(W * H), fill = new Float32Array(W * H), order = [];
   for (let i = 0; i < W * H; i++) if (sea[i]) {
     seen[i] = 1;
     push(elev[i], i);
   }
   while (heap.length) {
     const [h, i] = pop();
+    fill[i] = h;
     if (!sea[i]) order.push(i);
     const x = i % W, y = (i / W) | 0;
     for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -337,6 +342,27 @@ function carveRivers(s, tiles, res, low) {
     acc[i] += 1;
     if (to[i] >= 0 && !sea[to[i]]) acc[to[i]] += acc[i];
   }
+  return { elev, fill, sea, to, acc, order };
+}
+// The same, worked out again for a world already made (from its seed, so ponds and bridges change nothing)
+const lieW = new WeakMap();
+function lieOf(s) {
+  let l = lieW.get(s);
+  if (l) return l;
+  const low = new Float32Array(W * H), base = new Uint8Array(W * H), lake = new Uint8Array(W * H);
+  const lands = s.continents ? landmasses(s) : null, isles = lands ? lands.isles : s.isles ? isleSpots(s) : null;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) low[idx(x, y)] = lowAt(s, lands, isles, x, y);
+  for (let i = 0; i < W * H; i++) if (low[i] > 0.67) base[i] = T.WATER;
+  l = drainage(s, base, low);
+  for (let i = 0; i < W * H; i++) if (base[i] === T.WATER && !l.sea[i]) lake[i] = 1;
+  l.lake = lake;
+  lieW.set(s, l);
+  return l;
+}
+function carveRivers(s, tiles, res, low) {
+  const sd = s.seed;
+  const A_RIVER = 150, A_WIDE = 900; // how much land must drain through a spot for a river, and for a wide one
+  const { sea, to, acc, order } = drainage(s, tiles, low);
   const river = new Uint8Array(W * H);
   for (const i of order) {
     if (tiles[i] === T.WATER || acc[i] < A_RIVER) continue;
@@ -469,7 +495,7 @@ function soilOf(s) {
   if (soil && soil.length === W * H) return soil;
   soil = new Float32Array(W * H);
   const wet = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.WATER) wet[i] = 1;
+  for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.WATER && !(s.ponds && s.ponds[i])) wet[i] = 1;
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       let v = fbm(x * 0.05, y * 0.05, s.seed + 51) * 1.7 - 0.45;
@@ -2478,12 +2504,12 @@ function waterNear(s, x, y, r) {
   return best;
 }
 function saltField(s, c, i) {
-  if (!c.techs.irrigation) return;
-  const x = i % W, y = Math.floor(i / W), d = waterNear(s, x, y, 8);
-  if (d > 8) return; // too far for the ditches: rain-fed
+  const wet = Water.wetAt(s, i, c, true);
+  if (wet <= 0) return; // no ditch reaches it: rain-fed
+  const x = i % W, y = Math.floor(i / W), d = waterNear(s, x, y, 3);
   const drain = Math.max(0.15, 1.2 - slopeOf(s, x, y) * 1.2) * (d <= 3 ? 1.3 : 1);
   const a = saltOf(s);
-  a[i] = Math.min(100, +(a[i] + SALT_GAIN * drain).toFixed(1));
+  a[i] = Math.min(100, +(a[i] + SALT_GAIN * drain * Math.min(1, 0.3 + wet)).toFixed(1));
 }
 // the woods that stood on the land before anyone cut them (from the seed, like the soil)
 const woodsW = new WeakMap();
@@ -2531,10 +2557,12 @@ function springFloods(s) {
     if (!st.pop || st.nomad || waterNear(s, Math.round(st.x), Math.round(st.y), 8) > 8) continue;
     const bare = 1 - woodsLeft(s, st.x, st.y);
     if (rnd(s) > (wetYear ? 0.3 + 0.3 * bare : 0.03 + 0.12 * bare)) continue;
-    any = true;
     const c = clanOfSt(s, st);
     const severe = wetYear && bare >= 0.35 && rnd(s) < 0.3 * bare; // a flood of a lifetime
-    const reach = 2 + (bare >= 0.35 ? 1 : 0) + (bare >= 0.7 ? 1 : 0);
+    const dam = Water.flood(s, st, severe);
+    if (dam === 'held') continue; // the dam above took the worst of it
+    any = true;
+    const reach = 2 + (bare >= 0.35 ? 1 : 0) + (bare >= 0.7 ? 1 : 0) + (dam === 'burst' ? 1 : 0);
     let lost = 0;
     const R = 26, x0 = Math.round(st.x), y0 = Math.round(st.y);
     for (let dy = -R; dy <= R; dy++)
@@ -4484,7 +4512,7 @@ function heavyLand(s) {
   m = new Uint8Array(W * H);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
-      if (s.tiles[idx(x, y)] !== T.WATER) continue;
+      if (s.tiles[idx(x, y)] !== T.WATER || (s.ponds && s.ponds[idx(x, y)])) continue; // (a pond made by people adds none)
       for (let dy = -4; dy <= 4; dy++)
         for (let dx = -4; dx <= 4; dx++) {
           const xx = x + dx, yy = y + dy;
@@ -4508,7 +4536,7 @@ function tileYield(s, c, fx, i, soil, fert, fishy, farmF = 1) {
     y += 0.02 * (K > 0.5 ? Math.min(1, (s.game ? s.game[b] : K) / K) : 0);
   }
   if (t === T.GRASS || t === T.FIELD) {
-    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) * farmF + (c.techs.husbandry ? 0.008 : 0);
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * Water.usualGrowth(s, i, c) * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) * farmF + (c.techs.husbandry ? 0.008 : 0);
     else y += 0.012;
   }
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
@@ -9530,10 +9558,7 @@ const ENDEMIC_MILD = 0.25; // caught young, where it lives, it kills fewer
 const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
 function sanitation(s, st, c) {
   // how much dirty water and crowding there is: lower is better
-  let w = 1;
-  if (s.buildings.some((b) => b.built && b.type === 'well' && b.settle === st.id)) w *= 0.5;
-  if (c.techs.aqueducts) w *= 0.35;
-  return w;
+  return Water.foul(s, st);
 }
 // the sicknesses a people has known (a people from before this was kept has known the spotted plague if it trades)
 const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}));
@@ -14187,6 +14212,10 @@ function act(s, p, task) {
       buildBridge(s, st, task, kx);
       return true;
     }
+    case 'canal':
+    case 'dredge':
+    case 'dam':
+    case 'aqueduct':
     case 'street':
     case 'road':
     case 'wall': {
@@ -14203,11 +14232,12 @@ function act(s, p, task) {
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
       task.work = (task.work || 0) + STRIDE;
-      if (task.work < (task.type === 'wall' ? 120 : task.stone ? 80 : 60) * workMul(s, kx, p)) return false;
+      if (task.work < (Water.WORK[task.type] || task.type === 'wall' ? Water.WORK[task.type] || 120 : task.stone ? 80 : 60) * workMul(s, kx, p)) return false;
       p.carry = null;
       chestPay(s, st, p, task.stone ? 3 : 1.5);
-      addKnowledge(s, 0.3, p, 'haul');
-      if (task.type === 'wall') {
+      addKnowledge(s, 0.3, p, Water.WORK[task.type] ? (task.stone ? 'build' : 'till') : 'haul');
+      if (Water.WORK[task.type]) Water.done(s, st, task);
+      else if (task.type === 'wall') {
         st.wallDone = (st.wallDone || 0) + 1;
         if (st.wallR && st.wallDone >= wallLen(st.wallR) && !st.wallTold) {
           st.wallTold = true;
@@ -14387,7 +14417,7 @@ function planHut(s, st) {
   // everyone housed: put up the next public building, close to the fire
   if (st.wood < 6) return;
   const have = new Set(s.buildings.filter((b) => b.settle === st.id).map((b) => b.type));
-  const next = CIVIC.find((c) => !have.has(c.kind) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)) && (!c.only || c.only(s, st, kx)));
+  const next = CIVIC.find((c) => (!have.has(c.kind) || (c.kind === 'well' && Water.wantsWell(s, st))) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)) && (!c.only || c.only(s, st, kx)));
   if (!next) return;
   const b = placeWithAccess(s, st, () => civicSite(s, st, next.kind), (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: civicWood(next.kind), work: 0, built: false, owner: null, ...(next.days ? { slow: next.days } : {}) }));
   if (b) clearPlot(s, b);
@@ -14711,13 +14741,13 @@ function worksLeft(s, st) {
   if (r && !st.nomad) n += r.len - r.done + (c.techs.roads ? r.len - r.paved : 0);
   const wn = wallNow(s, st, pl);
   const wl = wn ? wn.len - Math.min(wn.len, st.wallDone || 0) : 0;
-  n += wl;
+  n += wl + Water.left(s, st);
   // stone the plan still needs, so miners know to cut it
   if (c.techs.masonry) {
     let stone = 0;
     if (pl && pl.paved) for (const i of streetOrder(s, st, pl)) if (streetLevel(st, i) < 2) stone++;
     if (r && c.techs.roads) stone += r.len - r.paved;
-    stone += wl * 2;
+    stone += wl * 2 + Water.stoneLeft(st);
     if (s.buildings.some((b) => b.slow && !b.built && b.settle === st.id)) stone += 20; // a great work eats stone
     st.stoneWant = Math.min(60, stone);
   }
@@ -14727,6 +14757,8 @@ function worksLeft(s, st) {
 function nextWork(s, st) {
   if (st.nomad || !st.pop) return null;
   const c = clanOfSt(s, st);
+  const wet = Water.work(s, st, claimed);
+  if (wet && rnd(s) < 0.6) return wet;
   const pl = planOf(s, st);
   if (pl) {
     const want = pl.paved ? 2 : 1;
@@ -15172,7 +15204,7 @@ function yieldAt(s, x, y, c) {
   if (!s.dearths) return f;
   const yr = Math.floor(s.tick / YEAR);
   f *= 0.82 + 0.36 * smooth(x / 55 + yr * 7.3, y / 55 + yr * 3.1, 91); // this year's local luck, +-18%
-  for (const d of s.dearths) if (d.until > s.tick && Math.hypot(d.x - x, d.y - y) < d.r) f *= d.f;
+  for (const d of s.dearths) if (d.until > s.tick && Math.hypot(d.x - x, d.y - y) < d.r) f *= d.f + (1 - d.f) * Water.dearthEase(s, x, y, c);
   return f;
 }
 // Now and then the harvest fails over a whole stretch of country, and fails again the next year,
@@ -15688,6 +15720,7 @@ function dailyEvents(s) {
       if (s.deer.length - herdDeer(s) < 6 + 3 * g + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * g)) spawnDeer(s, st);
     }
   seasonWeather(s);
+  Water.day(s);
   disasterDay(s);
   refugeeDay(s);
   banditDay(s);
@@ -16146,7 +16179,7 @@ function lanesNow(s) {
 }
 function onRoad(s, x, y) {
   const L = layoutNow(s), cx = x + 0.5, cy = y + 0.5;
-  if (inMap(x, y) && roadGrid(s, L)[idx(x, y)]) return true;
+  if (inMap(x, y) && (roadGrid(s, L)[idx(x, y)] || Water.on(s, x, y))) return true;
   if (inMap(x, y) && lanesNow(s).grid[idx(x, y)]) return true;
   for (const { st, pl } of L.plans) {
     if (Math.abs(cx - st.x) > pl.R + 3 || Math.abs(cy - st.y) > pl.R + 3) continue;
@@ -17441,7 +17474,7 @@ function step(s) {
     // blessings on the land reach only the spirit's own people's land
     const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
     const winterFruit = s.gifts && s.gifts.fertile === 'winter' && seasonOf(s) === 3 ? 0.3 : 0;
-    const spareDry = wx === 'drought' && s.weather.spare;
+    const spareDry = wx === 'drought' && s.weather.spare, watered = Water.grower(s, land);
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
       if (t === T.BUSH && s.res[i] < 5) {
@@ -17456,7 +17489,7 @@ function step(s) {
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
         const richer = sl && mine(i) ? 1 + 0.25 * sl : 1;
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * watered(i, spareDry && mine(i)) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
         if (richer > 1) didBless(s, 'soil', ((s.res[i] - before) * (1 - 1 / richer)) / 100);
         const o = land[i];
@@ -17855,7 +17888,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire', court: 'Hearing a case before the judges',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the sick and hurt', nurse: 'Nursing the sick', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
+  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', canal: 'Digging a canal', dredge: 'Clearing mud from a canal', dam: 'Building a dam', aqueduct: 'Building an aqueduct', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -18282,7 +18315,7 @@ function snapshot(s) {
     food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith, faithRate: s.faithRate || 0,
     places: ownPlaces.filter((t) => t.pop).length,
     others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
-    settlements: s.settlements.map((t) => ({ gale: t.storm && s.tick - t.storm < DAY * 0.6 ? 1 : 0, id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
+    settlements: s.settlements.map((t) => ({ gale: t.storm && s.tick - t.storm < DAY * 0.6 ? 1 : 0, id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null, water: Water.view(s, t) })),
     // raids under way: from, to, fighting, kind (0 war band, 1 army, 2 siege), where the men are now (their middle), how many, whose
     raids: (() => {
       const live = (s.raids || []).filter((r) => !r.done);
@@ -18461,6 +18494,14 @@ const withWorld = (f) => function (s, ...rest) {
   if (s && typeof s === 'object' && Array.isArray(s.tiles)) useWorld(s);
   return f.call(this, s, ...rest);
 };
+// wells, canals, dams and aqueducts
+const Water = require('./water')({
+  T, DAY, YEAR, hash, rnd, log, histMark, setTile, clanOfSt, landOwner, lieOf, inTown, planOf, waterMoved, weatherNow, wxFor, isMine, onRoad,
+  size: () => [W, H],
+  lodeTiles: (s) => new Set(lodeView(s).map(([x, y]) => idx(x, y))),
+  freshNear: (s, st, r) => { const sea = lieOf(s).sea; for (let y = Math.floor(st.y) - r; y <= st.y + r; y++) for (let x = Math.floor(st.x) - r; x <= st.x + r; x++) if (inMap(x, y) && s.tiles[idx(x, y)] === T.WATER && !sea[idx(x, y)]) return true; return false; },
+  tension: (s, a, b, n) => { const k = relKey(a, b), r = (s.rel[k] = s.rel[k] || { t: 0, truce: 0, raids: 0, taken: 0 }); r.t = Math.min(1, (r.t || 0) + n); },
+});
 // songs, art and monuments live in a file of their own
 const Culture = require('./culture')({
   DAY, YEAR, hash, log, histMark, livingClans, isMine, byId, clanOfSt, seatOf, ageYears, folkOf, folkOfClan, fullName, lifeAdd, civicSite, clearPlot, nearestTile, slopeOf, canHunt,
@@ -18537,6 +18578,8 @@ const api = {
   _landOfClan: landOfClan,
   cultureView: (s, id) => Culture.view(s, id),
   _culture: Culture,
+  _water: Water,
+  _lieOf: (s) => lieOf(s),
   _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
 };
 for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);
