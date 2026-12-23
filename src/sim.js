@@ -51,6 +51,7 @@ const { Ties } = require('./ties');
 const { Crafts, learnOf, trainedIn } = require('./crafts');
 const { Envoys } = require('./envoys');
 const Place = require('./place');
+const { Youth } = require('./youth');
 const { GODS, godInfo, WOES, reckon, trustWord, feastsOf, feastFat, FORBIDS } = require('./faiths');
 
 // Effects of known technologies, recomputed only when a technology is discovered.
@@ -1056,6 +1057,7 @@ class Person {
     this.fledFrom = p.fledFrom; this.circle = p.circle; this.sweet = p.sweet; this.sweetOn = p.sweetOn; this.sweetAt = p.sweetAt;
     this.barred = p.barred; this.lost = p.lost; this.mate = p.mate; this.wedHow = p.wedHow; this.grief = p.grief; this.crime = p.crime;
     this.exile = p.exile; this.claim = p.claim; this.warRec = p.warRec; this.craft = p.craft;
+    this.grow = p.grow || {}; // what they learnt and lived through as a child: youth.js
     for (const k in p) if (!(k in this)) this[k] = p[k];
   }
 }
@@ -1871,6 +1873,7 @@ function workMul(s, c, p) {
   if (p.content != null) m *= p.content > 75 ? 0.95 : p.content < 30 ? 1.12 : 1; // content people work with a will
   if (p.sick) m *= 1.6; // the sick drag themselves through the day
   if (p.hurt || ageYears(s, p) > OLD_SLOW) m *= bodyMul(s, p);
+  if (p.grow.thin) m *= youth.small4life(p);
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
     p.xp = (p.xp || 0) + (gifted(s, c, 'backs', 'hands') ? 0.02 : 0.01) * STRIDE;
@@ -2068,6 +2071,8 @@ function assignJobs(s) {
       p.xp = (p.came && p.came.skill) || 0; // a skilled stranger takes up the trade they already know
       if (p.xp) delete p.came.skill;
       crafts.changed(s, p, j);
+      crafts.headStart(p, j, youth.start(p, j));
+      p.xp = Math.max(p.xp, youth.start(p, j)); // and what was learnt in childhood is not forgotten
       have[j] = (have[j] || 0) + 1;
       if (!c.firstJob[j]) {
         c.firstJob[j] = true;
@@ -5857,7 +5862,7 @@ function readDay(s) {
     if (a < 15) {
       const st = p.settle && s.settlements[p.settle - 1];
       if ([p.mother, p.father, p.foster].some((id) => { const r = id && byId(s, id); return r && r.reads && r.settle === p.settle; })) q += 0.16;
-      if (st && schools.has(st.id)) q += (familyWealth(s, p) >= (st.midWealth || 0) ? 0.28 : 0.08) * (p.sex === 'f' ? 0.45 : 1);
+      if (st && schools.has(st.id)) q += p.grow.school ? 0.37 : 0; // who is sent there: youth.js
       if (st && cloisters.has(st.id) && p.sex === 'm') q += 0.02; // a novice of the priests
       if (prenticeOf(s, p) === 'priest') q += 0.4;
     } else {
@@ -13270,6 +13275,8 @@ function decide(s, p) {
     return { type: 'socialize', tx: f.x, ty: f.y, t: 60 };
   }
   if (age < 6) {
+    const kept = (age >= 5 && timeOfDay(s) >= DUSK && p.hunger >= SUPPER && youth.tale(s, p, st, age)) || youth.small(s, p, st, age);
+    if (kept) return kept;
     const m = byId(s, p.mother);
     if (m) return { type: 'follow', who: m.id, t: 40 };
     return { type: 'wander', tx: st.x + (rnd(s) - 0.5) * 6, ty: st.y + (rnd(s) - 0.5) * 6, t: 20 };
@@ -13283,6 +13290,8 @@ function decide(s, p) {
     const ev = feasting(s, st) ? feastSpot(s, st) : eveningSpot(s, p, st); // on a feast night supper is eaten round the great fire
     if (p.hunger < SUPPER && st.food >= 1) return { type: 'eat', tx: ev.x, ty: ev.y, supper: true };
     const tryst = p.sweetOn && ties.walkOut(s, p, st, st.pop >= TOWN_HEARTH ? ringOf(st) : 1.1 + Math.sqrt(st.pop) * 0.22);
+    const tale = youth.tale(s, p, st, age);
+    if (tale) return tale;
     if (tryst) return { type: 'socialize', tx: tryst.x, ty: tryst.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), court: true };
     return { type: 'socialize', tx: ev.x, ty: ev.y, t: Math.max(8, Math.round(DAY * (NIGHT_START - timeOfDay(s)))), hearth: true };
   }
@@ -13291,6 +13300,8 @@ function decide(s, p) {
     if (f) return { ...f, child: true };
   }
   if (age < 13) {
+    const school = p.grow.school && youth.lessons(s, p, st, age);
+    if (school) return school;
     // children work more each year: a little at six, most of the day by twelve. Boys of eight and up
     // mind the flocks, every child fetches kindling, and the rest of their work is picking berries
     if (rnd(s) < Math.min(0.75, 0.15 + (age - 6) * 0.1)) {
@@ -13305,6 +13316,8 @@ function decide(s, p) {
       const bush = nearestTile(s, p.x, p.y, (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i), 12);
       if (bush) return { type: 'forage', tx: bush.x + 0.5, ty: bush.y + 0.5, i: bush.i };
     }
+    const free = youth.along(s, p, st, age) || youth.play(s, p, st, age);
+    if (free) return free;
     const pl = st.pop >= TOWN_HEARTH ? ringSpot(s, st.x, st.y, 2 + rnd(s) * Math.max(2, ringOf(st))) : { x: st.x + (rnd(s) - 0.5) * 8, y: st.y + (rnd(s) - 0.5) * 8 }; // town children play in the streets
     return { type: 'play', tx: pl.x, ty: pl.y, t: 30 };
   }
@@ -15656,7 +15669,7 @@ function dailyEvents(s) {
     h *= ff;
     const roll = rnd(s), odds = (x) => 1 - Math.pow(1 - Math.min(0.95, x), 1 / 4);
     if (kept < 1 && roll >= odds(h * kept) && roll < odds(h)) spared(s, p, 'health', a >= 55 ? 'in old age' : a < 5 ? 'as a small child' : 'of a sickness');
-    if (roll < odds(h * kept)) die(s, p, ff > 1 && rnd(s) < (ff - 1) / ff ? 'the famine fever' : uf > 1 && rnd(s) < (uf - 1) / uf ? (a < 5 ? 'the summer flux' : 'the bloody flux') : a >= 55 ? 'old age' : a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever']));
+    if (roll < odds(h * kept)) die(s, p, ff > 1 && rnd(s) < (ff - 1) / ff ? 'the famine fever' : uf > 1 && rnd(s) < (uf - 1) / uf ? (a < 5 ? 'the summer flux' : 'the bloody flux') : a >= 55 ? 'old age' : (a < 14 && youth.mishap(s, p, a)) || (a < 5 ? (a < 1 ? 'a fever in infancy' : 'a childhood fever') : pick(s, ['illness', 'a festering wound', 'a fall', 'a fever'])));
   }
   // food that comes in without anyone walking for it: snares, and flocks if there are herders to mind them
   assignJobs(s);
@@ -16539,7 +16552,7 @@ function die(s, p, cause, quiet) {
   // with writing, only what was never written down: by them, or by the readers around them
   const unwritten = !c.techs.writing ? 1 : p.reads ? 0 : 0.5 * (1 - Math.min(1, (c.readShare || 0) / 0.15));
   if (r && unwritten > 0 && p.lore > 0 && a >= 40 && !gifted(s, c, 'wisdom', 'elders')) {
-    const lost = Math.min(c.research.progress * (c.techs.storytelling ? 0.05 : 0.1), p.lore * 0.3) * unwritten;
+    const lost = Math.min(c.research.progress * (c.techs.storytelling ? 0.05 : 0.1), p.lore * 0.3) * unwritten * youth.unheard(p); // less if they told it to the children
     c.research.progress -= lost;
     if (lost > r.cost * 0.02) log(s, `Part of what the ${c.name} were learning about ${r.name} was lost with ${p.name}.`, 'death');
   }
@@ -17497,6 +17510,7 @@ function step(s) {
     milesDay(s);
     ties.day(s);
     crafts.day(s);
+    youth.day(s);
     lifeDay(s);
   }
   if (tod === Math.floor(DAY * NIGHT_START)) for (const p of s.people) if (ageYears(s, p) > 45) addKnowledge(s, 0.5, p);
@@ -17677,7 +17691,7 @@ function step(s) {
       reach = null;
       landClan = 0;
     }
-    if (act(s, p, p.task)) p.task = null;
+    if (act(s, p, p.task)) p.task = p.task && s.tick - p.born < YEAR * 16 ? youth.done(s, p, p.task) : null;
   }
 
   herdTick(s);
@@ -17805,7 +17819,7 @@ function pairUp(s, a, b) {
 // where they happen. Nothing here touches the dice, so a world runs the same with or without it.
 // p.life is a list of [tick, kind, text]; the dead are kept a while (graves) so a followed life
 // can be read to its end and handed on to a child.
-const LIFE_MAX = 48, LIFE_DULL = new Set(['job', 'sick', 'move']);
+const LIFE_MAX = 48, LIFE_DULL = new Set(['job', 'sick', 'move', 'grow']);
 const lifeSeen = new WeakMap(); // person -> how they were yesterday (not saved: a loaded world starts afresh)
 const graves = new Map(); // id -> the dead (or departed) person, for a while
 const GRAVES_MAX = 400;
@@ -17854,6 +17868,16 @@ const envoys = new Envoys({
   stride: () => STRIDE,
   busy: (p) => !!p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim' || onTrip(p)),
   handOver: (s, t, a, b) => { claimLost(s, b, t); t.clan = a.id; if (a.claims) delete a.claims[t.id]; },
+});
+// growing up: play, minding, learning at a parent's side, the old people's tales, coming of age: see youth.js
+const youth = new Youth({
+  DAY, YEAR, nightStart: NIGHT_START, townHearth: TOWN_HEARTH, jobs: JOBS, hash, byId, stOf, kp, clanOfSt, ageYears, seasonOf, isAbed, familyWealth, jobName, prenticeOf, canHunt, ringOf, builtHome, graves, lifeAdd, hisHer, heShe, cap1, log,
+  mine: (s, p) => !s.peopled || isMine(kp(s, p)),
+  childrenOf: (s, id) => { const m = kinW.get(s); return m && m.get(id); },
+  sameLand: (s, a, b) => regionAt(s, a.x, a.y) === regionAt(s, b.x, b.y),
+  wet: (s, x, y) => inMap(x, y) && s.tiles[idx(x, y)] === T.WATER,
+  openGround: ties.K.openGround,
+  bossOf: (s, p) => crafts.masterOf(s, p),
 });
 const kidWord = (p) => (p.sex === 'f' ? 'daughter' : 'son');
 function rankOf(s, p, c) {
@@ -18115,7 +18139,7 @@ function economyView(s, clanId) {
           born: Math.round(d.born), died: Math.round(d.died),
           infant: d.born >= 3 ? Math.round((100 * d.infant) / d.born) : null,
           reach15: d.born >= 3 ? Math.max(0, Math.round(100 - (100 * d.child) / d.born)) : null,
-          sickness: sickView(s, c, sts),
+          sickness: sickView(s, c, sts), young: youth.people(s, all),
           life: d.died >= 3 ? Math.round(d.ageSum / d.died) : null,
           kids: d.mothers >= 1 ? +(d.kids / d.mothers).toFixed(1) : null,
           children: ages.filter((a) => a < 15).length, adults: ages.filter((a) => a >= 15 && a < 60).length, old: ages.filter((a) => a >= 60).length,
@@ -18274,7 +18298,7 @@ function personView(s, p) {
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
-    task: p.task ? (p.task.asleep ? 'Sleeping' : p.task.court ? 'Walking out at dusk with a sweetheart' : p.task.supper ? 'Eating supper' : p.task.abed ? 'Lying sick in bed' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
+    task: p.task ? youth.label(s, p) || (p.task.asleep ? 'Sleeping' : p.task.court ? 'Walking out at dusk with a sweetheart' : p.task.supper ? 'Eating supper' : p.task.abed ? 'Lying sick in bed' : p.task.hearth ? (stOf(s, p).pop >= TOWN_HEARTH && p.home ? 'Sitting by the door at dusk' : 'By the fire at dusk') : p.task.tend ? 'Milking and feeding the beasts' : p.task.type === 'farm' && p.task.i != null && s.tiles[p.task.i] === T.FIELD ? (s.res[p.task.i] >= 100 ? 'Reaping and binding sheaves' : s.res[p.task.i] === 0 ? (kp(s, p).techs.plough ? 'Ploughing and sowing' : 'Digging and sowing') : 'Farming') : p.task.type === 'hunt' ? (kp(s, p).techs.archery ? 'Hunting with a bow' : 'Hunting with a spear') : TASK_LABEL[p.task.type]) : 'Idle',
     mother: m ? fullName(s, m) : null, father: f ? fullName(s, f) : null, partner: partner ? fullName(s, partner) : null,
     children: p.children, gen: p.gen, pregnant: p.pregnantUntil > 0, home: !!p.home,
     settlement: stOf(s, p).name, clan: s.clans[stOf(s, p).clan - 1].name,
@@ -18306,7 +18330,7 @@ function personView(s, p) {
       return null;
     })(),
     piety: p.piety == null ? null : p.piety >= 70 ? 'devout' : p.piety >= 45 ? 'faithful' : p.piety >= 25 ? 'lukewarm' : 'doubting',
-    life: lifeView(s, p), ties: ties.view(s, p),
+    life: lifeView(s, p), ties: ties.view(s, p), young: youth.view(s, p),
   };
 }
 
@@ -18670,6 +18694,7 @@ const api = {
   _landOfClan: landOfClan,
   cultureView: (s, id) => Culture.view(s, id),
   _culture: Culture,
+  _youth: youth,
   _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
 };
 for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);

@@ -62,7 +62,7 @@ class Place {
     this.blaze = t.blaze; this.wallR = t.wallR; this.wallDone = t.wallDone; this.endemicDead = t.endemicDead; this.coldTold = t.coldTold;
     this.tin = t.tin; this.bronzeAt = t.bronzeAt; this.pardonAt = t.pardonAt;
     this.landCap = t.landCap; this.bread = t.bread;
-    this.craftWant = t.craftWant; this.guilds = t.guilds;
+    this.craftWant = t.craftWant; this.guilds = t.guilds; this.tellers = t.tellers; this.lessons = t.lessons; this.kids = t.kids;
     for (const k in t) if (!(k in this)) this[k] = t[k];
   }
 }

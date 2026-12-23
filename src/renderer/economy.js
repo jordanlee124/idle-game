@@ -97,6 +97,29 @@ const Economy = (() => {
     return table(head, rows);
   }
 
+  // the children: who minds them, who teaches them, and the old people who tell them the tales
+  function growing(Y) {
+    const s = section('Growing up', `${Y.small + Y.grow} children under sixteen`);
+    const g = el('div', 'e-facts');
+    const fact = (k, val) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', '', val));
+      g.appendChild(d);
+    };
+    fact('Little ones left with a grandparent, sister or brother', `${Y.minded} of ${Y.small}${Y.sibs ? `, ${Y.sibs} of them with another child` : ''}`);
+    fact('Learning their work from a parent', `${Y.parent} of ${Y.grow}`);
+    if (Y.master) fact('Bound to a master', `${Y.master}`);
+    if (Y.kin) fact('From other kin', `${Y.kin}`);
+    if (Y.none) fact('With no one to teach them', `${Y.none}`);
+    if (Y.schools) fact('At school', `${Y.school}`);
+    if (Y.ready != null) fact('Come of age already knowing a trade', `${Y.ready}%`);
+    if (Y.thin) fact('Small from hunger', `${Y.thin}`);
+    s.appendChild(g);
+    if (Y.tellers.length) s.appendChild(table(['Who tells the tales', 'Age', 'Lives in', 'Children who come to listen', 'Passed on of what they know'], Y.tellers.map((t) => [t.name, t.age, t.place, t.kids, `${t.told}%`])));
+    s.appendChild(el('p', 'muted small-text', 'From six, children go out with a parent to watch and to help, and by sixteen they know part of a trade. At dusk they sit with the old people and hear the tales: what an old person has told them is not lost when that person dies. Children who go hungry for long stay small, and tire sooner all their lives.'));
+    return s;
+  }
+
   // outbreaks running now, the healers and what they know, and the sicknesses that have passed
   function sickness(S) {
     const s = section('Sickness and healers', S.now.length ? `${S.now.length} place${S.now.length > 1 ? 's' : ''} with sickness now` : 'nothing going round now');
@@ -253,6 +276,7 @@ const Economy = (() => {
       sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child. Some sicknesses live only by passing from person to person: they die out in a small place once everyone has had them, but never leave a city, where they become sicknesses of childhood. A people that has never met one of them suffers worst when travellers bring it, all falling ill at once.'));
       box.appendChild(sl);
     }
+    if (L && L.young) box.appendChild(growing(L.young));
     if (L && L.sickness) box.appendChild(sickness(L.sickness));
     const s2 = section('Trades', p.market ? 'what each trade earns a day, its savings and mood' : 'average savings and mood');
     s2.appendChild(table(['Trade', 'People', 'Women', 'Earns/day', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.women == null ? '' : `${j.women}%`, j.income ?? '', j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
