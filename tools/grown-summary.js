@@ -7,7 +7,7 @@ for (const f of fs.readdirSync(process.argv[2], { recursive: true })) {
   if (!fs.statSync(p).isFile()) continue;
   for (const line of fs.readFileSync(p, 'utf8').split('\n')) try { const r = JSON.parse(line); if (r && r.base && r.head) rows.push(r); } catch {}
 }
-const F = { 'people at the end': (r) => r.end, 'people on average': (r) => r.mean, 'own people at the end': (r) => r.own, born: (r) => r.born, died: (r) => r.died, places: (r) => r.places, peoples: (r) => r.peoples, 'places of 50 or more': (r) => r.over50, 'biggest place': (r) => r.biggest, 'grain dues a day': (r) => r.duesDay, 'lost on the way': (r) => r.lost, riots: (r) => r.riots, 'ms a tick': (r) => r.ms };
+const F = { 'people at the end': (r) => r.end, 'people on average': (r) => r.mean, 'own people at the end': (r) => r.own, born: (r) => r.born, died: (r) => r.died, places: (r) => r.places, peoples: (r) => r.peoples, 'places of 50 or more': (r) => r.over50, 'places of 100 or more': (r) => r.over100, 'biggest place': (r) => r.biggest, 'grain dues a day': (r) => r.duesDay, 'lost on the way': (r) => r.lost, riots: (r) => r.riots, 'deaths from hunger, per 1,000 a year': (r) => r.hungerRate, 'deaths from famine fever, per 1,000 a year': (r) => r.famineRate, 'all deaths, per 1,000 a year': (r) => r.deathRate, 'ms a tick': (r) => r.ms };
 ['villages', 'towns', 'cities'].forEach((n, i) => {
   for (const [k, t] of [['people', 'people'], ['hungry', '% hungry'], ['food', 'food a head'], ['unrest', 'unrest'], ['starved', 'days with a death from hunger']]) F[`${n}: ${t}`] = (r) => r.kind[i][k];
 });
