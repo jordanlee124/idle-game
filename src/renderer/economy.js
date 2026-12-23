@@ -97,6 +97,29 @@ const Economy = (() => {
     return table(head, rows);
   }
 
+  // the children: who minds them, who teaches them, and the old people who tell them the tales
+  function growing(Y) {
+    const s = section('Growing up', `${Y.small + Y.grow} children under sixteen`);
+    const g = el('div', 'e-facts');
+    const fact = (k, val) => {
+      const d = el('div');
+      d.append(el('span', 'muted', k), el('b', '', val));
+      g.appendChild(d);
+    };
+    fact('Little ones left with a grandparent, sister or brother', `${Y.minded} of ${Y.small}${Y.sibs ? `, ${Y.sibs} of them with another child` : ''}`);
+    fact('Learning their work from a parent', `${Y.parent} of ${Y.grow}`);
+    if (Y.master) fact('Bound to a master', `${Y.master}`);
+    if (Y.kin) fact('From other kin', `${Y.kin}`);
+    if (Y.none) fact('With no one to teach them', `${Y.none}`);
+    if (Y.schools) fact('At school', `${Y.school}`);
+    if (Y.ready != null) fact('Come of age already knowing a trade', `${Y.ready}%`);
+    if (Y.thin) fact('Small from hunger', `${Y.thin}`);
+    s.appendChild(g);
+    if (Y.tellers.length) s.appendChild(table(['Who tells the tales', 'Age', 'Lives in', 'Children who come to listen', 'Passed on of what they know'], Y.tellers.map((t) => [t.name, t.age, t.place, t.kids, `${t.told}%`])));
+    s.appendChild(el('p', 'muted small-text', 'From six, children go out with a parent to watch and to help, and by sixteen they know part of a trade. At dusk they sit with the old people and hear the tales: what an old person has told them is not lost when that person dies. Children who go hungry for long stay small, and tire sooner all their lives.'));
+    return s;
+  }
+
   // outbreaks running now, the healers and what they know, and the sicknesses that have passed
   function sickness(S) {
     const s = section('Sickness and healers', S.now.length ? `${S.now.length} place${S.now.length > 1 ? 's' : ''} with sickness now` : 'nothing going round now');
@@ -229,6 +252,8 @@ const Economy = (() => {
       sr.appendChild(el('p', 'muted small-text', "Armies of farmers march in spring and summer and go home for the harvest, so a long siege needs soldiers paid in coin, and a winter camp kills with cold. The victors lead away captives, mostly women and children, who work for their masters' households and are set free in time (by law in the seventh year); where many are held they may rise and flee home. Ruling houses marry their children to each other's, which makes the two peoples allies; peoples with a common enemy swear to stand together, and the neighbours of a people grown too strong band together in a league against it. Allies send men to defend each other's towns and may come to break a siege. A conquered place keeps its own tongue and gods and resents rule by strangers; its children slowly take up the rulers' ways, but if it rises first it becomes its own people again. Peoples long parted grow tongues of their own. Out on the grasslands herders live in tents, trade with the farmers and raid them, and a horde may make itself master of a weak realm. The climate shifts for decades at a time, and a great realm worn down by failing harvests, hunger, anger, defeat and its own size may fall apart into several."));
       sr.appendChild(el('p', 'muted small-text', "A great ruler grants his places to lords with a share of their fields, and they bring their men to war; a lord who grows strong while his ruler is weak may refuse his dues, and must be broken or let go. Poor and desperate men may take to the woods as outlaws and rob the roads until the ruler's men hunt them down, and where there are laws they are tried first. When a town falls or starves, part of its people flee as refugees to kin and friends nearby, and many go home once it is safe. Once there are temples a prophet may found a new faith in a troubled place; it spreads to its neighbours, along the trade routes and with royal brides, and a ruler whose seat takes it up converts. Two strong faiths in one place come to blows. Salt, amber, dyes and horses come only from certain places and travel far by caravan, and every ruler along the way takes a toll."));
       box.appendChild(sr);
+      const nb = Diplomacy.build(R.diplomacy, { el, table, section });
+      if (nb) box.appendChild(nb);
     }
     const L = p.life;
     if (L) {
@@ -251,12 +276,19 @@ const Economy = (() => {
       sl.appendChild(el('p', 'muted small-text', 'Many babies die before their first birthday and many children before fifteen; once grown, most people live into their fifties or sixties. Mothers nurse for years and seldom conceive while they do, so foragers have children about four years apart and farmers (with porridge and milk to wean on) closer together. About one birth in a hundred kills the mother. Women marry from sixteen and men from eighteen, a bride from another village goes to live in her husband\'s, and the house passes to the widow or the eldest child. Some sicknesses live only by passing from person to person: they die out in a small place once everyone has had them, but never leave a city, where they become sicknesses of childhood. A people that has never met one of them suffers worst when travellers bring it, all falling ill at once.'));
       box.appendChild(sl);
     }
+    if (L && L.young) box.appendChild(growing(L.young));
     if (L && L.sickness) box.appendChild(sickness(L.sickness));
     const s2 = section('Trades', p.market ? 'what each trade earns a day, its savings and mood' : 'average savings and mood');
     s2.appendChild(table(['Trade', 'People', 'Women', 'Earns/day', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.women == null ? '' : `${j.women}%`, j.income ?? '', j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
     s2.appendChild(el('p', 'muted small-text', 'Work is split by sex, as it was almost everywhere: men hunt, mine, fell timber, build, work metal and travel to trade; women gather, pot, spin and weave, and are the midwives and herb healers. New ways move work between them: the plough takes men into the fields, the wheel makes potting a man\'s trade, and physicians and temple priests are mostly men. A mother with a baby stays near home. Children help from six, more each year (berries, kindling, and boys mind the flocks); from thirteen they work beside a parent at the parent\'s trade; the old work on into their sixties, and a grandmother nearby means more small children live.'));
-    if (p.market) s2.appendChild(el('p', 'muted small-text', 'Where there is a market, people choose their trade by what it pays. Young people mostly follow a parent; each day a few of the worst paid move to a trade that pays clearly more. Crafts take apprentices slowly, so skilled work stays scarce and earns more. Builders, priests and healers are paid partly from the town chest, and their numbers are set by the work, the shrines and the sick.'));
+    if (p.market) s2.appendChild(el('p', 'muted small-text', 'Where there is a market, people choose their trade by what it pays. Young people mostly follow a parent; each day a few of the worst paid move to a trade that pays clearly more. Few leave a craft they spent years learning, and few get into one without a master. Builders, priests and healers are paid partly from the town chest, and their numbers are set by the work, the shrines and the sick.'));
     box.appendChild(s2);
+    if (p.crafts && p.crafts.length) {
+      const sc = section('Crafts', 'who has learned a trade, and who is learning');
+      sc.appendChild(table(['Craft', 'Masters', 'Journeymen', 'Self-taught', 'Apprentices', 'Most practised master'], p.crafts.map((k) => [k.job, k.masters, k.journey, k.self, k.app, k.best || '·'])));
+      sc.appendChild(el('p', 'muted small-text', 'These trades take years to learn. A child of twelve to fifteen is bound to a master and serves seven years for food, a bed and the craft; a village with nobody of the trade sends a child away to learn it. Once free they are journeymen, who go home, or travel to work beside other masters, and after some ten years at the craft are masters themselves. Without a teacher it takes twice as long. Masters work faster and their goods last longer. Where coin is used and guilds are known, the masters of a town decide who may join them.'));
+      box.appendChild(sc);
+    }
     const s3 = section('Best-off households');
     s3.appendChild(table(['Name', 'Trade', 'Lives in', 'Savings', 'Mood'], p.richest.map((r) => [r.name, r.job, r.place, r.wealth, r.mood || '·'])));
     box.appendChild(s3);
@@ -292,6 +324,13 @@ const Economy = (() => {
       if (t.infields || t.farming) top.appendChild(el('span', 'muted', [t.infields ? `${t.infields} infield${t.infields > 1 ? 's' : ''} mucked from the byres` : '', t.farming ? `fields in ${t.farming}` : ''].filter(Boolean).join(' · ')));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
       if (t.salty >= 10 || t.saltLost) top.appendChild(el('span', t.salty >= 30 || t.saltLost >= 5 ? 'e-short' : 'muted', `salt in its fields ${t.salty}%${t.barley ? ' · sows barley' : ''}${t.saltLost ? ` · ${t.saltLost} field${t.saltLost > 1 ? 's' : ''} given up to salt` : ''}`));
+      const wa = t.water;
+      if (wa) {
+        const say = [wa.fields ? `${wa.wet} of ${wa.fields} fields watered` : '', wa.canal ? `${wa.canal * 15} paces of ditches${wa.silt >= 60 ? ', choked with mud' : ''}` : '', wa.dam === 'up' ? 'a dam' : wa.dam === 'work' ? 'building a dam' : wa.dam === 'broke' ? 'its dam burst' : '', wa.aqua ? 'an aqueduct' : '', wa.wells ? `${wa.wells} well${wa.wells > 1 ? 's' : ''}` : ''].filter(Boolean);
+        if (say.length) top.appendChild(el('span', 'muted', say.join(' · ')));
+        if (wa.dry) top.appendChild(el('span', 'e-short', 'its wells have run dry'));
+        else if (wa.low) top.appendChild(el('span', 'e-short', 'the river is too low to fill its ditches'));
+      }
       const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
       if (t.woods != null && t.woods < 60) top.appendChild(el('span', t.woods <= 30 ? 'e-short' : 'muted', `${100 - t.woods}% of the woods around it cut${fl ? ` · ${fl}` : ''}`));
       else if (fl) top.appendChild(el('span', 'muted', fl));
@@ -306,7 +345,8 @@ const Economy = (() => {
       if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
       if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
       if (t.castle) top.appendChild(el('span', 'muted', 'a castle: hard to take, and a lord in it is hard to bring to heel'));
-      if (t.guild) top.appendChild(el('span', 'muted', 'its smiths, weavers and potters keep guilds: better goods, few apprentices'));
+      for (const g of t.guilds || []) top.appendChild(el('span', 'muted', `the ${g.who} keep a guild${g.warden ? `, ${g.warden} its warden` : ''}: room for ${g.seats} masters · ${g.box} in its box${g.paid ? ` · keeping ${g.paid} sick, old or widowed` : ''}`));
+      if (t.guild) top.appendChild(el('span', 'muted', 'a guildhall, where every piece is looked over before it is sold'));
       if (t.uni) top.appendChild(el('span', 'muted', 'a university: its scholars learn half as fast again'));
       if (t.monk) top.appendChild(el('span', 'muted', `a monastery nurses the sick${t.gateAlms ? ` and gives ${t.gateAlms} a day at its gate` : ''}`));
       if (t.cathedral != null) top.appendChild(el('span', 'muted', t.cathedral >= 100 ? 'its cathedral is the pride of its people' : `a cathedral is rising: ${t.cathedral}% built`));
@@ -380,7 +420,7 @@ const Economy = (() => {
     }
     s.appendChild(list);
     s.appendChild(el('p', 'muted small-text', 'The harvest comes in as grain, which keeps for years in a dry granary but must be ground before it is eaten: hours at the quern every day in every household, mostly women\'s work, until a water- or windmill nearby grinds it for them. Grain boiled whole when nothing is ground feeds less. Meat, fish, berries and milk rot within days. Ale is brewed from a little grain every day where there are ovens. A place living almost on grain alone raises smaller, sicklier children.'));
-    s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
+    s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Ditches dug from the rivers and lakes water the fields along them, so they grow faster and live through droughts, as long as the river holds enough and the ditches are cleared of mud every year; a dam keeps the spring flood for the summer. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
     box.appendChild(s);
   }
 

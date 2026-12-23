@@ -102,7 +102,7 @@ function renderWarBar(snap) {
   const list = [];
   for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `Battle at ${b[11]}: ${b[9]} against ${b[10]}${b[15] && b[4] >= 2 ? `. ${b[15].replace(/\.$/, '')}` : `, ${STAGE_WORD[b[4]]}`}. Watch` });
   for (const g of snap.sieges || []) if (g[7]) list.push({ x: g[0], y: g[1], text: `Siege of ${g[7]}, day ${g[3]}${g[4] != null ? ': they storm the walls' : `, stores ${Math.round(g[6] * 100)}%`}. Watch` });
-  const AIM = { tin: (n) => `for the tin of ${n}`, land: (n) => `for the land of ${n}`, back: (n) => `to win back ${n}`, tribute: () => 'for tribute', throne: (n) => `for the throne at ${n}`, border: (n) => `over ${n}` };
+  const AIM = { tin: (n) => `for the tin of ${n}`, land: (n) => `for the land of ${n}`, back: (n) => `to win back ${n}`, tribute: () => 'for tribute', throne: (n) => `for the throne at ${n}`, border: (n) => `over ${n}`, aid: () => 'beside a friend' };
   const clanName = (id) => ((snap.clans || [])[id - 1] || {}).name || '?';
   for (const w of snap.wars || []) if (list.length < 3) list.push({ x: w[5], y: w[6], war: true, text: `War: the ${clanName(w[0])} against the ${clanName(w[1])}, ${AIM[w[2]](w[4])}, year ${Math.floor(w[7]) + 1}${w[8] > 0 ? ', going their way' : w[8] < 0 ? ', going badly for them' : ''}. Show` });
   const key = list.map((w) => w.text).join('|');
@@ -305,7 +305,9 @@ async function refreshPerson() {
   if (p.mother || p.father) fam.push(`Parents: ${[p.mother, p.father].filter(Boolean).join(' & ')}`);
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
   if (p.reads != null) fam.push(p.reads ? 'Can read and write' : 'Cannot read');
+  if (p.craft) fam.push(p.craft);
   if (p.raised) fam.push(p.raised);
+  if (p.young) fam.push(...p.young);
   if (p.tends) fam.push(`Nursing ${p.tends}`);
   if (p.pulled) fam.push(`Has seen ${p.pulled} ${p.pulled === 1 ? 'person' : 'people'} through a bad sickness`);
   if (p.dowry) fam.push(p.dowry);
