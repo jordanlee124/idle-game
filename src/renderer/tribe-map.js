@@ -6239,6 +6239,24 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  // ditches, dams and stone channels (how they look: water-works.js). over: what stands over the roads
+  function drawWaterWorks(s, over) {
+    if (s < 3) return;
+    const o = { s, snow: Math.min(1, snowNow * 1.15), view: [cam.x - W / 2 / s, cam.y - H / 2 / s, cam.x + W / 2 / s, cam.y + H / 2 / s] };
+    ctx.save();
+    ctx.translate(sx(0), sy(0));
+    ctx.scale(s, s);
+    for (const st of snap.settlements) {
+      if (!st.water) continue;
+      if (over) WaterWorks.aqueduct(ctx, world, st.id, st.water, o);
+      else {
+        WaterWorks.ditches(ctx, world, st.id, st.water, o);
+        if (st.water.dam) WaterWorks.dam(ctx, world, st.water.dam, o);
+      }
+    }
+    ctx.restore();
+  }
+
   function drawRoads(s, alpha) {
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -10207,6 +10225,7 @@ const TribeMap = (() => {
       if (mid > 0) drawTerritories(s, mid);
       drawWorldEdge(s);
       if (s >= CLOSE * 0.6) ensureFit();
+      drawWaterWorks(s, false);
       drawRoads(s, 1);
       if (!stillMode) {
         drawFlocks(s, t, far);
@@ -10222,6 +10241,7 @@ const TribeMap = (() => {
         drawWays(s, 1 - far, 'town');
       }
       if (far < 1) drawPlans(s, 1 - far);
+      drawWaterWorks(s, true);
       drawBridges(s);
       drawTrails(s);
       if (s >= CLOSE * 0.6) {

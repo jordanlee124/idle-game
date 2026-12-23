@@ -295,7 +295,7 @@ module.exports = (d) => {
     if (!high || !high.pop) return;
     const a = clanOfSt(s, low), b = clanOfSt(s, high);
     if (a === b || (low.waterFeud && s.tick - low.waterFeud < YEAR * 8)) return;
-    low.waterFeud = s.tick;
+    low.waterFeud = high.waterFeud = s.tick;
     tension(s, a, b, 0.12);
     log(s, `The river runs low at ${low.name}, and upstream ${high.name} is turning what is left onto its own fields. The ${a.name} are bitter against the ${b.name} over the water.`, 'war');
   }
@@ -449,7 +449,9 @@ module.exports = (d) => {
     const from = sources(s, st, 26).filter(({ i }) => { const [x, y] = xy(i); return Math.hypot(x - st.x, y - st.y) > R; });
     if (!from.length) return null;
     const homes = builtNear(s, st, 30), hill = elev[Y * w + X];
-    const seen = spread(s, from.filter((q) => q.lvl + 0.03 >= hill), 0.03, 34, (j, x, y) => (isWet(s.tiles[j]) ? 3 : homes.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) ? 6 : 1));
+    // and upstream: higher than the water that runs past the houses
+    const past = sources(s, st, Math.ceil(R)).reduce((m, q) => Math.max(m, q.lvl), 0);
+    const seen = spread(s, from.filter((q) => q.lvl + 0.03 >= hill && q.lvl > past), 0.03, 34, (j, x, y) => (isWet(s.tiles[j]) ? 3 : homes.some((b) => Math.abs(b.x - x) < 2 && Math.abs(b.y - y) < 2) ? 6 : 1));
     let best = -1, bg = Infinity;
     for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) {
       const i = (Y + v) * w + X + u, o = seen.get(i);
@@ -475,7 +477,7 @@ module.exports = (d) => {
   function wellsDry(s, st) {
     const c = clanOfSt(s, st);
     if (wxFor(s, c) !== 'drought') {
-      delete st.wellDry;
+      st.wellDry = undefined;
       return;
     }
     // a stone-lined shaft goes down past the summer's water; a hand-dug hole does not
@@ -507,7 +509,7 @@ module.exports = (d) => {
           any = true;
         }
         if (clanOfSt(s, st).techs.aqueducts && st.pop >= 30 && (st.aqua = planAqueduct(s, st))) st.aqua.n = st.aqua.p.length;
-        if (!st.aqua) delete st.aqua;
+        if (!st.aqua) st.aqua = undefined;
       }
       if (any) share(s);
     }
@@ -521,11 +523,11 @@ module.exports = (d) => {
       if (!lives(st)) {
         // the ditches of a dead place fill and grow over, and its dam gives way
         if (old && spring && st.canals.every((b) => b.silt >= 100)) {
-          delete st.canals;
+          st.canals = undefined;
           bump(s);
         }
         if (st.dam && st.dam.up && spring && hash(st.id, s.tick, 5207) < 0.1) breakDam(s, st);
-        if (st.dam && !st.dam.up) delete st.dam;
+        if (st.dam && !st.dam.up) st.dam = undefined;
         continue;
       }
       if (!digs(s, st)) continue;
@@ -535,7 +537,7 @@ module.exports = (d) => {
       if (worst >= 80 && !st.siltTold) {
         st.siltTold = true;
         if (isMine(c) || st.pop >= 25) log(s, `The ditches of ${st.name} are choked with mud. There have not been hands enough to clear them, and the water no longer reaches the far fields.`, 'farm');
-      } else if (worst < 30) delete st.siltTold;
+      } else if (worst < 30) st.siltTold = undefined;
       // twice a year they walk the land and settle what to dig next
       if ((Math.floor(s.tick / DAY) + st.id) % 2 || st.pop < 12) continue;
       if (!(st.canals || []).some((b) => b.n < b.p.length)) {
@@ -639,7 +641,7 @@ module.exports = (d) => {
       if (++m.work < m.need) return;
       // the ground may have changed while they built
       if (m.pond.some((i) => s.tiles[i] === T.FIELD || isWet(s.tiles[i]) || d.onRoad(s, ...xy(i)) || s.buildings.some((o) => Math.abs(o.x - (i % W())) < 2 && Math.abs(o.y - ((i / W()) | 0)) < 2)) || s.tiles[m.i] !== T.WATER || cutsOff(s, m.pond)) {
-        delete st.dam;
+        st.dam = undefined;
         return;
       }
       const again = !!m.broke;
