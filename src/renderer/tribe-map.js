@@ -2653,7 +2653,10 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // a public building's roof under snow: white on both slopes, the one turned from the light bluer and darker
+  const roofSnowed = (c1, c2) => (civPart ? [snowyHex(c1, 6), snowyHex(c2, -26)] : [c1, c2]);
   function roofPitched(cx, cy, w, hh, c1, c2, mat, seed = 0, ts = 0) {
+    [c1, c2] = roofSnowed(c1, c2);
     // seen from above: two roof halves split along a ridge, the lit one and the shaded one, hipped at the
     // gable ends, with courses of thatch or tiles running along them and a dark ridge
     const e = Math.min(w, hh) * 0.28, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2;
@@ -2936,6 +2939,7 @@ const TribeMap = (() => {
   }
   // a pyramid roof over a rect (a tower or a keep), four faces meeting at a point
   function pyramidRoof(cx, cy, w, hh, c1, c2, mat, seed, s) {
+    [c1, c2] = roofSnowed(c1, c2);
     const x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2, fd = matFade();
     const F = [[[[x0, y0], [x1, y0], [cx, cy]], 0, c1], [[[x0, y0], [x0, y1], [cx, cy]], 3, c1], [[[x1, y0], [x1, y1], [cx, cy]], 1, c2], [[[x0, y1], [x1, y1], [cx, cy]], 2, c2]];
     for (const [P, fall, c] of F) {
@@ -2948,6 +2952,7 @@ const TribeMap = (() => {
   }
   // the roofs of four ranges round a square court: each range pitched, its ridge halfway across
   function courtRoof(cx, cy, w, iw, c1, c2, mat, seed, s) {
+    [c1, c2] = roofSnowed(c1, c2);
     const o = w / 2, i = iw / 2, m = (o + i) / 2, fd = matFade();
     const P = (a) => a.map(([x, y]) => [cx + x, cy + y]);
     const F = [
@@ -2980,30 +2985,17 @@ const TribeMap = (() => {
   function drawCivic(b, cx, cy, s, t) {
     const S = civPart !== 2, L = civPart !== 1;
     if (!S && !CIVIC_LIVE.has(b.kind)) return;
+    if (CivicArt.has(b.kind)) { // civic-art.js: temples, markets and the other places where people gather
+      ctx.save();
+      ctx.translate(cx, cy);
+      CivicArt.paint({ ctx, fine: fine(s), snow: snowNow, style: b.style, h, snowy: snowyHex, matFade, roofFace, ridgeCap, stoneCourses, courtRoof, pyramidRoof, chimney }, b, s);
+      ctx.restore();
+      return;
+    }
     const lw = Math.max(1, s * 0.05);
     const stone = b.style === 'stone', wall = stone ? '#8d8a82' : b.style === 'mud' ? '#c49a66' : '#8b6a3e';
     const shadow = (w, hh) => rect(cx - w / 2 + s * 0.15, cy - hh / 2 + s * 0.18, w, hh, 'rgba(0,0,0,0.3)');
     switch (b.kind) {
-      case 'well': { // a stone ring round dark water, a small roof on posts and a bucket
-        circle(cx + s * 0.12, cy + s * 0.15, s * 0.62, 'rgba(0,0,0,0.3)');
-        circle(cx, cy, s * 0.6, '#8d8a82');
-        circle(cx, cy, s * 0.42, '#2c3a48');
-        circle(cx - s * 0.1, cy - s * 0.1, s * 0.12, 'rgba(160,190,220,0.5)');
-        rect(cx - s * 0.7, cy - s * 0.08, s * 1.4, s * 0.16, '#6e5236');
-        rect(cx + s * 0.18, cy - s * 0.02, s * 0.16, s * 0.22, '#9a7a44');
-        break;
-      }
-      case 'shrine': { // a ring of standing stones around a flat altar
-        circle(cx, cy, s * 0.9, 'rgba(120,110,90,0.35)');
-        for (let k = 0; k < 7; k++) {
-          const a = (k / 7) * Math.PI * 2;
-          const px = cx + Math.cos(a) * s * 0.75, py = cy + Math.sin(a) * s * 0.75;
-          rect(px - s * 0.12 + s * 0.06, py - s * 0.18 + s * 0.08, s * 0.24, s * 0.36, 'rgba(0,0,0,0.3)');
-          rect(px - s * 0.12, py - s * 0.18, s * 0.24, s * 0.36, '#b8b4a8');
-        }
-        rect(cx - s * 0.25, cy - s * 0.15, s * 0.5, s * 0.3, '#9a958a');
-        return;
-      }
       case 'granary': { // round store on stilts, under a cone of thatch
         if (!S) return;
         for (const [dx, dy] of [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]]) rect(cx + dx * s - s * 0.08, cy + dy * s - s * 0.08, s * 0.16, s * 0.16, '#5a4228');
@@ -3098,81 +3090,6 @@ const TribeMap = (() => {
         rect(cx - w * 0.38, cy - hh / 2 - s * 0.5, s * 0.08, s * 0.55, '#5a4228'); // banner pole
         rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5, s * 0.35, s * 0.25, clanColor((snap.settlements[b.settle - 1] || {}).clan));
         if (fine(s)) rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5 + s * 0.2, s * 0.35, s * 0.05, 'rgba(0,0,0,0.26)');
-        return;
-      }
-      case 'temple': { // stone platform with columns and a raised centre
-        const w = s * 2.2;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#c8c2b2');
-        if (fine(s)) {
-          stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.3, b.id, 0.8); // flagstones
-          ctx.fillStyle = 'rgba(0,0,0,0.12)'; // steps down at the front
-          for (let k = 1; k <= 3; k++) ctx.fillRect(cx - w / 2, cy + w / 2 - k * s * 0.07, w, Math.max(1, s * 0.015));
-        }
-        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#e2dccb');
-        if (fine(s)) {
-          stoneCourses(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, s * 0.9, b.id + 5, 0.6);
-          ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-          ctx.lineWidth = Math.max(1, s * 0.04);
-          ctx.strokeRect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6);
-          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
-          ctx.lineWidth = Math.max(0.6, s * 0.015);
-          ctx.beginPath();
-          ctx.moveTo(cx - w * 0.3, cy + w * 0.3);
-          ctx.lineTo(cx - w * 0.3, cy - w * 0.3);
-          ctx.lineTo(cx + w * 0.3, cy - w * 0.3);
-          ctx.stroke();
-        }
-        for (let k = 0; k < 4; k++) {
-          const off = -w * 0.42 + k * w * 0.28, cols = [];
-          for (const yy of [-w * 0.42, w * 0.42]) cols.push([cx + off, cy + yy]);
-          for (const xx of [-w * 0.42, w * 0.42]) cols.push([cx + xx, cy + off]);
-          for (const [x, y] of cols) {
-            if (fine(s)) {
-              circle(x + s * 0.03, y + s * 0.04, s * 0.12, 'rgba(0,0,0,0.26)'); // fluted columns, shaded round
-              circle(x, y, s * 0.13, '#d8d2c2');
-            }
-            circle(x, y, s * 0.1, '#f4efe2');
-          }
-        }
-        circle(cx, cy, s * 0.18, '#d8a84a');
-        if (fine(s)) circle(cx - s * 0.05, cy - s * 0.05, s * 0.07, 'rgba(255,240,190,0.7)');
-        return;
-      }
-      case 'market': { // a cluster of striped awnings
-        const cols = ['#c8463a', '#3a7ac8', '#d8b03a', '#4aa06a'];
-        for (let k = 0; k < 4; k++) {
-          const dx = (k % 2 ? 0.5 : -0.5) * s, dy = (k < 2 ? -0.5 : 0.5) * s;
-          rect(cx + dx - s * 0.4 + s * 0.1, cy + dy - s * 0.35 + s * 0.12, s * 0.8, s * 0.7, 'rgba(0,0,0,0.25)');
-          rect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7, cols[(k + b.id) % 4]);
-          if (fine(s)) {
-            // the canvas in stripes, sagging between its poles (shaded towards the edges), its hem scalloped
-            ctx.fillStyle = 'rgba(250,244,230,0.5)';
-            for (let j = 0; j < 4; j++) ctx.fillRect(cx + dx - s * 0.4 + (j * 2 + 1) * s * 0.1, cy + dy - s * 0.35, s * 0.1, s * 0.7);
-            const g = ctx.createLinearGradient(0, cy + dy - s * 0.35, 0, cy + dy + s * 0.35);
-            g.addColorStop(0, 'rgba(255,255,255,0.18)');
-            g.addColorStop(0.5, 'rgba(0,0,0,0.04)');
-            g.addColorStop(1, 'rgba(0,0,0,0.22)');
-            ctx.fillStyle = g;
-            ctx.fillRect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7);
-            ctx.fillStyle = cols[(k + b.id) % 4];
-            for (let j = 0; j < 8; j++) {
-              ctx.beginPath();
-              ctx.arc(cx + dx - s * 0.35 + j * s * 0.1, cy + dy + s * 0.35, s * 0.05, 0, Math.PI);
-              ctx.fill();
-            }
-          }
-          rect(cx + dx - s * 0.4, cy + dy - s * 0.05, s * 0.8, s * 0.1, '#f4efe2');
-        }
-        if (fine(s)) {
-          // baskets and crates of goods set out between the stalls
-          const G = ['#c8462e', '#d8b03a', '#6a8a3a', '#b88a5a', '#8a4a8a'];
-          for (let k = 0; k < 6; k++) {
-            const a = h(b.id, 520 + k) * Math.PI * 2, d = s * (0.1 + h(b.id, 530 + k) * 0.12), x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
-            circle(x, y, s * 0.075, '#7a5a34');
-            circle(x, y, s * 0.055, G[(b.id + k) % 5]);
-          }
-        }
         return;
       }
       case 'mill': { // mill house with a turning water wheel at its side
@@ -3288,18 +3205,6 @@ const TribeMap = (() => {
         }
         return;
       }
-      case 'tomb': { // a prophet's tomb: a small white domed shrine with a dark doorway
-        shadow(s * 1.3, s * 1.3);
-        rect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3, '#e2dccb');
-        circle(cx, cy - s * 0.05, s * 0.52, '#f2ede0');
-        circle(cx - s * 0.12, cy - s * 0.17, s * 0.22, '#fbf8ef');
-        circle(cx, cy - s * 0.05, s * 0.1, '#c8a84a');
-        rect(cx - s * 0.16, cy + s * 0.36, s * 0.32, s * 0.29, '#4a3a2a');
-        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3);
-        return;
-      }
       case 'memorial': // a cairn, post, stone, statue or column for something that happened (culture-art.js)
         if (b.mem) CultureArt.monument(ctx, b.mem, cx, cy, s, b.id);
         return;
@@ -3346,41 +3251,12 @@ const TribeMap = (() => {
         rect(cx - s * 0.26, cy - s * 0.1, s * 0.52, s * 0.2, '#8f8a7e');
         return;
       }
-      case 'monastery': { // a cloister round a green garth, the church along one side, a bell tower
-        const w = s * 2.4;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#b8ae98');
-        if (fine(s)) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.1, b.id, 0.7);
-        rect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52, '#6f8f48');
-        if (fine(s)) {
-          // the cloister walk round the garth, its arcade of pillars, paths crossing the grass to the well
-          ctx.strokeStyle = 'rgba(0,0,0,0.2)';
-          ctx.lineWidth = Math.max(1, s * 0.05);
-          ctx.strokeRect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52);
-          ctx.fillStyle = 'rgba(220,210,180,0.75)';
-          ctx.fillRect(cx - s * 0.04, cy - w * 0.18, s * 0.08, w * 0.52);
-          ctx.fillRect(cx - w * 0.3, cy + w * 0.08 - s * 0.04, w * 0.6, s * 0.08);
-          ctx.fillStyle = '#e2dccb';
-          for (let k = 0; k <= 8; k++) for (const [x, y] of [[cx - w * 0.3 + (k * w * 0.6) / 8, cy - w * 0.18], [cx - w * 0.3 + (k * w * 0.6) / 8, cy + w * 0.34]]) ctx.fillRect(x - s * 0.03, y - s * 0.03, s * 0.06, s * 0.06);
-          for (let k = 0; k <= 7; k++) for (const x of [cx - w * 0.3, cx + w * 0.3]) ctx.fillRect(x - s * 0.03, cy - w * 0.18 + (k * w * 0.52) / 7 - s * 0.03, s * 0.06, s * 0.06);
-        }
-        circle(cx, cy + w * 0.08, s * 0.14, '#8d8a82');
-        if (fine(s)) circle(cx, cy + w * 0.08, s * 0.08, '#2a3a48');
-        roofPitched(cx, cy - w * 0.36, w * 0.98, w * 0.26, '#8a5a3c', '#6a4430', 'tile', b.id, s);
-        rect(cx + w * 0.34, cy - w * 0.5, w * 0.16, w * 0.2, '#9c968b');
-        if (fine(s)) pyramidRoof(cx + w * 0.42, cy - w * 0.4, w * 0.16, w * 0.2, '#7a7e86', '#5a5e66', 'slate', b.id + 9, s);
-        circle(cx + w * 0.42, cy - w * 0.4, s * 0.08, '#d8a84a');
-        ctx.strokeStyle = 'rgba(0,0,0,0.3)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-        return;
-      }
       case 'castle': { // a curtain wall with round towers at the corners, a square keep, the ruler's banner
         const w = s * 2.6, tw = s * 0.34, fs = fine(s);
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#8d8a82');
         if (fs) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 0.9, b.id);
-        rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, '#a49c88'); // the bailey
+        rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, snowyHex('#a49c88', -8)); // the bailey
         if (fs) {
           // the bailey trodden to bare earth and gravel, the wall-walk's inner edge in shadow, lean-to sheds against the wall
           for (let k = 0; k < 40; k++) circle(cx + (h(b.id, 600 + k) - 0.5) * (w - s * 0.5), cy + (h(b.id, 650 + k) - 0.5) * (w - s * 0.5), s * (0.015 + h(b.id, 700 + k) * 0.03), k % 2 ? 'rgba(90,80,64,0.35)' : 'rgba(220,210,190,0.35)');
@@ -3396,7 +3272,7 @@ const TribeMap = (() => {
         }
         for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
           circle(cx + ex * w * 0.5 + s * 0.06, cy + ey * w * 0.5 + s * 0.08, tw, 'rgba(0,0,0,0.3)');
-          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, '#9c968b');
+          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, snowyHex('#9c968b', 0));
           if (fs) {
             domeBricks(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, b.id + ex * 3 + ey, s, true);
             coneThatch(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.8, b.id + ex * 5 + ey, s, 'slate');
@@ -3426,144 +3302,6 @@ const TribeMap = (() => {
         }
         rect(cx - s * 0.03, cy - s * 1.05, s * 0.06, s * 0.6, '#3a2a1a');
         rect(cx + s * 0.03, cy - s * 1.05, s * 0.42, s * 0.26, clanColor((snap.settlements[b.settle - 1] || {}).clan));
-        return;
-      }
-      case 'guildhall': { // a tall timber-framed hall with the guild's sign hung out
-        const w = s * 2.2, hh = s * 1.45;
-        shadow(w, hh);
-        rect(cx - w / 2, cy - hh / 2, w, hh, '#e4d8b8');
-        ctx.strokeStyle = '#4a3420';
-        ctx.lineWidth = Math.max(1, s * 0.07);
-        ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
-        for (let k = 1; k < 5; k++) {
-          ctx.beginPath();
-          ctx.moveTo(cx - w / 2 + (k * w) / 5, cy - hh / 2);
-          ctx.lineTo(cx - w / 2 + (k * w) / 5, cy + hh / 2);
-          ctx.stroke();
-        }
-        if (fine(s)) {
-          // braces across the panels and leaded windows in the jettied front showing under the eaves
-          ctx.lineWidth = Math.max(1, s * 0.045);
-          ctx.beginPath();
-          for (let k = 0; k < 5; k++) {
-            const x0 = cx - w / 2 + (k * w) / 5, y0 = cy + hh * 0.23, sg = k % 2 ? 1 : -1;
-            ctx.moveTo(x0 + (sg > 0 ? 0 : w / 5), y0);
-            ctx.lineTo(x0 + (sg > 0 ? w / 5 : 0), cy + hh / 2);
-          }
-          ctx.stroke();
-          for (let k = 0; k < 5; k++) {
-            const x0 = cx - w / 2 + ((k + 0.5) * w) / 5;
-            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.12, '#2a3038');
-            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.025, 'rgba(200,220,240,0.4)');
-            rect(x0 - s * 0.005, cy + hh * 0.3, s * 0.01, s * 0.12, '#4a3420');
-          }
-        }
-        roofPitched(cx, cy - hh * 0.12, w * 0.96, hh * 0.7, '#7a3a2a', '#5a2a1e', 'tile', b.id, s);
-        if (fine(s)) chimney(cx - w * 0.3, cy - hh * 0.12, s * 0.2, true, s);
-        rect(cx + w * 0.5, cy + hh * 0.1, s * 0.3, s * 0.06, '#3a2a1a');
-        circle(cx + w * 0.5 + s * 0.26, cy + hh * 0.1 + s * 0.2, s * 0.15, '#d8a84a');
-        return;
-      }
-      case 'university': { // a stone quadrangle under slate, a lawn with crossing paths, a gate tower
-        const w = s * 2.6, fs = fine(s);
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#a8956e');
-        if (fs) courtRoof(cx, cy, w, w * 0.6, '#9a907e', '#7a7060', 'slate', b.id, s);
-        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#7a9a4a');
-        if (fs) {
-          ctx.fillStyle = 'rgba(40,60,20,0.2)'; // the lawn mown in stripes
-          for (let k = 0; k < 6; k += 2) ctx.fillRect(cx - w * 0.3 + (k * w * 0.6) / 6, cy - w * 0.3, (w * 0.6) / 6, w * 0.6);
-        }
-        ctx.strokeStyle = 'rgba(240,232,210,0.7)';
-        ctx.lineWidth = Math.max(1, s * 0.06);
-        ctx.beginPath();
-        ctx.moveTo(cx - w * 0.3, cy);
-        ctx.lineTo(cx + w * 0.3, cy);
-        ctx.moveTo(cx, cy - w * 0.3);
-        ctx.lineTo(cx, cy + w * 0.3);
-        ctx.stroke();
-        rect(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, '#8a7650');
-        if (fs) {
-          stoneCourses(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, s * 0.7, b.id + 1);
-          ctx.fillStyle = '#6a5a3a'; // the gate tower's battlements
-          for (let k = 0; k < 4; k++) for (const yy of [-0.5, 0.1]) ctx.fillRect(cx - s * 0.3 + k * s * 0.18, cy + w / 2 + yy * s, s * 0.08, s * 0.06);
-        }
-        circle(cx, cy + w / 2 - s * 0.18, s * 0.16, '#3a2a1a');
-        for (const ex of [-1, 1]) {
-          circle(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, '#6a5a3a');
-          if (fs) coneThatch(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, b.id + ex, s, 'slate');
-        }
-        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-        return;
-      }
-      case 'cathedral': { // a cross of nave and transepts under grey lead, a great tower and a rose window
-        const L = s * 2.9, nw = s * 0.95, tl = s * 2.0, fs = fine(s);
-        rect(cx - L / 2 + s * 0.15, cy - nw / 2 + s * 0.18, L, nw, 'rgba(0,0,0,0.3)');
-        rect(cx + s * 0.15 - nw / 2 + s * 0.15, cy - tl / 2 + s * 0.18, nw, tl, 'rgba(0,0,0,0.3)');
-        rect(cx - L / 2, cy - nw / 2, L, nw, '#c8c2b2');
-        rect(cx + s * 0.15 - nw / 2, cy - tl / 2, nw, tl, '#c8c2b2');
-        if (fs) {
-          // buttresses standing out along the nave walls between the windows
-          for (let k = 1; k < 9; k++) {
-            const x = cx - L / 2 + (k * L) / 9;
-            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
-            for (const sg of [-1, 1]) rect(x - s * 0.05 + s * 0.03, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0) + s * 0.04, s * 0.1, s * 0.12, 'rgba(0,0,0,0.26)');
-          }
-          ctx.fillStyle = '#b0aa9a';
-          for (let k = 1; k < 9; k++) {
-            const x = cx - L / 2 + (k * L) / 9;
-            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
-            for (const sg of [-1, 1]) ctx.fillRect(x - s * 0.05, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0), s * 0.1, s * 0.12);
-          }
-        }
-        roofPitched(cx, cy, L * 0.98, nw * 0.9, '#7f8a92', '#5f6a72', 'lead', b.id, s);
-        roofPitched(cx + s * 0.15, cy, nw * 0.9, tl * 0.98, '#7f8a92', '#5f6a72', 'lead', b.id + 1, s);
-        circle(cx + L / 2 - s * 0.08, cy, nw * 0.46, '#b8b2a2'); // the round east end
-        if (fs) coneThatch(cx + L / 2 - s * 0.08, cy, nw * 0.4, b.id + 2, s, 'lead');
-        rect(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, '#b0aa9a'); // the west tower
-        if (fs) {
-          stoneCourses(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, s * 0.7, b.id + 3);
-          ctx.fillStyle = '#9a9484'; // pinnacles at its corners
-          for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) ctx.fillRect(cx - L / 2 + s * 0.2 + ex * s * 0.4 - s * 0.07 - (ex > 0 ? s * 0.0 : 0), cy + ey * s * 0.5 - s * 0.07, s * 0.14, s * 0.14);
-        }
-        circle(cx - L / 2 + s * 0.2, cy, s * 0.26, '#8d8a82');
-        if (fs) coneThatch(cx - L / 2 + s * 0.2, cy, s * 0.26, b.id + 4, s, 'slate');
-        circle(cx - L / 2 + s * 0.2, cy, s * 0.1, '#d8a84a');
-        circle(cx - L / 2 + s * 0.68, cy, s * 0.16, 'rgba(120,150,210,0.8)'); // the rose window
-        if (fs) {
-          ctx.strokeStyle = 'rgba(70,62,52,0.8)'; // its tracery
-          ctx.lineWidth = Math.max(0.6, s * 0.015);
-          ctx.beginPath();
-          for (let k = 0; k < 8; k++) {
-            const a = (k / 8) * Math.PI * 2;
-            ctx.moveTo(cx - L / 2 + s * 0.68, cy);
-            ctx.lineTo(cx - L / 2 + s * 0.68 + Math.cos(a) * s * 0.16, cy + Math.sin(a) * s * 0.16);
-          }
-          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.16, cy);
-          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.16, 0, Math.PI * 2);
-          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.07, cy);
-          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.07, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        return;
-      }
-      case 'school': { // courtyard building, its ranges under tiles round a yard with a tree
-        const w = s * 2;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#8a4a36');
-        if (fine(s)) courtRoof(cx, cy, w, w * 0.56, '#a0543c', '#7a3a2a', 'tile', b.id, s);
-        rect(cx - w * 0.28, cy - w * 0.28, w * 0.56, w * 0.56, '#7a9a4a'); // yard
-        circle(cx, cy, s * 0.2, '#5a7a3a');
-        if (fine(s)) {
-          circle(cx - s * 0.06, cy - s * 0.06, s * 0.12, '#6e9048');
-          doorStep(cx - s * 0.12, cy + w / 2 + s * 0.01, s * 0.24, s);
-          rect(cx - s * 0.12, cy + w / 2 - s * 0.1, s * 0.24, s * 0.12, '#3a2a1a');
-        }
-        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
         return;
       }
     }
@@ -3618,7 +3356,7 @@ const TribeMap = (() => {
   // half width, half depth and the shift of the drawn middle (all in tiles) of each public building
   const CIVIC_BOX = {
     well: [0.7, 0.62, 0, 0], shrine: [0.93, 0.93, 0, 0], granary: [0.76, 0.76, 0, 0], kiln: [0.7, 0.7, 0, 0],
-    forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [0.9, 0.85, 0, 0],
+    forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [1.08, 1.0, 0, 0],
     mill: [1.175, 0.68, 0.225, 0], school: [1.0, 1.0, 0, 0],
     windmill: [0.7, 0.7, 0, 0], monastery: [1.3, 1.3, 0, 0], castle: [1.4, 1.4, 0, 0], guildhall: [1.15, 0.8, 0, 0], university: [1.35, 1.35, 0, 0], cathedral: [1.45, 1.05, 0, 0],
   };
@@ -4436,17 +4174,16 @@ const TribeMap = (() => {
     return `rgb(${[0, 1, 2].map((j) => Math.round(mix(a[j], [222, 228, 236][j] + lift, k))).join(',')})`;
   }
   function roofSnow(b, cx, cy, s) {
-    if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
+    if (snowNow <= 0.02 || (b.kind !== 'hut' && b.kind !== 'granary' && b.kind !== 'kiln')) return; // the other roofs whiten as they are drawn
     ctx.save();
     ctx.globalAlpha = Math.min(0.9, snowNow * 1.05);
     ctx.fillStyle = '#eef2f7';
-    const r = s * (b.kind === 'hut' ? 0.6 : b.kind === 'hall' ? 0.9 : 0.65);
+    const r = s * (b.kind === 'hut' ? 0.6 : 0.65);
     if (b.kind === 'hut' && b.style === 'hide' || b.kind === 'granary' || b.kind === 'kiln') {
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
-    } else if (b.kind === 'hall') ctx.fillRect(cx - r * 1.3, cy - r * 0.65, r * 2.6, r * 1.3);
-    else ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    } else ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     ctx.restore();
   }
 
@@ -5212,7 +4949,8 @@ const TribeMap = (() => {
         m.translate(cx, cy);
         m.rotate(f.r);
         m.translate(ox, oy);
-        const k = f.k, round = b.kind === 'granary' || b.kind === 'kiln' || b.kind === 'shrine' || b.kind === 'well' || b.kind === 'windmill';
+        const k = f.k, round = b.kind === 'granary' || b.kind === 'kiln' || b.kind === 'windmill';
+        if (CivicArt.mask(m, b, s * k, MASK_H)) return m.restore();
         m.beginPath();
         if (round) m.arc(0, 0, Math.min(hx, hy) * 0.85 * k, 0, Math.PI * 2);
         else m.rect(-hx * 0.85 * k, -hy * 0.85 * k, hx * 1.7 * k, hy * 1.7 * k);
@@ -5779,6 +5517,7 @@ const TribeMap = (() => {
     glowSprites.set(c, g);
     return g;
   }
+  const NO_LAMP = new Set(['well', 'granary', 'barrow', 'mound', 'henge', 'memorial', 'spring']); // nobody lives or works there by night
   function paintLights(s, dark) {
     const k = lightCanvas.width / W;
     lctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5801,7 +5540,7 @@ const TribeMap = (() => {
       glow(sx(st.x), sy(st.y), s * 6.5 * f, '255,146,60', 0.75);
     }
     for (const b of snap.buildings) {
-      if (!b.built) continue;
+      if (!b.built || NO_LAMP.has(b.kind)) continue;
       // the lamps and hearths inside flicker, each house in its own time, and a small warm light spills from the door
       const ph = b.x * 7.3 + b.y * 3.1, f = 0.9 + 0.1 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7);
       const px = sx(b.x + 0.5), py = sy(b.y + 0.5) + s * 0.4;
