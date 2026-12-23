@@ -35,7 +35,7 @@ uniform sampler2D uMat;     // one texel a tile: how much of the ground is r gra
 uniform sampler2D uDetail;  // tiling close-up relief, four tiles a repeat: r grass blades, g earth clods, b sand grain
 uniform sampler2D uSnowD;   // tiling snow, five tiles a repeat: r soft drifts, g sparkle
 uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
-uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
+uniform sampler2D uLight;   // firelight and lit doorways, half the screen's size
 uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
 uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
@@ -129,7 +129,7 @@ uniform sampler2D uTexture; // the 2D map picture
 uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
 uniform sampler2D uLand;    // one texel a tile: r the lie of the land (hills), g grass or crops, b crops
 uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
-uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
+uniform sampler2D uLight;   // firelight and lit doorways, half the screen's size
 uniform vec4 uCam;   // camera x, y (tiles), pixels a tile, time (s)
 uniform vec4 uView;  // view width, height (css px), world width, height (tiles)
 uniform vec4 uMood;  // dark (0 day .. 1 night), golden-hour warmth, cloud shadow strength, water motion
@@ -149,6 +149,7 @@ float fbm(vec2 p) {
   return v;
 }
 
+` + DayLight.glsl + `
 // the scene lit: the shadows of clouds, the low sun's colour across the sky, the night with its moon and firelight.
 // sc is the scene (alpha: 1 less the light it gives off, such as the moon's glints on water)
 vec3 litScene(vec4 sc, vec2 uv, float clouds) {
@@ -167,38 +168,44 @@ vec3 litScene(vec4 sc, vec2 uv, float clouds) {
     col *= 1.0 - 0.2 * sh;
   }
 
-  // golden hour: warm light raking across at dawn and dusk, warmest on the sun's side of the sky and cooler away
-  // from it, with the shadows a little lifted (softer contrast in the low light)
-  float w = uMood.y;
+  // golden hour: the low sun rakes across, strongest on its own side of the view, with the shadows a little lifted;
+  // away from it the land already lies in the cool light of the sky
+  float w = uGlow.a;
   if (w > 0.0) {
-    float toward = smoothstep(-0.75, 0.75, dot(d, uSun.xy));
-    col = mix(col, col * vec3(1.16, 0.98, 0.78), w * (0.3 + 0.55 * toward));
-    col = mix(col, col * vec3(0.93, 0.95, 1.05), w * 0.3 * (1.0 - toward));
-    col += vec3(0.15, 0.07, 0.015) * w * toward * toward * 0.25;
-    col = mix(col, col * 0.95 + vec3(0.04, 0.03, 0.02), w * 0.4);
+    float toward = smoothstep(-0.8, 0.8, dot(d, normalize(uSun.xy + 1e-4)));
+    float g = dot(col, vec3(0.299, 0.587, 0.114));
+    col = mix(col, col * uGlow.rgb * 1.16, w * toward * 0.62);
+    col = mix(col, mix(col, vec3(g), 0.2) * vec3(0.86, 0.9, 1.08), w * 0.55 * (1.0 - toward));
+    col += uGlow.rgb * uGlow.rgb * vec3(0.16, 0.12, 0.1) * w * toward * toward * 0.25;
+    col /= 1.0 + max(max(col.r, max(col.g, col.b)) - 0.8, 0.0); // (pale sand keeps its colour)
   }
 
-  // night: the land falls to a cool, dim blue under the moon, which shows the lie of the land from its side of the
-  // sky; firelight and doorways light what is near them in their own colour
-  if (dark > 0.0) {
-    vec3 L = texture(uLight, uv).rgb;
+  // evening and night: the land takes the colour of the sky, down to a cool, dim blue under the moon, which shows the
+  // lie of the land from its side of the sky; fires and lit doorways light what is near them in their own colour
+  if (dark > 0.0 || uSky.r != 1.0) {
+    vec3 L = dark > 0.0 ? fireAt(uv, s) : vec3(0.0);
     float moon = 1.0;
-    if (uMoon.z > 0.0) {
+    if (dark > 0.0) {
       vec2 wuv = world / uView.zw, e = 1.5 / uView.zw; // a wide step: the lie of the land, not every bump
       float hl = texture(uLand, wuv - vec2(e.x, 0.0)).r, hr = texture(uLand, wuv + vec2(e.x, 0.0)).r;
       float hu = texture(uLand, wuv - vec2(0.0, e.y)).r, hd = texture(uLand, wuv + vec2(0.0, e.y)).r;
       vec3 n = normalize(vec3((hl - hr) * 1.6, (hu - hd) * 1.6, 1.0));
       vec3 Lm = normalize(vec3(uMoon.xy, 0.5));
       moon = mix(1.0, clamp(dot(n, Lm) / Lm.z, 0.92, 1.08), uMoon.z) * (1.0 + dot(d, uMoon.xy) * 0.16 * uMoon.z);
-      // what the fire doesn't reach loses some of its colour in the moonlight
+      // what the fire doesn't reach loses some of its colour in the dark
       float unlit = 1.0 - clamp(dot(L, vec3(0.33)) * 3.0, 0.0, 1.0);
       float g = dot(col, vec3(0.299, 0.587, 0.114));
-      col = mix(col, g * vec3(0.92, 1.0, 1.12), 0.3 * dark * unlit * uMoon.z);
+      col = mix(col, g * vec3(0.92, 1.0, 1.12), 0.36 * dark * unlit);
     }
-    vec3 amb = mix(vec3(1.0), vec3(0.17, 0.21, 0.38) * uMood2.y * (1.0 + 0.2 * uMoon.z) * moon, dark);
-    vec3 lit = col * (amb + L * dark * 1.35) + L * L * dark * 0.06;
+    vec3 amb = uSky.rgb * mix(1.0, uMood2.y * (0.88 + 0.5 * uSky.a) * moon, dark);
+    // snow gives back so much light that the same night would look like day, and a fire on it burnt out
+    float snowy = uMood2.w * dark;
+    amb *= mix(vec3(1.0), vec3(0.6, 0.58, 0.5), snowy);
+    L *= mix(vec3(1.0), vec3(0.62, 0.5, 0.34), snowy);
+    vec3 lit = col * (amb + L * dark * 1.3) + L * L * dark * 0.05;
     // roll off the brightest firelit parts instead of burning them out
-    col = lit / (1.0 + max(lit - 0.75, 0.0) * 1.2);
+    // (all three colours alike, so fire on snow stays gold)
+    col = lit / (1.0 + max(max(lit.r, max(lit.g, lit.b)) - 0.72, 0.0) * 0.9);
   }
   // light the scene gives off itself
   col += vec3(0.78, 0.86, 1.0) * (1.0 - sc.a) * 0.8;
@@ -216,6 +223,20 @@ void main() {
   // the glow of bright light in the air about it: fires and lit doors by night, glints and the low sun by day
   vec3 b = texture(uBloom, vUV).rgb + texture(uBloom2, vUV).rgb * 0.8;
   col += b * uMoon.w * (1.0 - min(col, 1.0) * 0.6);
+
+  // water gives back the sky: gold and rose while the sun is low, and broken streaks of any fire near the bank
+  if (uGlow.a + uMood.x > 0.0) {
+    vec2 world = uCam.xy + (vUV * uView.xy - uView.xy * 0.5) / uCam.z;
+    vec3 wf = texture(uWater, world / uView.zw).rgb;
+    float water = smoothstep(0.4, 0.7, wf.r) * (1.0 - smoothstep(0.02, 0.12, texture(uMask, vUV).a));
+    if (water > 0.0) {
+      float t = uCam.w, near = clamp((uCam.z - 5.0) / 9.0, 0.0, 1.0);
+      float rip = noise(vec2(world.x * 1.1 + t * 0.12, world.y * 3.4 - t * 0.3)) * 0.6 + noise(vec2(world.x * 2.6 - t * 0.2, world.y * 7.5 + t * 0.4)) * 0.4;
+      float d = dot((vUV - 0.5) * vec2(uView.x / uView.y, 1.0), normalize(uSun.xy + 1e-4));
+      col += uGlow.rgb * uGlow.a * water * (0.11 + 0.15 * smoothstep(0.35, 0.95, rip) * near) * (0.45 + 0.55 * smoothstep(-0.8, 0.8, d));
+      col += texture(uLight, vUV).rgb * uMood.x * water * smoothstep(0.5, 0.78, rip) * 0.55 * near;
+    }
+  }
 
   // rain, snow, fog, wet ground and lightning (weather-gl.js)
   col = weatherOver(col, texture(uTexture, vUV).rgb, vUV);
@@ -247,7 +268,7 @@ void main() {
   vec3 br = c * f;
   // firelight scatters in the night air a little of itself
   vec3 L = texture(uLight, vUV).rgb;
-  br += L * L * dark * 0.22;
+  br += L * L * dark * 0.16;
   finalColor = vec4(br, 1.0);
 }`;
 
@@ -268,7 +289,7 @@ void main() {
 
   let landTex = null, landCanvas = null, objTex = null, sceneRT = null, scene = null, groundMesh = null, postMesh = null, groundShader = null, postShader = null, mood = null;
   let bloomRT = [], bloomMesh = [], bloomDir = [], brightMesh = null;
-  let maskTex = null;
+  let maskTex = null, fireRT = null, fireMesh = null, fireU = null, skyU = null;
   let woodsTex = null, atlasTex = null, cellTex = [], crownPC = null, canopyRT = null, canopyMesh = null, shadowPC = null, objSprite = null, shadeRT = [], shadeMesh = null, shadeBlur = [], trees = [];
   let matTex = null, matCanvas = null, detailTex = null, snowTex = null;
 
@@ -853,7 +874,12 @@ void main() {
       // the glow: the bright parts of the lit scene at a quarter size, blurred across, then down (and on into an
       // eighth size for a wider halo); [0] and [1] a quarter of the screen, [2] and [3] an eighth
       for (let k = 0; k < 4; k++) bloomRT.push(P.RenderTexture.create({ width: 2, height: 2, resolution: 1 }));
-      brightMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: brightFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, uLand: landTex.source, mood } }) });
+      // the light of the fires and lamps, with the shadows of what stands in its way (day-light.js)
+      fireRT = P.RenderTexture.create({ width: 2, height: 2, resolution: 1 });
+      fireU = new P.UniformGroup({ uFireN: { value: new Float32Array(4), type: 'vec4<f32>' }, uFires: { value: new Float32Array(4 * DayLight.MAX_FIRES), type: 'vec4<f32>', size: DayLight.MAX_FIRES } });
+      skyU = new P.UniformGroup({ uSky: { value: new Float32Array([1, 1, 1, 0]), type: 'vec4<f32>' }, uGlow: { value: new Float32Array(4), type: 'vec4<f32>' } });
+      fireMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: DayLight.fireFrag }, resources: { uLamps: lightTex.source, uMask: maskTex.source, mood, fireU } }) });
+      brightMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: brightFrag }, resources: { uTexture: sceneRT.source, uLight: fireRT.source, uMask: maskTex.source, uLand: landTex.source, mood, skyU } }) });
       // [0] -> [1] across, [1] -> [0] down, [0] -> [2] across (shrinking), [2] -> [3] down
       for (const src of [0, 1, 0, 2]) {
         const dir = new P.UniformGroup({ uDir: { value: new Float32Array(4), type: 'vec4<f32>' } });
@@ -861,7 +887,7 @@ void main() {
         bloomMesh.push(new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: blurFrag }, resources: { uTexture: bloomRT[src].source, dir } }) }));
       }
       // then the light and the grade over the whole scene, and the glow added
-      postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: lightTex.source, uLand: landTex.source, uWater: waterTex.source, uMat: matTex.source, uMask: maskTex.source, uCrown: canopyRT.source, uBloom: bloomRT[0].source, uBloom2: bloomRT[3].source, mood } });
+      postShader = P.Shader.from({ gl: { vertex, fragment: postFrag }, resources: { uTexture: sceneRT.source, uLight: fireRT.source, uLand: landTex.source, uWater: waterTex.source, uMat: matTex.source, uMask: maskTex.source, uCrown: canopyRT.source, uBloom: bloomRT[0].source, uBloom2: bloomRT[3].source, mood, skyU } });
       postMesh = new P.Mesh({ geometry: quad(), shader: postShader });
       app.stage.addChild(postMesh, weather.airPC, weather.glowPC); // rain, snow and sparks over the lit scene
       ok = true;
@@ -1043,6 +1069,8 @@ void main() {
         for (const t of shadeRT) t.resize(o.W, o.H, 1); // as fine as the height mask; finer would only cost more
         const qw = Math.max(1, Math.ceil(o.W / 4)), qh = Math.max(1, Math.ceil(o.H / 4));
         const ew = Math.max(1, Math.ceil(o.W / 8)), eh = Math.max(1, Math.ceil(o.H / 8));
+        fireRT.resize(Math.max(1, Math.ceil(o.W / 2)), Math.max(1, Math.ceil(o.H / 2)), 1);
+        fireMesh.scale.set(Math.max(1, Math.ceil(o.W / 2)), Math.max(1, Math.ceil(o.H / 2)));
         bloomRT[0].resize(qw, qh, 1);
         bloomRT[1].resize(qw, qh, 1);
         bloomRT[2].resize(ew, eh, 1);
@@ -1144,15 +1172,22 @@ void main() {
       u.uSun[0] = o.light[0];
       u.uSun[1] = o.light[1];
       u.uSun[2] = o.light[2];
-      // by night the sun's shading gives way to the moon's (from the upper right of the view), and the glow grows
+      // by night the sun's shading gives way to the moon's, and the glow grows
       u.uSun[3] = o.light[3] * (1 - 0.7 * o.dark);
       u.uShade[0] = o.sun[0];
       u.uShade[1] = o.sun[1];
       u.uShade[2] = o.maskCanvas ? o.shadowA * (o.close ? 1 : 0.8) : 0;
       u.uShade[3] = 0.16 * (1 - o.dark);
-      u.uMoon[0] = 0.62;
-      u.uMoon[1] = -0.5;
-      u.uMoon[2] = o.dark;
+      u.uMoon[0] = o.moon.x;
+      u.uMoon[1] = o.moon.y;
+      u.uMoon[2] = o.dark * (0.25 + 0.75 * o.moon.full);
+      for (let k = 0; k < 3; k++) {
+        skyU.uniforms.uSky[k] = o.sky[k];
+        skyU.uniforms.uGlow[k] = o.glow[k];
+      }
+      skyU.uniforms.uSky[3] = o.moon.full;
+      skyU.uniforms.uGlow[3] = o.warm;
+      skyU.update();
       u.uMoon[3] = (0.16 * (1 - o.dark) + 0.6 * o.dark) * (1 - 0.55 * (o.winter || 0)) + 0.18 * o.warm;
       if (!!o.under !== picsOn) {
         picsOn = !!o.under;
@@ -1167,6 +1202,12 @@ void main() {
         app.renderer.render({ container: shadeBlur[1], target: shadeRT[0], clear: true });
       }
       app.renderer.render({ container: scene, target: sceneRT, clear: true });
+      if (o.dark > 0) {
+        fireU.uniforms.uFireN[0] = o.fireN;
+        fireU.uniforms.uFires.set(o.fires);
+        fireU.update();
+        app.renderer.render({ container: fireMesh, target: fireRT, clear: true });
+      }
       app.renderer.render({ container: brightMesh, target: bloomRT[0], clear: true });
       app.renderer.render({ container: bloomMesh[0], target: bloomRT[1], clear: true });
       app.renderer.render({ container: bloomMesh[1], target: bloomRT[0], clear: true });

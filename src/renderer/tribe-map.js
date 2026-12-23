@@ -1663,8 +1663,8 @@ const TribeMap = (() => {
     if (uiCanvas) {
       uiCanvas.width = objCanvas.width = canvas.width;
       uiCanvas.height = objCanvas.height = canvas.height;
-      lightCanvas.width = Math.max(1, Math.ceil(W / 4));
-      lightCanvas.height = Math.max(1, Math.ceil(H / 4));
+      lightCanvas.width = Math.max(1, Math.ceil(W / 2));
+      lightCanvas.height = Math.max(1, Math.ceil(H / 2));
       maskCanvas.width = Math.max(1, Math.ceil(W * MK));
       maskCanvas.height = Math.max(1, Math.ceil(H * MK));
     }
@@ -4825,7 +4825,7 @@ const TribeMap = (() => {
   }
   function drawFireRing(st, fx, fy, s, t, f, night) {
     const id = st.id * 131;
-    if (night) {
+    if (night && !glOn) {
       // firelight thrown on the ground round about
       const gl = ctx.createRadialGradient(fx, fy, s * 0.3, fx, fy, s * 2.4);
       gl.addColorStop(0, `rgba(255,150,60,${0.42 * f})`);
@@ -4878,9 +4878,7 @@ const TribeMap = (() => {
 
   // warm low sun at dawn and dusk, and a soft vignette that frames the map
   function drawLight(tod) {
-    let warm = 0;
-    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
-    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
+    const warm = warmAt(tod);
     ctx.save();
     if (warm > 0.01) {
       ctx.globalCompositeOperation = 'soft-light';
@@ -4896,20 +4894,8 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // how dark it is (0 by day, 1 at night) and how warm the low sun is, by the time of day
-  function darkAt(tod) {
-    let dark = 0;
-    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
-    if (tod < 0.06) dark = 1 - tod / 0.06;
-    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
-    return Math.max(0, dark);
-  }
-  function warmAt(tod) {
-    let warm = 0;
-    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
-    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
-    return Math.max(0, warm);
-  }
+  // how dark it is (0 by day, 1 at night) and how warm the low sun is, by the time of day (day-light.js)
+  const darkAt = DayLight.dark, warmAt = DayLight.warm;
 
   // ---- the GPU layer ----
   let onUI = false, frameS = 0, frameClose = false, glNight = 0, glCost = [];
@@ -5231,7 +5217,8 @@ const TribeMap = (() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     onUI = true;
   }
-  // firelight and lit doorways, a quarter of the screen's size: the GPU lights the ground and houses with it
+  // Lamps in the houses, torches and lanterns, half the screen's size: soft spots of light painted here. The open
+  // fires go to the graphics card as a list, which works out their light and the shadows round them (day-light.js).
   // (each light is a soft round sprite, made once for each colour, so a town full of doors stays cheap)
   const glowSprites = new Map();
   function glowSprite(c) {
@@ -5241,21 +5228,41 @@ const TribeMap = (() => {
     g.width = g.height = 64;
     const x = g.getContext('2d'), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
     gr.addColorStop(0, `rgba(${c},1)`);
-    gr.addColorStop(0.35, `rgba(${c},0.55)`);
+    gr.addColorStop(0.35, `rgba(${c},0.5)`);
+    gr.addColorStop(0.7, `rgba(${c},0.12)`);
     gr.addColorStop(1, `rgba(${c},0)`);
     x.fillStyle = gr;
     x.fillRect(0, 0, 64, 64);
     glowSprites.set(c, g);
     return g;
   }
-  const NO_LAMP = new Set(['well', 'granary', 'barrow', 'mound', 'henge', 'memorial', 'spring']); // nobody lives or works there by night
+  // the light that falls out of an open door: a fan widening from the doorway (the middle of the top edge)
+  let doorFan = null;
+  function doorLight() {
+    if (doorFan) return doorFan;
+    const n = 64, c = document.createElement('canvas'), g = c.getContext('2d');
+    c.width = c.height = n;
+    const img = g.createImageData(n, n);
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
+        const v = (y + 0.5) / n, half = 0.1 + 0.3 * v, u = Math.abs((x + 0.5) / n - 0.5);
+        const a = DayLight.smooth(half + 0.04 + 0.06 * v, half - 0.04 - 0.1 * v, u) * (1 - v) * (1 - v);
+        img.data.set([255, 178, 92, 255 * Math.max(0, a)], (y * n + x) * 4);
+      }
+    g.putImageData(img, 0, 0);
+    return (doorFan = c);
+  }
+  const DARK_KINDS = new Set(['barrow', 'mound', 'henge', 'spring', 'memorial', 'well', 'granary', 'market']); // no one keeps a lamp there
+  const fireBuf = new Float32Array(4 * DayLight.MAX_FIRES);
+  let fireCount = 0;
   function paintLights(s, dark) {
-    const k = lightCanvas.width / W;
+    const k = lightCanvas.width / W, tod = snap.tod;
     lctx.setTransform(1, 0, 0, 1, 0, 0);
     lctx.globalCompositeOperation = 'source-over';
     lctx.globalAlpha = 1;
     lctx.fillStyle = '#000';
     lctx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
+    fireCount = 0;
     if (dark <= 0 || !snap.hasFire) return;
     lctx.globalCompositeOperation = 'lighter';
     const glow = (x, y, r, c, a) => {
@@ -5263,30 +5270,54 @@ const TribeMap = (() => {
       lctx.globalAlpha = Math.min(1, a);
       lctx.drawImage(glowSprite(c), (x - r) * k, (y - r) * k, r * 2 * k, r * 2 * k);
     };
-    const now = performance.now();
-    for (const st of snap.settlements) {
-      if (!st.pop || !st.fire) continue;
-      // the fire flickers a little
-      const f = 0.92 + 0.08 * Math.sin(now / 130 + st.id) * Math.sin(now / 77 + st.id * 3);
-      glow(sx(st.x), sy(st.y), s * 6.5 * f, '255,146,60', 0.75);
+    const now = performance.now(), fires = [];
+    // an open fire: x, y and reach in tiles. The flames leap and lean, so its light and the shadows never quite rest
+    const fire = (x, y, reach, bright, id) => {
+      const f = 0.93 + 0.07 * Math.sin(now / 130 + id) * Math.sin(now / 77 + id * 3), r = reach * (0.97 + 0.03 * f);
+      const px = sx(x) + Math.sin(now / 160 + id * 5) * s * 0.035, py = sy(y) + Math.sin(now / 117 + id * 2) * s * 0.03;
+      if (px < -r * s || py < -r * s || px > W + r * s || py > H + r * s) return;
+      fires.push({ px, py, r, a: bright * f, far: Math.hypot(px - W / 2, py - H / 2) });
+    };
+    const hearth = DayLight.hearth(tod);
+    for (const st of snap.settlements) if (st.pop && st.fire) fire(st.x, st.y, 6 + 2.5 * hearth, 1.25 * hearth, st.id);
+    for (const [id, x, y] of snap.meets || []) fire(x, y, 8, 1.2, id);
+    for (const b of snap.buildings) if (b.fire) fire(b.x + 0.5, b.y + 0.5, 9, 1.8, b.id);
+    for (const c of siegeCamps.values()) for (const f of c.fires) fire(f.x, f.y, 4.5, 1, f.v * 5);
+    // the nearest to the middle of the view cast shadows; any more only glow
+    fires.sort((a, b) => a.far - b.far);
+    for (const [i, f] of fires.entries()) {
+      if (i < DayLight.MAX_FIRES) {
+        fireBuf.set([f.px, f.py, f.r, f.a], i * 4);
+        fireCount++;
+      } else glow(f.px, f.py, f.r * s * 0.8, '255,130,52', 0.6 * f.a);
     }
+    const fan = doorLight();
     for (const b of snap.buildings) {
-      if (!b.built || NO_LAMP.has(b.kind)) continue;
-      // the lamps and hearths inside flicker, each house in its own time, and a small warm light spills from the door
-      const ph = b.x * 7.3 + b.y * 3.1, f = 0.9 + 0.1 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7);
-      const px = sx(b.x + 0.5), py = sy(b.y + 0.5) + s * 0.4;
-      glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
-      glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
+      if (!b.built || DARK_KINDS.has(b.kind)) continue;
+      const px0 = sx(b.x + 0.5), py0 = sy(b.y + 0.5);
+      if (px0 < -s * 4 || py0 < -s * 4 || px0 > W + s * 4 || py0 > H + s * 4) continue;
+      const lit = DayLight.lamp(tod, h(b.id, 211), h(b.id, 212));
+      if (lit < 0.02) continue;
+      // each flame flickers in its own time
+      const ph = b.id * 7.3, f = lit * (0.92 + 0.08 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7));
+      const at = fit.at.get(b.id), home = b.kind === 'hut', r = at ? at.r : 0, q = at ? at.k * at.kb || 1 : 1;
+      const cx = at ? sx(at.x) : px0, cy = at ? sy(at.y) : py0, foot = (at ? at.box[1] * at.kb : 0.5) * s * 0.92;
+      const dx = home ? ((h(b.id, 46) - 0.5) * 0.36 - 0.08) * s * q : 0;
+      const X = cx + Math.cos(r) * dx - Math.sin(r) * foot, Y = cy + Math.sin(r) * dx + Math.cos(r) * foot;
+      const L = s * (home ? 1.7 : 2.5);
+      lctx.globalAlpha = Math.min(1, (home ? 0.75 : 0.9) * f);
+      lctx.setTransform(k * Math.cos(r), k * Math.sin(r), -k * Math.sin(r), k * Math.cos(r), X * k, Y * k);
+      lctx.drawImage(fan, -L / 2, -s * 0.06, L, L);
+      lctx.setTransform(1, 0, 0, 1, 0, 0);
+      glow(X, Y, s * 0.42, '255,200,124', 0.8 * f); // the doorway itself
+      glow(cx, cy, s * (home ? 1.5 : 2.2), '255,150,70', 0.16 * f); // and a little through the eaves and shutters
     }
-    for (const [, x, y] of snap.meets || []) glow(sx(x), sy(y), s * 6.5, '255,146,60', 0.75);
     for (const st of snap.settlements) {
       if (!frameClose || !wallsInView(st, s)) continue;
-      for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.5);
+      for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2.2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.6);
     }
     // a lamp at the end of a bigger landing's pier
     if (s >= 10) for (const L of landingsInView(s)) for (const [x, y] of L.lamps) glow(sx(x), sy(y), s * 2.4, '255,190,104', 0.5);
-    for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
-    for (const c of siegeCamps.values()) for (const f of c.fires) glow(sx(f.x), sy(f.y), s * 3.6 * (0.92 + 0.08 * Math.sin(now / 120 + f.v * 5) * Math.sin(now / 71 + f.v)), '255,146,60', 0.7);
     lctx.globalAlpha = 1;
   }
   // what gives off smoke and sparks on screen, for the GPU: [x, y (tiles), kind, puffs a second] four floats each
@@ -5344,14 +5375,17 @@ const TribeMap = (() => {
     const dark = frameClose ? darkAt(snap.tod) : 0;
     glNight = dark;
     if (dark > 0) paintLights(frameS, dark);
+    // by night the shadows are the moon's, and faint; the sun's have gone before they come
+    const moon = DayLight.moon(snap.tick, snap.tod), moonlit = DayLight.smooth(0.6, 1, darkAt(snap.tod));
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, pics: stillMode ? glPics : null, under: stillMode ? { canvas: underCanvas, fresh: stillMode === 1 } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (1 - 0.65 * gloom()), wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      sun: moonlit > 0 ? [-moon.x, 0.42] : sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (moonlit > 0 ? moonlit * moon.full * 0.6 : 1 - DayLight.smooth(0, 0.6, darkAt(snap.tod))) * (1 - 0.65 * gloom()),
+      moon: { ...moon, full: moon.full * (1 - 0.8 * gloom()) }, sky: frameClose ? DayLight.sky(snap.tod) : [1, 1, 1], glow: snap.tod < 0.4 || snap.tod > 0.88 ? [1.07, 0.87, 0.78] : DayLight.duskGlow(snap.tod), fires: fireBuf, fireN: fireCount, wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: (frameClose ? warmAt(snap.tod) : 0) * (1 - 0.6 * gloom()),
       cloud: 0.9 * (1 - 0.7 * gloom()), water: 1, vignette: frameClose ? 0.26 : 0.16,
       ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow, year: snap.season === undefined ? 0.4 : (snap.season + (snap.seasonP || 0)) / 4,
-      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
+      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: frameClose && !window.__sky ? Math.max(sky.fog, DayLight.mist(snap.tick, snap.tod) * (1 - sky.wind * 0.6)) : sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -5376,10 +5410,7 @@ const TribeMap = (() => {
 
   function drawNight(tod, s) {
     // darkness from dusk to dawn, with light around the fire and huts
-    let dark = 0;
-    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
-    if (tod < 0.06) dark = 1 - tod / 0.06;
-    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
+    const dark = darkAt(tod);
     if (dark <= 0) return;
     ctx.save();
     ctx.fillStyle = `rgba(10,14,40,${(snap.hasFire ? 0.55 : 0.7) * dark})`;
