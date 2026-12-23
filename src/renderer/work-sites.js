@@ -261,7 +261,7 @@ const WorkSites = (() => {
   // everything is worked out afresh for each snapshot, before the pictures between the two are drawn
   function place(snap, prev, cur, lastTick) {
     const { fit } = M, jobs = [];
-    const jump = snap.tick < lastTick || snap.tick - lastTick > 120, pace = 0.45 * Math.max(1, Math.min(12, snap.tick - lastTick));
+    const jump = snap.tick < lastTick || snap.tick - lastTick > 120, pace = 0.6 * Math.max(1, Math.min(12, snap.tick - lastTick));
     const near = (x, y, ox, oy, far) => {
       let best = null, bd = far;
       for (const st of snap.settlements) if (st.pop) { const d = Math.hypot(st.x + ox - x, st.y + oy - y); if (d < bd) { bd = d; best = st; } }
