@@ -144,7 +144,7 @@ class Crafts {
       if (!this.is(p.job)) continue;
       const y = Math.min(Math.max(0, ageYears(s, p) - 14), 1 + hash(p.id, 3, s.seed + 9402) * 16 + (p.xp || 0) * 0.2);
       p.craft = { y: { [p.job]: +y.toFixed(2) } };
-      if (y >= FREE_AT) Object.assign(p.craft, { j: p.job, stage: y >= MASTER_AT && ageYears(s, p) >= MASTER_AGE ? 'master' : 'journey', at: s.tick, by: null });
+      if (y >= FREE_AT) Object.assign(p.craft, { j: p.job, stage: y >= MASTER_AT && ageYears(s, p) >= MASTER_AGE ? 'master' : 'journey', at: s.tick, by: '' }); // nobody remembers who taught them
     }
   }
 
@@ -456,7 +456,7 @@ class Crafts {
       const mine = p.craft.j === p.job, t = jobName(p.craft.j, c).toLowerCase();
       out.stage = p.craft.stage === 'master' ? 'master' : 'journeyman';
       if (mine) out.job = p.craft.stage === 'master' ? `Master ${t}` : `Journeyman ${t}`;
-      const bits = [mine ? `${Math.max(1, Math.round(this.years(p, p.craft.j)))} years at the craft` : `Trained as a ${t}`, p.craft.by ? `learned from ${p.craft.by}` : 'self-taught'];
+      const bits = [mine ? `${Math.max(1, Math.round(this.years(p, p.craft.j)))} years at the craft` : `Trained as a ${t}`, ...(p.craft.by ? [`learned from ${p.craft.by}`] : p.craft.by === null ? ['self-taught'] : [])];
       if (p.craft.taught) bits.push(`has trained ${p.craft.taught} other${p.craft.taught > 1 ? 's' : ''}`);
       const st = s.settlements[p.settle - 1], g = st && this.guildOf(st, p.craft.j);
       if (g && g.warden === p.id) bits.push('warden of the guild');

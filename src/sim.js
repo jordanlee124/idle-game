@@ -2056,11 +2056,13 @@ function assignJobs(s) {
       give(p, j);
     }
     // a few people a day change trade, the least practised first
+    // (a trained craftsman stays at his craft, except when the stores run low and all hands go after food)
+    const lean = st.food < keepOf(st, 'food') * 0.5;
     let moves = Math.max(1, Math.round(adults.length * 0.08));
     while (moves-- > 0) {
       const j = short();
       if (!j) break;
-      const spare = adults.filter((p) => p.job && p.job !== j && !crafts.rooted(p) && (have[p.job] || 0) > (want[p.job] || 0) + 0.5).sort((a, b) => fitOf(j, b, c) - fitOf(j, a, c) || (a.xp || 0) - (b.xp || 0))[0];
+      const spare = adults.filter((p) => p.job && p.job !== j && (lean || !crafts.rooted(p)) && (have[p.job] || 0) > (want[p.job] || 0) + 0.5).sort((a, b) => fitOf(j, b, c) - fitOf(j, a, c) || (a.xp || 0) - (b.xp || 0))[0];
       if (!spare) break;
       give(spare, j);
     }
@@ -17847,7 +17849,11 @@ function lifeDay(s) {
     // a trade counts once it is kept for a year (people move between trades as work comes and goes)
     now.told = was.told;
     now.jobAt = p.job === was.job ? was.jobAt : s.tick;
-    if (crafts.is(p.job) && trainedIn(p) === p.job) now.told = p.job; // told where they learned it
+    if (crafts.is(p.job) && trainedIn(p) === p.job) {
+      // learning it is told by the crafts themselves; coming back to it is told here
+      if (was.told && was.told !== p.job && s.tick - p.craft.at > YEAR) lifeAdd(s, p, 'job', `Went back to the ${jobName(p.job, c).toLowerCase()}'s craft.`);
+      now.told = p.job;
+    }
     else if (p.job && p.job !== was.told && !learnOf(p) && s.tick - now.jobAt >= YEAR && age >= 14) {
       now.told = p.job;
       lifeAdd(s, p, 'job', `Became a ${jobName(p.job, c).toLowerCase()}.`);
@@ -18178,6 +18184,7 @@ function pickLife(s, after) {
 }
 
 function personView(s, p) {
+  const craft = crafts.view(s, p);
   const m = p.mother && byId(s, p.mother), f = p.father && byId(s, p.father), partner = p.partner && byId(s, p.partner);
   return {
     id: p.id, name: fullName(s, p), byname: patronOf(s, p), sex: p.sex, age: ageYears(s, p), hunger: p.hunger, health: p.health,
@@ -18201,7 +18208,7 @@ function personView(s, p) {
       if (s.fieldOwner) for (const k in s.fieldOwner) if (s.fieldOwner[k] === p.id && s.tiles[+k] === T.FIELD) n++;
       return n;
     })(),
-    job: p.outlaw ? 'Outlaw' : crafts.view(s, p).job ? crafts.view(s, p).job : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? (ageYears(s, p) >= 13 && prenticeOf(s, p) ? `Apprentice ${jobName(prenticeOf(s, p), kp(s, p)).toLowerCase()}` : ageYears(s, p) >= 6 ? 'Helps the family' : 'Too young to work') : 'None yet', craft: crafts.view(s, p).line, skill: crafts.view(s, p).job ? null : crafts.is(p.job) ? 'learning alone' : p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
+    job: p.outlaw ? 'Outlaw' : craft.job ? craft.job : p.job ? jobName(p.job, kp(s, p)) : ageYears(s, p) < 16 ? (ageYears(s, p) >= 13 && prenticeOf(s, p) ? `Apprentice ${jobName(prenticeOf(s, p), kp(s, p)).toLowerCase()}` : ageYears(s, p) >= 6 ? 'Helps the family' : 'Too young to work') : 'None yet', craft: craft.line, skill: craft.job ? null : crafts.is(p.job) ? 'learning alone' : p.job ? ((p.xp || 0) > 60 ? 'master' : (p.xp || 0) > 20 ? 'skilled' : 'learning') : null,
     rank: (() => {
       const c = kp(s, p);
       if (p.claim && c.ruler !== p.id && s.clans[p.claim.c - 1]) return `In exile, claiming the rule of the ${s.clans[p.claim.c - 1].name}`;
