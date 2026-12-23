@@ -706,6 +706,20 @@ const HomeArt = (() => {
 
   // ---- the ground plan of a home: what its shadow, its building site and its ruin follow ----
   const ROUND = { bough: 0.62, tent: 0.74, yurt: 0.5 };
+  // where a home's door stands (as the drawings above put it), so that lamplight falls out of it by night
+  function doorOf(o) {
+    const k = hash(o.id, 46);
+    if (o.kind === 'tent') return [0, 0.7];
+    if (o.kind === 'bough') return [0, 0.6];
+    if (o.kind === 'lodge' || o.kind === 'yurt') return [0, 0.5];
+    if (o.kind === 'round') return [0, o.town ? 0.49 : 0.8];
+    if (o.kind === 'flat') return [(k - 0.5) * (0.56 + hash(o.id, 47) * 0.13) * 0.7, 0.14 + 0.45 + hash(o.id, 48) * 0.13];
+    const keep = id;
+    id = o.id;
+    const P = plot(o.kind === 'timber' || o.kind === 'court' ? { ...o, deep: 1 } : o, { cob: 0.13, stone: 0.15, court: 0.14, timber: 0.2 }[o.kind] || 0.14);
+    id = keep;
+    return [P.x0 + (P.x1 - P.x0) * (o.kind === 'timber' ? (k < 0.5 ? 0.27 : 0.73) : 0.34 + k * 0.32), P.f];
+  }
   function plan(c, o) {
     c.beginPath();
     if (o.kind === 'lodge') c.roundRect(-0.84, -0.5, 1.68, 1, 0.46);
@@ -862,6 +876,6 @@ const HomeArt = (() => {
     else site(o, o.state);
     g.restore();
   }
-  return { paint, plan, kindOf, flueOf, TALL };
+  return { paint, plan, kindOf, flueOf, doorOf, TALL };
 })();
 if (typeof module !== 'undefined') module.exports = HomeArt;

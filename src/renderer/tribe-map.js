@@ -5300,9 +5300,9 @@ const TribeMap = (() => {
       if (lit < 0.02) continue;
       // each flame flickers in its own time
       const ph = b.id * 7.3, f = lit * (0.92 + 0.08 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7));
-      const at = fit.at.get(b.id), home = b.kind === 'hut', r = at ? at.r : 0, q = at ? at.k * at.kb || 1 : 1;
-      const cx = at ? sx(at.x) : px0, cy = at ? sy(at.y) : py0, foot = (at ? at.box[1] * at.kb : 0.5) * s * 0.92;
-      const dx = home ? ((h(b.id, 46) - 0.5) * 0.36 - 0.08) * s * q : 0;
+      const at = fit.at.get(b.id), home = b.kind === 'hut', r = at ? at.r : 0;
+      const cx = at ? sx(at.x) : px0, cy = at ? sy(at.y) : py0, door = home ? HomeArt.doorOf(homeLook(b, at || { r: 0 })) : null;
+      const foot = door ? door[1] * s * (at ? at.k : 1) : (at ? at.box[1] * at.kb : 0.5) * s * 0.92, dx = door ? door[0] * s * (at ? at.k : 1) : 0;
       const X = cx + Math.cos(r) * dx - Math.sin(r) * foot, Y = cy + Math.sin(r) * dx + Math.cos(r) * foot;
       const L = s * (home ? 1.7 : 2.5);
       lctx.globalAlpha = Math.min(1, (home ? 0.75 : 0.9) * f);
