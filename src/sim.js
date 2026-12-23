@@ -49,6 +49,7 @@ const FISH_SHOWN = 5;
 const { ERAS, TECHS, BY_ID, effects, available, migrateKnown } = require('./techs');
 const { Ties } = require('./ties');
 const { Crafts, learnOf, trainedIn } = require('./crafts');
+const { Envoys } = require('./envoys');
 const { GODS, godInfo, WOES, reckon, trustWord, feastsOf, feastFat, FORBIDS } = require('./faiths');
 
 // Effects of known technologies, recomputed only when a technology is discovered.
@@ -2806,7 +2807,7 @@ const dirWord = (dx, dy) => {
   const a = Math.atan2(dy, dx) / (Math.PI / 4);
   return ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'][((Math.round(a) % 8) + 8) % 8];
 };
-const onTrip = (p) => !!p.task && (p.task.type === 'scout' || p.task.type === 'voyage');
+const onTrip = (p) => !!p.task && (p.task.type === 'scout' || p.task.type === 'voyage' || p.task.type === 'envoy');
 function tripLook(s, T, p) {
   const have = new Set(T.seen);
   cellsIn(p.x, p.y, SCOUT_LOOK, (i) => {
@@ -4703,6 +4704,7 @@ function conflictDay(s) {
         // sowing and before the harvest; an army paid in coin can march in autumn too. Out of season the
         // quarrel waits, or a few young men raid.
         if (campaignSeason(s, atk)) {
+          if (envoys.beforeWar(s, atk, atk === a ? b : a, from, to, rel)) continue; // first an envoy, with a demand
           const w = declareWar(s, atk, atk === a ? b : a, from, to, rel);
           w.lastCamp = s.tick;
           w.camp++;
@@ -8529,9 +8531,10 @@ function diplomacyDay(s) {
       const a = states[i], b = states[j], rel = s.rel[relKey(a, b)];
       if (!rel || rel.ally || rel.t >= 0.35 || a.lord === b.id || b.lord === a.id) continue;
       const foe = live.find((c) => c !== a && c !== b && (s.rel[relKey(a, c)] || {}).t >= 0.6 && (s.rel[relKey(b, c)] || {}).t >= 0.6);
-      if (!foe || rnd(s) > 0.03 || !near(a, b, 100) || !heard(s, a, b) || !heard(s, a, foe) || !heard(s, b, foe)) continue;
+      if (!foe || rnd(s) > 0.03 || !envoys.trusted(a, b) || !near(a, b, 100) || !heard(s, a, b) || !heard(s, a, foe) || !heard(s, b, foe)) continue;
       const lg = s.league && s.league.members;
       if (lg && ((a.id === s.league.against && lg.includes(b.id)) || (b.id === s.league.against && lg.includes(a.id)))) continue;
+      if (envoys.send(s, a, b, 'pact', { foe: foe.id })) continue;
       if (makeAlly(s, a, b, 'pact')) log(s, `The ${a.name} and the ${b.name}, both at odds with the ${foe.name}, swore to stand together.`, 'rule');
     }
   // one people grown too strong: the others band together against it
@@ -8588,7 +8591,7 @@ function allyHelp(s, cb, to, ca) {
   let str = 0, n = 0;
   const names = [];
   for (const o of alliesOf(s, cb)) {
-    if (o === ca || isAlly(s, o, ca) || o.lord === ca.id) continue;
+    if (o === ca || isAlly(s, o, ca) || o.lord === ca.id || envoys.waiting(s, cb, o, ca)) continue;
     let m = 0;
     for (const t of s.settlements) if (t.clan === o.id && t.pop && !t.nomad && Math.hypot(t.x - to.x, t.y - to.y) <= 60) m += fighters(s, t).length * 0.15;
     m = Math.min(30, Math.round(m));
@@ -8610,7 +8613,7 @@ function allyHelp(s, cb, to, ca) {
 // Peace is sworn for years. And peoples remember: a town taken, men killed, raids suffered leave a
 // grudge that fades only over generations, and a people keeps its claim to a lost town for a lifetime.
 const WAR_YEARS = 6, CLAIM_YEARS = 60;
-const AIM_WORD = { tin: 'the tin of', land: 'the land of', back: 'to win back', tribute: 'tribute from', throne: 'the throne of', border: 'the borderland of' };
+const AIM_WORD = { tin: 'the tin of', land: 'the land of', back: 'to win back', tribute: 'tribute from', throne: 'the throne of', border: 'the borderland of', aid: 'to stand by a friend against' };
 const grudgeOf = (rel, c) => (rel && rel.gr && rel.gr[c.id]) || 0;
 function addGrudge(s, holder, other, n) {
   if (!holder || !other || holder === other) return;
@@ -8661,6 +8664,7 @@ function declareWar(s, a, b, A, B, rel) {
   }[aim.goal];
   log(s, `${ra ? `${a.regent ? 'The regent' : a.rulerTitle || 'Chief'} ${ra.name} of the ${a.name}` : `The ${a.name}`} declared war on the ${b.name}, ${why}.`, 'war');
   histMark(s, 'war', `War: the ${a.name} against the ${b.name}`);
+  envoys.onWar(s, w); // they call on their friends
   return w;
 }
 const kp0 = (s, id) => { const p = byId(s, id); return p ? kp(s, p) : null; };
@@ -8680,7 +8684,7 @@ function warsDay(s) {
     const t = s.settlements[w.target - 1], rel = (s.rel[relKey(a, b)] = s.rel[relKey(a, b)] || { t: 0, truce: 0, raids: 0, taken: 0 });
     const years = (s.tick - w.at) / YEAR;
     // the aim is won
-    const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : t && t.clan === a.id;
+    const won = w.goal === 'tribute' ? b.lord === a.id : w.goal === 'throne' ? !!w.crowned : (t && t.clan === a.id) || (w.help && b.lord === a.id);
     if (w.claimant && !w.civil && !w.crowned && kp0(s, w.claimant) !== a) { makePeace(s, w, a, b, 'gone'); end(); continue; } // the exile they fought for is dead or gone
     if (won) { makePeace(s, w, a, b, 'won'); end(); continue; }
     if (a.lord === b.id) { makePeace(s, w, a, b, 'beaten'); end(); continue; } // the tables turned: the attackers now pay the defenders
@@ -8728,7 +8732,7 @@ function makePeace(s, w, a, b, how) {
   rel.treaty = { until: rel.truce, at: s.tick, by: how === 'won' || how === 'terms' ? a.id : how === 'beaten' ? b.id : 0 };
   rel.t = Math.min(rel.t, 0.25);
   let what = '';
-  if (how === 'won') what = { tin: `${t.name} and its tin are theirs now`, land: `${t.name} and its land are theirs now`, back: `${t.name} is theirs again`, border: `${t.name} is theirs now`, tribute: `the ${b.name} pay them tribute`, throne: `their claimant wears the crown of the ${b.name}` }[w.goal];
+  if (how === 'won') what = { tin: `${t.name} and its tin are theirs now`, land: `${t.name} and its land are theirs now`, back: `${t.name} is theirs again`, border: `${t.name} is theirs now`, aid: b.lord === a.id ? `the ${b.name} pay them tribute` : `${t.name} is theirs now`, tribute: `the ${b.name} pay them tribute`, throne: `their claimant wears the crown of the ${b.name}` }[w.goal];
   else if (how === 'terms') {
     // beaten in the field, the other side gives up what was asked
     if (w.claimant && kp0(s, w.claimant) === a) what = `the ${b.name}, beaten in the field, opened their gates. ${crownExile(s, w, a, b)}`;
@@ -8754,9 +8758,12 @@ function makePeace(s, w, a, b, how) {
     addGrudge(s, a, b, 0.3);
     what = `beaten, the ${a.name} gave up their aim${silver >= 1 ? ` and paid the ${b.name} ${Math.round(silver)} silver` : ''}`;
   } else if (how === 'tired') what = `worn out by ${years} year${years > 1 ? 's' : ''} of war${w.lost ? ` and ${w.lost} ${w.lost === 1 ? 'man' : 'men'} lost` : ''}, the ${a.name} gave up their aim and nothing changed hands`;
+  else if (how === 'talks') what = 'both sides were talked into it, and nothing changed hands';
+  else if (how === 'over') what = `the war the ${a.name} had joined for a friend was over`;
   else what = w.claimant && kp0(s, w.claimant) !== a ? `the exile they fought for is gone, and the war with him` : `the war had nothing left to be fought over`;
   log(s, `Peace between the ${a.name} and the ${b.name}: ${what}. They swore to keep it ${swear} years.`, 'war');
   histMark(s, 'war', `Peace between the ${a.name} and the ${b.name}`);
+  envoys.peace(s, w, a, b, how, rel); // a child of the beaten ruler may go as a pledge
 }
 // a battle or siege of a war counts toward its end
 function warScore(s, r, n, dead) {
@@ -14082,6 +14089,8 @@ function act(s, p, task) {
       pilgrimHome(s, p, task);
       return true;
     }
+    case 'envoy':
+      return envoys.step(s, p, task);
     case 'scout':
       return scoutStep(s, p, task);
     case 'voyage':
@@ -15675,6 +15684,7 @@ function dailyEvents(s) {
   lodeDay(s);
   steppeDay(s);
   diplomacyDay(s);
+  envoys.day(s);
   collapseDay(s);
   conflictDay(s);
   seaRaidDay(s);
@@ -17774,6 +17784,14 @@ const crafts = new Crafts({
     p.path = null;
   },
 });
+// envoys, sworn peace and broken promises between peoples: see envoys.js
+const envoys = new Envoys({
+  DAY, YEAR, hash, byId, stOf, kp, ageYears, seatOf, rulerOf, trait, isState, relKey, livingClans, closestPair, heard, warBetween, civilOf, isAlly, alliesOf, makeAlly, lordOf, addGrudge, grudgeOf, claimsOn, warAim, declareWar, launchWar, makePeace, campaignSeason, arms, menOf,
+  inClan, respect, moveCourt, die, cancel, walk, isNight, regionAt, canBoat, isMine, tiedHome, log, histMark, lifeAdd,
+  stride: () => STRIDE,
+  busy: (p) => !!p.task && (p.task.type === 'raid' || p.task.type === 'defend' || p.task.type === 'pilgrim' || onTrip(p)),
+  handOver: (s, t, a, b) => { claimLost(s, b, t); t.clan = a.id; if (a.claims) delete a.claims[t.id]; },
+});
 const kidWord = (p) => (p.sex === 'f' ? 'daughter' : 'son');
 function rankOf(s, p, c) {
   if (c.ruler === p.id && c.techs.chiefdom) return `${c.rulerTitle || 'Chief'} of the ${c.name}`;
@@ -17895,7 +17913,7 @@ const TASK_LABEL = {
   dues: 'Carrying grain to town',
   pray: 'Tending the shrine',
   pilgrim: 'On pilgrimage',
-  scout: 'Scouting far from home', voyage: 'Away at sea',
+  envoy: 'On an embassy', scout: 'Scouting far from home', voyage: 'Away at sea',
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire', court: 'Hearing a case before the judges',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the sick and hurt', nurse: 'Nursing the sick', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
@@ -18006,6 +18024,7 @@ function economyView(s, clanId) {
             return { name: o.name, why: rel.why === 'marriage' ? 'by marriage' : rel.why === 'league' ? 'in a league' : rel.why === 'old' ? 'an old marriage' : 'sworn pact' };
           }),
           league: s.league ? (s.league.against === c.id ? { against: true, members: s.league.members.map((id) => s.clans[id - 1].name) } : s.league.members.includes(c.id) ? { foe: s.clans[s.league.against - 1].name } : null) : null,
+          diplomacy: envoys.view(s, c),
           folk: folkName(s, folkOfClan(c)),
           captives: s.people.filter((p) => p.unfree && ids.has(p.settle)).length,
           steppe: !!c.steppe,
@@ -18526,6 +18545,7 @@ const api = {
   _onRoad: (s, x, y) => onRoad(s, x, y),
   _ties: ties,
   _crafts: crafts,
+  _envoys: envoys,
   _feudDay: (s) => feudDay(s),
   _unrestDay: (s) => unrestDay(s),
   _outbreak: (s, st, k) => startOutbreak(s, st, k, null),

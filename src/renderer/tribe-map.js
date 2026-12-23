@@ -2047,7 +2047,7 @@ const TribeMap = (() => {
       pplLook.clear();
     }
   }
-  const TASK_TOOL = { pilgrim: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'rake', grind: 'none', thresh: 'none', spin: 'none', sew: 'none', pot: 'none', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
+  const TASK_TOOL = { pilgrim: 'staff', envoy: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'rake', grind: 'none', thresh: 'none', spin: 'none', sew: 'none', pot: 'none', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
   const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1, grind: 1, thresh: 1 };
   // all that shows of one person: their build, clothes and gear (person-art.js paints it)
@@ -2339,6 +2339,22 @@ const TribeMap = (() => {
       ctx.fillRect(bx - r * 0.95, py - r * 0.5 + bob, r * 0.5, r * 0.85);
       ctx.fillStyle = '#d2b48a';
       ctx.fillRect(bx - r * 1.05, py - r * 0.72 + bob, r * 0.8, r * 0.3);
+    }
+    if (task === 'envoy') {
+      // an envoy carries a white pennant, so that nobody takes them for a raider
+      const ex = bx + r * 1.1, ey = py - r * 2.3 + bob;
+      ctx.strokeStyle = '#6e5236';
+      ctx.lineWidth = Math.max(1, r * 0.14);
+      ctx.beginPath();
+      ctx.moveTo(ex, py + r * 1.1 + bob);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.fillStyle = '#f6f2e6';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ex + r * 1.5, ey + r * (0.35 + 0.1 * Math.sin(t / 260 + bx)));
+      ctx.lineTo(ex, ey + r * 0.75);
+      ctx.fill();
     }
     if (task === 'pilgrim' && !pics) {
       // a pilgrim: a tall staff with a gourd for water, and a broad hat
@@ -4264,7 +4280,7 @@ const TribeMap = (() => {
     }
   }
   // the wars going on, far out: a dark red line from the attackers' seat to what they want, and what it is
-  const AIM_LABEL = { tin: 'for its tin', land: 'for its land', back: 'to win it back', tribute: 'for tribute', throne: 'for the throne', border: 'for the borderland' };
+  const AIM_LABEL = { tin: 'for its tin', land: 'for its land', back: 'to win it back', tribute: 'for tribute', throne: 'for the throne', border: 'for the borderland', aid: 'beside a friend' };
   function drawWarAims(s, t) {
     for (const [, , , , , tx, ty, , , ax, ay] of snap.wars || []) {
       const x1 = sx(ax), y1 = sy(ay), x2 = sx(tx), y2 = sy(ty);
@@ -9866,7 +9882,7 @@ const TribeMap = (() => {
       for (const pr of snap.people) {
         const p = curPos.get(pr[0]);
         if (pr[16] || pr[6] === 'voyage' || pr[6] === 'scout') continue; // in a battle: drawn in the ranks; on a ship or scouting: marked on their own
-        if (pr[6] === 'pilgrim' || pr[6] === 'raid') {
+        if (pr[6] === 'pilgrim' || pr[6] === 'envoy' || pr[6] === 'raid') {
           go.push(pr);
           continue;
         }
@@ -9881,6 +9897,14 @@ const TribeMap = (() => {
           ctx.fillRect(x + 2.2, y - 6, 1.4, 9);
           circle(x, y, 3, '#2a2018');
           circle(x, y, 2.2, '#eef0f8');
+        } else if (pr[6] === 'envoy') {
+          // an envoy: a white pennant on a staff
+          ctx.fillStyle = '#2a1e12';
+          ctx.fillRect(x + 2.2, y - 9, 1.4, 12);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(x + 3.6, y - 9, 6, 3.4);
+          circle(x, y, 3, '#2a2018');
+          circle(x, y, 2.2, '#f0d890');
         } else {
           circle(x, y, 3, '#2a1010');
           circle(x, y, 2.2, '#e05040');
