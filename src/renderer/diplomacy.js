@@ -1,6 +1,6 @@
 // How a people stands with every other it knows of: the "Neighbours" part of the economy screen's People tab.
 const Diplomacy = (() => {
-  const STAND = { war: 'At war', lord: 'Their overlord', subject: 'Pays them tribute', ally: 'Allies', hostile: 'Close to blows', sworn: 'Sworn peace', wary: 'Wary', calm: 'Quiet' };
+  const STAND = { war: 'At war', lord: 'Overlord', subject: 'Pays tribute here', ally: 'Allies', hostile: 'Close to blows', sworn: 'Sworn peace', wary: 'Wary', calm: 'Quiet' };
   const COL = { war: '#e06a5a', lord: '#e0a060', subject: '#c9a640', ally: '#8fc47a', hostile: '#e0a060', sworn: '#6fb0c4', wary: '#b8a878', calm: '#8a8a80' };
   const WHY = { marriage: 'by marriage', league: 'in a league', old: 'an old marriage', pact: 'sworn against a common enemy' };
   const yrs = (n) => (n === 1 ? '1 year' : `${n} years`);
