@@ -82,7 +82,9 @@ const Economy = (() => {
     for (const g of Object.keys(GOOD)) {
       const has = (o) => o && o[g];
       if (!(withStock && withStock.stock[g]) && !has(d.made) && !has(d.use) && !has(d.imp) && !has(d.exp)) continue;
-      const row = [GOOD[g]];
+      const name = el('span', 'e-good', GOOD[g]);
+      name.prepend(Ico.el(g));
+      const row = [name];
       if (withStock) row.push(withStock.stock[g].toLocaleString());
       row.push(d.made && d.made[g] ? '+' + n1(d.made[g]) : '·', d.use && d.use[g] ? '−' + n1(d.use[g]) : '·', d.imp && d.imp[g] ? n1(d.imp[g]) : '·', d.exp && d.exp[g] ? n1(d.exp[g]) : '·');
       if (withStock) row.push(priceWord(withStock.price[g]));
@@ -267,7 +269,7 @@ const Economy = (() => {
   }
 
   function towns(v, box) {
-    const s = section('Places', 'click one for its goods');
+    const s = section('Places', 'click one for all there is to know of it, and its goods');
     const list = el('div', 'e-towns');
     for (const t of v.towns) {
       const row = el('div', 'e-town' + (openTown === t.id ? ' open' : ''));
@@ -373,7 +375,7 @@ const Economy = (() => {
       top.appendChild(el('span', 'muted', t.traders ? `${t.traders} trader${t.traders > 1 ? 's' : ''} · ${t.trips} runs` : 'no traders'));
       if (t.short.length) top.appendChild(el('span', 'e-short', 'short of ' + t.short.join(', ')));
       if (t.left) top.appendChild(el('span', 'e-short', `${t.left} moved away`));
-      if (t.outbreak) top.appendChild(el('span', 'e-short', `⚠ ${t.outbreak.name}: ${t.outbreak.ill} ill, ${t.outbreak.dead} dead${t.outbreak.abed ? ` · ${t.outbreak.abed} in bed${t.outbreak.alone ? `, ${t.outbreak.alone} with nobody to nurse them` : ', all nursed'}` : ''}`));
+      if (t.outbreak) top.appendChild(el('span', 'e-short', `${t.outbreak.name}: ${t.outbreak.ill} ill, ${t.outbreak.dead} dead${t.outbreak.abed ? ` · ${t.outbreak.abed} in bed${t.outbreak.alone ? `, ${t.outbreak.alone} with nobody to nurse them` : ', all nursed'}` : ''}`));
       if (t.endemic && t.endemic.length) top.appendChild(el('span', 'muted', `never free of ${t.endemic.map((e) => e.name).join(' and ')}${t.endemic.some((e) => e.dead) ? ` · ${t.endemic.reduce((n, e) => n + e.dead, 0)} died of it` : ''}`));
       row.appendChild(top);
       if (openTown === t.id) row.appendChild(goodsTable(t, t));
@@ -502,6 +504,35 @@ const Economy = (() => {
     box.appendChild(w);
   }
 
+  // The long explanations: the first sentence stays in sight and a click unfolds the rest. What was unfolded
+  // stays so while the numbers are refreshed.
+  const unfolded = new Set();
+  function fold(box) {
+    let n = 0;
+    for (const p of box.querySelectorAll('p.small-text.muted')) {
+      const key = `${tab}${n++}`, text = p.textContent, cut = text.search(/[.:] (?=[A-Z])/) + 1;
+      if (text.length < 260 || cut < 1) continue;
+      const rest = el('span', 'more-text', text.slice(cut)), b = el('button', 'more-btn');
+      const set = (on) => {
+        p.classList.toggle('open', on);
+        b.textContent = on ? 'Less' : 'Read more';
+        on ? unfolded.add(key) : unfolded.delete(key);
+      };
+      p.classList.add('fold');
+      p.textContent = text.slice(0, cut);
+      p.append(rest, ' ', b);
+      b.addEventListener('click', () => set(!p.classList.contains('open')));
+      set(unfolded.has(key));
+    }
+  }
+
+  // while the mouse is held down or some text is marked the page is left alone, or a click would be lost with
+  // the button under it
+  let held = false;
+  $('econ').addEventListener('pointerdown', () => (held = true));
+  for (const k of ['pointerup', 'pointercancel']) window.addEventListener(k, () => (held = false));
+  const busy = () => held || (!getSelection().isCollapsed && $('econBody').contains(getSelection().anchorNode));
+
   async function refresh() {
     const v = await window.tribe.economy(clan);
     if (!v) return;
@@ -528,13 +559,14 @@ const Economy = (() => {
     const scroll = box.scrollTop;
     box.innerHTML = '';
     ({ people, towns, country, faiths })[tab](v, box);
+    fold(box);
     box.scrollTop = scroll;
   }
   function open() {
     $('econ').classList.remove('hidden');
     refresh();
     clearInterval(timer);
-    timer = setInterval(refresh, 2000);
+    timer = setInterval(() => busy() || refresh(), 2000);
   }
   function close() {
     $('econ').classList.add('hidden');

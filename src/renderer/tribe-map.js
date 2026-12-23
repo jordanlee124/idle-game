@@ -50,6 +50,9 @@ const TribeMap = (() => {
   }
 
   GroundArt.use({ h, vnoise });
+  WaterArt.use({ h, vnoise });
+  Hills.use({ h, vnoise });
+  CropArt.use({ h, vnoise });
 
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
@@ -79,6 +82,25 @@ const TribeMap = (() => {
     const x = Math.floor(fx - 0.5), y = Math.floor(fy - 0.5);
     return isTree(x, y) || isTree(x + 1, y) || isTree(x, y + 1) || isTree(x + 1, y + 1);
   };
+  // whether there is a tree in the tile of a point or any of the eight round it
+  const woodWithin = (fx, fy) => {
+    const x = Math.floor(fx), y = Math.floor(fy), w = world.W, a = world.tiles, K = T.TREE;
+    if (x > 0 && y > 0 && x < w - 1 && y < world.H - 1) {
+      // asked for every pixel of the ground, so written out
+      const i = y * w + x, u = i - w, d = i + w;
+      return a[i] === K || a[i - 1] === K || a[i + 1] === K || a[u] === K || a[u - 1] === K || a[u + 1] === K || a[d] === K || a[d - 1] === K || a[d + 1] === K;
+    }
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (isTree(x + dx, y + dy)) return true;
+    return false;
+  };
+  // A point pushed up to half a tile about by noise: asked there instead, the edge of the forest floor wanders
+  // rather than running along the tiles. Only worth asking where woodWithin is true.
+  const bent = [0, 0];
+  function bendWood(fx, fy) {
+    bent[0] = fx + vnoise(fx * 0.75, fy * 0.75, 97) - 0.5;
+    bent[1] = fy + vnoise(fx * 0.75, fy * 0.75, 98) - 0.5;
+    return bent;
+  }
   const inX = (x) => Math.max(0, Math.min(world.W - 1, x)), inY = (y) => Math.max(0, Math.min(world.H - 1, y));
   // the conifers of the world, worked out once for each new world (the ground asks for every pixel)
   let conifers = null;
@@ -326,10 +348,11 @@ const TribeMap = (() => {
       b = mix(72, 50, soil) + p * 14;
       // the forest floor: brown leaf mould under the broadleaves, rust-red needles under the conifers, moss in soft
       // patches, darker in the depth of the wood; ragged where it meets the grass
-      if (nearWood(fx, fy)) {
-        const wood = field(fx, fy, isTree), edge = Math.max(0, Math.min(1, (wood + (n2 - 0.5) * 0.5 - 0.22) / 0.4));
+      if (woodWithin(fx, fy)) {
+        bendWood(fx, fy);
+        const wood = field(bent[0], bent[1], isTree), edge = Math.max(0, Math.min(1, (wood + (n2 - 0.5) * 0.5 - 0.22) / 0.4));
         if (edge > 0) {
-          const pine = Math.min(1, field(fx, fy, isPine) / Math.max(0.2, wood)), fine = vnoise(fx * 2.7, fy * 2.7, 59), moss = Math.max(0, Math.min(1, (vnoise(fx * 0.9, fy * 0.9, 60) + (fine - 0.5) * 0.4 - 0.52) * 4));
+          const pine = Math.min(1, field(bent[0], bent[1], isPine) / Math.max(0.2, wood)), fine = vnoise(fx * 2.7, fy * 2.7, 59), moss = Math.max(0, Math.min(1, (vnoise(fx * 0.9, fy * 0.9, 60) + (fine - 0.5) * 0.4 - 0.52) * 4));
           const lum = (0.84 + fine * 0.3) * (1 - 0.14 * wood);
           const k = edge * 0.86;
           r = mix(r, mix(mix(94, 114, pine), 72, moss) * lum, k);
@@ -375,7 +398,7 @@ const TribeMap = (() => {
       } else {
         if (gs.autumn > 0) {
           // the grass yellows, and fallen leaves lie thick under the broadleaf trees
-          const leaf = field(fx, fy, isLeafy), lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
+          const leaf = woodWithin(fx, fy) ? field(...bendWood(fx, fy), isLeafy) : 0, lit = gs.autumn * (1 - 0.85 * sand) * (0.22 + 0.5 * leaf * (0.6 + vnoise(fx * 1.3, fy * 1.3, 58) * 0.8));
           r = mix(r, 168, lit);
           g = mix(g, 128, lit);
           b = mix(b, 58, lit);
@@ -453,6 +476,43 @@ const TribeMap = (() => {
     }
     if (conifer) drawConifer(c, cx, cy, rad, i, coniferKind(x, y, i));
     else treeBody(c, cx, cy, rad, i, base);
+  }
+  // Young trees and thicket at a wood's edge, growing out over the grass beside the tree at x, y: in some stretches
+  // thick and reaching well out, in others none (slow noise), so the outline swells and draws in instead of running
+  // straight along the tiles. They only stand on grass, never by the water. Calls each(x, y, radius, seed).
+  function edgeGrowth(x, y, i, each) {
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        if ((!dx && !dy) || tileAt(x + dx, y + dy) !== T.GRASS) continue;
+        const thick = smooth(0.34, 0.72, vnoise((x + dx) * 0.37, (y + dy) * 0.37, 99));
+        for (let k = 0; k < 2; k++) {
+          const s = i * 18 + (dy + 1) * 6 + (dx + 1) * 2 + k;
+          if (h(s, 100) > thick * (dx && dy ? 0.45 : 0.95)) continue;
+          // how far past the tile's side, and where along it
+          const out = 0.04 + h(s, 101) * (0.25 + 0.5 * thick), along = h(s, 102) * 1.1 - 0.05;
+          const ex = dx ? (dx > 0 ? x + 1 + out : x - out) : x + along, ey = dy ? (dy > 0 ? y + 1 + out : y - out) : y + along;
+          if (ex < 0 || ey < 0 || ex > world.W || ey > world.H || tileAt(Math.floor(ex), Math.floor(ey)) !== T.GRASS || shoreAt(ex, ey, 0.5) > -0.5) continue;
+          each(ex, ey, (0.17 + h(s, 103) * 0.19) * (1.15 - out * 0.45), s);
+        }
+      }
+  }
+  function drawEdge(c, x, y, i, P) {
+    const conifer = conifers[i] === 1, bare = gs && !conifer && gs.bare >= 0.5;
+    let base = null;
+    edgeGrowth(x, y, i, (ex, ey, er, s) => {
+      const cx = ex * P, cy = ey * P, rad = er * P;
+      if (bare) return drawBareTree(c, cx, cy, rad, BARE0 + ((h(s, 66) * BARE_N) | 0) * 131);
+      c.fillStyle = 'rgba(10,25,10,0.3)';
+      c.beginPath();
+      c.ellipse(cx + rad * 0.3, cy + rad * 0.35, rad * 1.02, rad * 0.9, 0, 0, Math.PI * 2);
+      c.fill();
+      if (conifer) return drawConifer(c, cx, cy, rad, s, coniferKind(x, y, i));
+      if (!base) {
+        base = CROWN_SHADE[0][crownPick(x, y, i)[1]];
+        if (gs && gs.autumn > 0) base = autumnCrown(CROWNS[(h(i, 65) * 4) | 0], x, y, i, gs.autumn);
+      }
+      treeBody(c, cx, cy, rad, s, base);
+    });
   }
   // ---- conifers seen from above (no shadow) ----
   const CONIFER = [
@@ -768,8 +828,13 @@ const TribeMap = (() => {
     c.lineCap = 'butt';
   }
 
+  // where a bush stands: a little off the middle of its tile, so bushes don't line up in rows (by the water hardly)
+  function bushAt(x, y, i) {
+    const m = isWater(x - 1, y) || isWater(x + 1, y) || isWater(x, y - 1) || isWater(x, y + 1) ? 0.16 : 0.6;
+    return [x + 0.5 + (h(i, 104) - 0.5) * m, y + 0.5 + (h(i, 105) - 0.5) * m];
+  }
   function drawBush(c, x, y, i, r, P = TPX) {
-    const cx = (x + 0.5) * P, cy = (y + 0.5) * P, rad = P * 0.3;
+    const [bx, by] = bushAt(x, y, i), cx = bx * P, cy = by * P, rad = P * (0.25 + h(i, 106) * 0.1);
     c.fillStyle = 'rgba(10,25,10,0.3)';
     c.beginPath();
     c.ellipse(cx + P * 0.125, cy + P * 0.17, rad * 1.1, rad * 0.9, 0, 0, Math.PI * 2);
@@ -801,124 +866,167 @@ const TribeMap = (() => {
       c.fillRect(cx + Math.cos(a) * rad * 0.6 - P * 0.04, cy + Math.sin(a) * rad * 0.6 - P * 0.067, P * 0.083, P * 0.083);
     }
   }
-  // A field: ploughed ridges in long rows that run on into the next field tile (a patch of fields reads as one
-  // field, not a grid of squares), turned one way or the other by blocks so neighbouring fields make a patchwork
-  // of strips, a grassy balk where a field ends, and the crop standing in the rows: green shoots, then full rows,
-  // then ripe gold with the heads catching the light, then grey and fallen over if left too long.
-  const fieldTurn = (x, y) => h(Math.floor(x / 4 + 0.5 * (Math.floor(y / 4) & 1)) * 7919 + Math.floor(y / 4), 31) < 0.5;
+  // ---------- the fields ----------
+  // Fields lie in blocks of about four tiles by four, each block's rows turned one way or the other, so neighbouring
+  // fields make a patchwork of strips. crop-art.js paints them.
+  const fieldBlock = (x, y) => Math.floor(x / 4 + 0.5 * (Math.floor(y / 4) & 1)) * 7919 + Math.floor(y / 4);
+  const fieldTurn = (x, y) => h(fieldBlock(x, y), 31) < 0.5;
+  // where peoples know to rest the land with beans, some of the blocks are sown with them
+  function sowsBeans(block, x, y) {
+    if (!fieldsSeen || h(block, 33) >= 0.24) return false;
+    const bx = Math.floor(x / 4) * 4 + 2, by = Math.floor(y / 4) * 4 + 2; // one answer for the whole block
+    let best = null, bd = 900;
+    for (const st of snap.settlements) {
+      const d = st.pop ? (st.x - bx) * (st.x - bx) + (st.y - by) * (st.y - by) : 900;
+      if (d < bd) {
+        bd = d;
+        best = st;
+      }
+    }
+    return !!best && knows(best.clan, 'legumes');
+  }
+  let fieldsSeen = false; // whether firstFields has run on this world
+  const cutAt = new Map(); // a field reaped not long ago -> the tick it was cut, while its stooks stand
   function drawField(c, x, y, i, r, P = TPX) {
-    const px = x * P, py = y * P, vert = fieldTurn(x, y);
-    const joined = (dx, dy) => {
-      const nx = x + dx, ny = y + dy;
-      return nx >= 0 && ny >= 0 && nx < world.W && ny < world.H && world.tiles[ny * world.W + nx] === T.FIELD && fieldTurn(nx, ny) === vert;
-    };
+    const vert = fieldTurn(x, y), block = fieldBlock(x, y);
+    const isField = (nx, ny) => nx >= 0 && ny >= 0 && nx < world.W && ny < world.H && world.tiles[ny * world.W + nx] === T.FIELD;
+    const joined = (dx, dy) => isField(x + dx, y + dy) && fieldTurn(x + dx, y + dy) === vert;
+    const tall = (dx, dy) => (isField(x + dx, y + dy) ? CropArt.heightOf(world.res[i + dx + dy * world.W]) : 0);
+    const stage = CropArt.stageOf(r), alike = (dx, dy) => joined(dx, dy) && CropArt.stageOf(world.res[i + dx + dy * world.W]) === stage;
     c.save();
-    // work in the field's own frame: u along the rows, v across them (a vertical field swaps x and y)
-    if (vert) c.transform(0, 1, 1, 0, px, py);
-    else c.translate(px, py);
-    const [L, R, U, D] = vert ? [joined(0, -1), joined(0, 1), joined(-1, 0), joined(1, 0)] : [joined(-1, 0), joined(1, 0), joined(0, -1), joined(0, 1)];
-    const m = P * 0.07, u0 = L ? 0 : m, u1 = R ? P : P - m, v0 = U ? 0 : m, v1 = D ? P : P - m;
-    const fine = P >= 18;
-    // the earth, a little lighter or darker field to field
-    const tone = 0.9 + 0.2 * h(Math.floor(x / 4) * 131 + Math.floor(y / 4), 5);
-    c.fillStyle = `rgb(${Math.round(110 * tone)},${Math.round(85 * tone)},${Math.round(56 * tone)})`;
-    c.fillRect(u0, v0, u1 - u0, v1 - v0);
-    // a dark edge where the plough turned, against the balk
-    c.fillStyle = 'rgba(64,46,28,0.55)';
-    const e = Math.max(0.6, P * 0.025);
-    if (!L) c.fillRect(u0, v0, e, v1 - v0);
-    if (!R) c.fillRect(u1 - e, v0, e, v1 - v0);
-    if (!U) c.fillRect(u0, v0, u1 - u0, e);
-    if (!D) c.fillRect(u0, v1 - e, u1 - u0, e);
-    c.beginPath();
-    c.rect(u0, v0, u1 - u0, v1 - v0);
-    c.clip();
-    const n = P >= 40 ? 6 : 5, d = P / n;
-    const snow = gs && gs.snow > 0.05 ? Math.min(1, gs.snow * 1.15) : 0;
-    // furrows and ridges, lit from the top left
-    for (let k = 0; k <= n; k++) {
-      const v = k * d;
-      c.fillStyle = 'rgba(58,40,24,0.16)';
-      c.fillRect(u0, v - d * 0.24, u1 - u0, d * 0.48);
-      c.fillStyle = 'rgba(58,40,24,0.24)';
-      c.fillRect(u0, v - d * 0.1, u1 - u0, d * 0.2);
-      c.fillStyle = 'rgba(255,228,186,0.12)';
-      c.fillRect(u0, v + d * 0.26, u1 - u0, d * 0.2);
-    }
-    // damper and drier patches, so a big field isn't one flat colour
-    for (let k = 0; k < 3; k++) {
-      const q = h(i, 200 + k);
-      c.fillStyle = q < 0.5 ? 'rgba(50,34,20,0.09)' : 'rgba(255,236,200,0.07)';
-      c.beginPath();
-      c.ellipse(h(i, 210 + k) * P, h(i, 220 + k) * P, P * (0.25 + q * 0.3), P * (0.15 + q * 0.2), 0, 0, Math.PI * 2);
-      c.fill();
-    }
-    if (fine && !snow) {
-      // clods along the ridges
-      c.fillStyle = 'rgba(60,42,26,0.45)';
-      for (let k = 0; k < n * 4; k++) {
-        const cu = h(i, 40 + k) * P, cv = (Math.floor(h(i, 80 + k) * n) + 0.5) * d + (h(i, 120 + k) - 0.5) * d * 0.5, z = P * (0.012 + h(i, 160 + k) * 0.014);
-        c.fillRect(cu, cv, z * 1.6, z);
-      }
-    }
-    if (snow) {
-      c.globalAlpha = snow;
-      c.fillStyle = '#e8eef5';
-      c.fillRect(u0, v0, u1 - u0, v1 - v0);
-      // the ridges showing through as faint lines, stubble poking out
-      c.fillStyle = 'rgba(150,140,130,0.45)';
-      for (let k = 0; k <= n; k++) c.fillRect(u0, k * d - d * 0.08, u1 - u0, Math.max(0.8, d * 0.12));
-      c.globalAlpha = 1;
-      c.restore();
-      return;
-    }
-    if (r > 0) {
-      const ripe = r >= 100, old = r >= 140, g = Math.min(100, r) / 100;
-      const body = old ? '#958453' : ripe ? '#c6a44c' : `hsl(${102 - r * 0.3}, ${42 + g * 8}%, ${27 + r * 0.12}%)`;
-      const lit = old ? '#b3a272' : ripe ? '#e4c76e' : `hsl(${96 - r * 0.28}, 52%, ${40 + r * 0.14}%)`;
-      const dark = old ? '#6f6240' : ripe ? '#94762f' : `hsl(${110 - r * 0.3}, 40%, ${16 + r * 0.1}%)`;
-      const bw = d * (ripe ? 0.86 : 0.24 + 0.56 * g); // the width of a row of crop
-      for (let k = 0; k < n; k++) {
-        const v = (k + 0.5) * d;
-        // the shadow of the row on the furrow, then the row
-        c.fillStyle = 'rgba(30,22,10,0.22)';
-        c.fillRect(u0, v - bw / 2 + d * 0.12, u1 - u0, bw);
-        c.fillStyle = body;
-        c.fillRect(u0, v - bw / 2, u1 - u0, bw);
-        if (!fine) {
-          c.fillStyle = lit;
-          c.fillRect(u0, v - bw / 2, u1 - u0, bw * 0.35);
-          continue;
-        }
-        // single plants (shoots) or the stalks and heads (grown), each lit on its top-left side
-        const per = Math.round(P / (ripe ? 3.2 : 4.5)), z = Math.max(0.8, bw * (ripe ? 0.26 : 0.42));
-        for (let j = 0; j < per; j++) {
-          const q = h(i, 300 + k * 41 + j), cu = ((j + q * 0.8) / per) * P, cv = v + (h(i, 700 + k * 41 + j) - 0.5) * bw * 0.7;
-          c.fillStyle = dark;
-          c.fillRect(cu + z * 0.3, cv - z * 0.2, z * 1.1, z);
-          c.fillStyle = q < 0.35 ? lit : body;
-          c.fillRect(cu - z * 0.2, cv - z * 0.55, z * (ripe ? 1.3 : 0.9), z * 0.8);
-          if (ripe && q > 0.55) {
-            c.fillStyle = old ? '#c8bb92' : '#f0d98c';
-            c.fillRect(cu - z * 0.2, cv - z * 0.6, z * 0.6, z * 0.4);
-          }
-        }
-        if (old) {
-          // grain left too long falls over across the furrow
-          c.strokeStyle = dark;
-          c.lineWidth = Math.max(0.6, d * 0.08);
-          c.beginPath();
-          for (let j = 0; j < 3; j++) {
-            const cu = h(i, 900 + k * 7 + j) * P;
-            c.moveTo(cu, v);
-            c.lineTo(cu + d * 0.5, v + d * 0.55);
-          }
-          c.stroke();
-        }
-      }
-    }
+    // the field's own frame: a field with its rows running down the map swaps x and y
+    if (vert) c.transform(0, 1, 1, 0, x * P, y * P);
+    else c.translate(x * P, y * P);
+    const W1 = joined(-1, 0), E1 = joined(1, 0), N1 = joined(0, -1), S1 = joined(0, 1), hw = tall(-1, 0), hn = tall(0, -1);
+    const W2 = alike(-1, 0), E2 = alike(1, 0), N2 = alike(0, -1), S2 = alike(0, 1);
+    CropArt.field(c, P, {
+      u: vert ? y : x, v: vert ? x : y, i, r, block, kind: CropArt.kindFor(block, sowsBeans(block, x, y)), snow: gs ? gs.snow : 0, stooks: cutAt.has(i),
+      L: vert ? N1 : W1, R: vert ? S1 : E1, A: vert ? W1 : N1, B: vert ? E1 : S1,
+      sL: vert ? N2 : W2, sR: vert ? S2 : E2, sA: vert ? W2 : N2, sB: vert ? E2 : S2, hl: vert ? hn : hw, ha: vert ? hw : hn,
+    });
     c.restore();
   }
+  // keep count of the fields just cut: their stooks stand to dry a while, then are carted home
+  function noteCut(i, was, r, tick) {
+    if (r === 0 && was >= 100 && was < 190) cutAt.set(i, tick); // past that the grain was lost, not reaped
+    else if (r > 0) cutAt.delete(i);
+  }
+  function cartStooks(tick) {
+    for (const [i, at] of cutAt)
+      if (tick - at > CropArt.STOOK_TICKS || tick < at) {
+        cutAt.delete(i);
+        groundVer++;
+        paintTile(i);
+      }
+  }
+  // on a world just opened: which of its bare fields were cut lately is not known, so some are taken to be, and
+  // the bean fields, which hang on what each people knows, are painted now that that is known
+  function firstFields(tick) {
+    cutAt.clear();
+    for (let i = 0; i < world.tiles.length; i++) {
+      if (world.tiles[i] !== T.FIELD) continue;
+      const x = i % world.W, y = (i / world.W) | 0, fresh = world.res[i] === 0 && h(i, 35) < 0.5;
+      if (fresh) cutAt.set(i, tick - Math.floor(h(i, 36) * CropArt.STOOK_TICKS));
+      if (fresh || sowsBeans(fieldBlock(x, y), x, y)) paintTile(i);
+    }
+  }
+
+  // Someone at work on a field close by: the reaper cuts it swathe by swathe and leaves the sheaves behind, the
+  // sower's plough turns the stubble under strip by strip. Only the picture moves: the simulation has them stand
+  // in the middle of the field until it is done, and says nothing of how far they are, so that is reckoned from
+  // when they came. fieldHands: person -> { i, at, to (what the field becomes), ox, vert, u, v (off the middle), ang }
+  const fieldHands = new Map(), HAND_TICKS = 62, SWATHES = 4;
+  function noteHands(s) {
+    const on = new Set();
+    for (const pr of s.people) {
+      if ((pr[6] !== 'farm' && pr[6] !== 'till') || pr[5] || pr[7]) continue;
+      const x = Math.floor(pr[1]), y = Math.floor(pr[2]);
+      if (Math.abs(pr[1] - x - 0.5) > 0.06 || Math.abs(pr[2] - y - 0.5) > 0.06) continue;
+      const i = y * world.W + x, field = world.tiles[i] === T.FIELD, r = world.res[i];
+      if (pr[6] === 'till' ? world.tiles[i] !== T.GRASS : !field || (r > 0 && r < 100)) continue;
+      on.add(pr[0]);
+      const was = fieldHands.get(pr[0]);
+      if (was && was.i === i && was.on && was.to === (r >= 100 ? 0 : 1)) continue;
+      const ox = pr[9] === 3 || (field && r === 0 && pr[4] >= 13 && ploughsAt(x, y));
+      fieldHands.set(pr[0], { i, x, y, at: s.tick, to: r >= 100 ? 0 : 1, ox, vert: fieldTurn(x, y), u: 0, v: 0, ang: null, on: true, pic: null });
+    }
+    // done: drawFieldHands lets them go once they are back in their place, or this does if nobody is looking
+    for (const [id, w] of fieldHands)
+      if (!on.has(id)) {
+        if (!w.on && s.tick - w.at > HAND_TICKS * 6) fieldHands.delete(id);
+        w.on = false;
+      }
+  }
+  // whether the people of the nearest place plough with oxen
+  function ploughsAt(x, y) {
+    let best = null, bd = 900;
+    for (const st of snap.settlements) {
+      const d = st.pop ? (st.x - x) * (st.x - x) + (st.y - y) * (st.y - y) : 900;
+      if (d < bd) {
+        bd = d;
+        best = st;
+      }
+    }
+    return !!best && knows(best.clan, 'plough');
+  }
+  // how far along they are: whole swathes done, and how far down the one in hand (every other one runs back)
+  function swathOf(w, now) {
+    const f = Math.max(0, Math.min(0.999, (now - w.at) / HAND_TICKS)) * SWATHES, k = Math.floor(f);
+    return { k, f: f - k, back: k & 1 };
+  }
+  // the part of each field already worked, laid over the ground picture, and where its worker stands
+  function drawFieldHands(s, a, dt) {
+    const now = gameNow(a), want = Math.max(20, Math.min(72, Math.ceil((s * dpr) / 8) * 8));
+    for (const [id, w] of fieldHands) {
+      let u = 0, v = 0, ang = w.ang;
+      if (w.on) {
+        const q = swathOf(w, now), part = q.back ? 1 - q.f : q.f;
+        u = part - 0.5;
+        v = (q.k + 0.5) / SWATHES - 0.5;
+        ang = w.vert ? (q.back ? -Math.PI / 2 : Math.PI / 2) : q.back ? Math.PI : 0;
+        const px = sx(w.x), py = sy(w.y);
+        if (onScreen(px, py, s * 2)) {
+          const key = want + detailSK;
+          if (!w.pic || w.key !== key) {
+            const c = w.pic || document.createElement('canvas'), cut = cutAt.get(w.i);
+            c.width = c.height = want;
+            const g = c.getContext('2d'), was = gs;
+            g.translate(-w.x * want, -w.y * want);
+            gs = detailSeason;
+            if (w.to === 0) cutAt.set(w.i, now); // the sheaves are bound and stooked as they go
+            drawField(g, w.x, w.y, w.i, w.to, want);
+            if (cut === undefined) cutAt.delete(w.i);
+            gs = was;
+            w.pic = c;
+            w.key = key;
+          }
+          ctx.save();
+          ctx.beginPath();
+          const box = (u0, v0, u1, v1) => (w.vert ? ctx.rect(px + v0 * s, py + u0 * s, (v1 - v0) * s, (u1 - u0) * s) : ctx.rect(px + u0 * s, py + v0 * s, (u1 - u0) * s, (v1 - v0) * s));
+          if (q.k) box(0, 0, 1, q.k / SWATHES);
+          box(q.back ? part : 0, q.k / SWATHES, q.back ? 1 : part, (q.k + 1) / SWATHES);
+          ctx.clip();
+          ctx.drawImage(w.pic, px, py, s, s);
+          ctx.restore();
+        }
+      }
+      // they ease to their place and back, never jumping
+      const e = Math.min(1, dt * 5);
+      w.u += (u - w.u) * e;
+      w.v += (v - w.v) * e;
+      if (ang !== null) {
+        if (w.ang === null) w.ang = ang;
+        w.ang += Math.atan2(Math.sin(ang - w.ang), Math.cos(ang - w.ang)) * Math.min(1, dt * 4);
+      }
+      if (!w.on && (!curPos.has(id) || Math.abs(w.u) + Math.abs(w.v) < 0.02)) fieldHands.delete(id);
+    }
+  }
+  // the worker's place and facing, for drawing the person
+  function atWork(o) {
+    const w = fieldHands.get(o.pr[0]);
+    return w ? { ...o, x: o.x + (w.vert ? w.v : w.u), y: o.y + (w.vert ? w.u : w.v), hand: w } : o;
+  }
+  const handGait = (g, w) => (g && w && w.on ? { ...g, fx: Math.cos(w.ang), fy: Math.sin(w.ang), mv: w.ox ? 1 : g.mv } : g);
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
   function groundImage(g, x0, y0, x1, y1, res = TPX) {
@@ -960,6 +1068,8 @@ const TribeMap = (() => {
       }
     }
   }
+  // whether people live close by (they cut the reeds, and their boats lie on the shore)
+  const nearHomes = (x, y) => !!snap && snap.settlements.some((st) => st.pop && Math.hypot(st.x - x, st.y - y) < 5 + Math.sqrt(st.pop) * 0.6);
   function drawFloor(c, x, y, i, P) {
     let out = 0;
     for (let d = 0; d < 4; d++) if (!isTree(x + [1, -1, 0, 0][d], y + [0, 0, 1, -1][d])) out++;
@@ -1065,7 +1175,11 @@ const TribeMap = (() => {
           const i = y * world.W + x, t = world.tiles[i];
           if (t === T.TREE) drawFloor(c, x, y, i, P);
           else if (t === T.SAND || t === T.GRASS) drawStrand(c, x, y, i, P);
+          else if (t === T.WATER && waterHoles) WaterArt.tile(c, x, y, i, P, watersNow(), (fx, fy) => shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)), gs, nearHomes(x, y));
+          if (t === T.GRASS && world.hills && !(wearLvl && wearLvl[i])) Hills.strew(c, x, y, i, P, world.hills[i], gs);
         }
+    for (let y = Math.max(0, y0 - 2); y <= Math.min(world.H - 1, y1 + 2); y++)
+      for (let x = Math.max(0, x0 - 2); x <= Math.min(world.W - 1, x1 + 2); x++) if (isTree(x, y)) drawEdge(c, x, y, y * world.W + x, P);
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
         for (let x = x0 - 1; x <= x1 + 1; x++) {
@@ -1088,11 +1202,13 @@ const TribeMap = (() => {
     if (terrDirty.length < 64) terrDirty.push([x0 * TPX, y0 * TPX, (x1 + 1) * TPX, (y1 + 1) * TPX]);
     else terrVer++; // so much changed: send it all again
   }
-  function paintTile(i) {
+  function paintTile(i, was = world.tiles[i]) {
     const x = i % world.W, y = Math.floor(i / world.W);
+    // by a wood a tile that turns into something else can bring or take the young growth two tiles away
+    const m = was !== world.tiles[i] && (was === T.TREE || woodWithin(x, y)) ? 2 : 1;
     sandChanged(x, y);
-    paintRegion(x - 1, y - 1, x + 1, y + 1);
-    dirtyDetail(x, y);
+    paintRegion(x - m, y - m, x + m, y + m);
+    dirtyDetail(x, y, m);
     if (wornLvl && wornLvl[i]) wornChanged(x, y); // crops hide more of the bare ground than grass does
   }
   function buildTerrain() {
@@ -1150,6 +1266,7 @@ const TribeMap = (() => {
   }
   // the small things on the ground when the GPU puts the ground together: flowers, grain, ore, worn patches, dearths
   function groundMarks(s) {
+    if (s >= CLOSE * 0.6) ensureFit(); // the mines keep clear of the houses
     ctx.imageSmoothingEnabled = true;
     drawBloom(s);
     drawDearths(s);
@@ -1180,9 +1297,9 @@ const TribeMap = (() => {
   let groundVer = 0, groundBusy = false, groundKey = '', groundAt = 0, groundSame = false, grainKey = '';
   const DETAIL_BYTES = 100e6; // squares kept, at most this much image memory
   const DETAIL_P = [20, 28, 40, 56, 72]; // pixels a tile the squares are drawn at, picked to suit the zoom
-  function dirtyDetail(x, y) {
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
+  function dirtyDetail(x, y, m = 1) {
+    for (let dy = -m; dy <= m; dy++)
+      for (let dx = -m; dx <= m; dx++) {
         const e = detail.get(Math.floor((y + dy) / CH) * 4096 + Math.floor((x + dx) / CH));
         if (e) e.dirty = true;
       }
@@ -1322,16 +1439,44 @@ const TribeMap = (() => {
     overTiles = world.tiles.slice();
     overAt = performance.now();
   }
-  // repaint the season overlays for tiles x0..x1, y0..y1 (plus a tile of margin for the blends)
+  // How much crown stands over each overlay pixel of tiles x0..x1, y0..y1: [every tree, the broadleaves]. Taken from
+  // the trees as they are drawn, each a soft round, so the tints keep to the crowns and not to the tiles.
+  function crownCover(x0, y0, x1, y1) {
+    const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX, all = new Float32Array(w * hh), pine = new Float32Array(w * hh), leafy = new Float32Array(w * hh);
+    const stamp = (a, tx, ty, tr) => {
+      // over the crown and the shadow beside it
+      const X = (tx + tr * 0.1 - x0) * SPX - 0.5, Y = (ty + tr * 0.12 - y0) * SPX - 0.5, R0 = tr * 0.9 * SPX, R1 = (tr * 1.3 + 0.1) * SPX;
+      for (let v = Math.max(0, Math.ceil(Y - R1)); v <= Math.min(hh - 1, Y + R1); v++)
+        for (let u = Math.max(0, Math.ceil(X - R1)); u <= Math.min(w - 1, X + R1); u++) {
+          const d = Math.hypot(u - X, v - Y);
+          if (d >= R1) continue;
+          const f = d <= R0 ? 1 : (R1 - d) / (R1 - R0), k = v * w + u;
+          a[k] = 1 - (1 - a[k]) * (1 - f); // neighbouring crowns close up
+        }
+    };
+    for (let y = Math.max(0, y0 - 2); y <= Math.min(world.H - 1, y1 + 2); y++)
+      for (let x = Math.max(0, x0 - 2); x <= Math.min(world.W - 1, x1 + 2); x++) {
+        if (!isTree(x, y)) continue;
+        const i = y * world.W + x, [tx, ty, tr, con] = treeShape(x, y, i, world.res[i]), a = con ? pine : leafy;
+        stamp(a, tx, ty, tr);
+        edgeGrowth(x, y, i, (ex, ey, er) => stamp(a, ex, ey, er));
+      }
+    for (let k = 0; k < all.length; k++) {
+      all[k] = 1 - (1 - pine[k]) * (1 - leafy[k]);
+      leafy[k] *= 1 - 0.7 * pine[k];
+    }
+    return [all, leafy];
+  }
+  // repaint the season overlays for tiles x0..x1, y0..y1 (plus two tiles of margin for the blends and the young growth)
   function paintOver(x0, y0, x1, y1) {
-    x0 = Math.max(0, x0 - 1);
-    y0 = Math.max(0, y0 - 1);
-    x1 = Math.min(world.W - 1, x1 + 1);
-    y1 = Math.min(world.H - 1, y1 + 1);
+    x0 = Math.max(0, x0 - 2);
+    y0 = Math.max(0, y0 - 2);
+    x1 = Math.min(world.W - 1, x1 + 2);
+    y1 = Math.min(world.H - 1, y1 + 2);
     const w = (x1 - x0 + 1) * SPX, hh = (y1 - y0 + 1) * SPX;
     const snow = over.snow.g.createImageData(w, hh), autumn = over.autumn.g.createImageData(w, hh), bare = over.bare.g.createImageData(w, hh), dry = over.dry.g.createImageData(w, hh);
     const S = snow.data, A = autumn.data, B = bare.data, D = dry.data;
-    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+    const ramp = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v), [crowns, leaves] = crownCover(x0, y0, x1, y1);
     for (let py = 0; py < hh; py++)
       for (let px = 0; px < w; px++) {
         const fx = x0 + (px + 0.5) / SPX, fy = y0 + (py + 0.5) / SPX, k = (py * w + px) * 4;
@@ -1343,7 +1488,10 @@ const TribeMap = (() => {
           S[k] = 214; S[k + 1] = 230; S[k + 2] = 242; S[k + 3] = 40 + ice * 190;
           continue;
         }
-        const tr = ramp(field(fx, fy, isTree) * 1.25);
+        const at = py * w + px, wooded = woodWithin(fx, fy);
+        if (wooded) bendWood(fx, fy);
+        // inside a wood the gaps between the crowns count as wood too
+        const tr = Math.max(crowns[at], wooded ? ramp(field(bent[0], bent[1], isTree) * 2.5 - 1.5) : 0);
         const drift = vnoise(fx * 0.8, fy * 0.8, 54) * 0.6 + vnoise(fx * 2.1, fy * 2.1, 55) * 0.4;
         // snow: deep on open ground, in drifts; thin under the trees so the crowns stay dark and dusted
         const open = 225 + (drift - 0.5) * 50, under = 95 + drift * 40;
@@ -1353,7 +1501,7 @@ const TribeMap = (() => {
         // mostly yellows, ochres and browns, some still olive, a few russet (pure reds everywhere looked like sweets)
         const [ar, ag, ab] = hue < 0.32 ? [150, 150, 62] : hue < 0.48 ? [212, 172, 52] : hue < 0.6 ? [198, 136, 52] : hue < 0.72 ? [150, 104, 62] : [172, 76, 42];
         // the broadleaf trees turn (pines and firs keep their green); round them, fallen leaves and dry gold
-        const core = ramp((field(fx, fy, isLeafy) * 1.3 - 0.35) / 0.45);
+        const core = Math.max(leaves[at], wooded ? ramp(field(bent[0], bent[1], isLeafy) * 2.5 - 1.5) : 0);
         A[k] = 176 + (ar - 176) * core; A[k + 1] = 140 + (ag - 140) * core; A[k + 2] = 64 + (ab - 64) * core;
         A[k + 3] = 40 + 170 * core;
         // winter: the broadleaf trees stand bare, grey-brown; the pines stay dark green
@@ -1494,9 +1642,10 @@ const TribeMap = (() => {
           const ci = (h(i, 82) * BLOOM_COL.length) | 0, n = 2 + ((h(i, 83) * 4) | 0);
           for (let k = 0; k < n; k++) dot(sx(x + h(i, 84 + k)), sy(y + h(i, 90 + k)), BLOOM_COL[ci], ci === 2 ? '#b07a20' : '#e0b030');
         } else if (t === T.BUSH) {
+          const [bx, by] = bushAt(x, y, i);
           for (let k = 0; k < 6; k++) {
             const an = h(i, 96 + k) * 6.283, d = 0.12 + h(i, 102 + k) * 0.16;
-            dot(sx(x + 0.5 + Math.cos(an) * d), sy(y + 0.5 + Math.sin(an) * d), '#fbf7ee', '#e6c650');
+            dot(sx(bx + Math.cos(an) * d), sy(by + Math.sin(an) * d), '#fbf7ee', '#e6c650');
           }
         }
       }
@@ -1515,8 +1664,8 @@ const TribeMap = (() => {
     if (uiCanvas) {
       uiCanvas.width = objCanvas.width = canvas.width;
       uiCanvas.height = objCanvas.height = canvas.height;
-      lightCanvas.width = Math.max(1, Math.ceil(W / 4));
-      lightCanvas.height = Math.max(1, Math.ceil(H / 4));
+      lightCanvas.width = Math.max(1, Math.ceil(W / 2));
+      lightCanvas.height = Math.max(1, Math.ceil(H / 2));
       maskCanvas.width = Math.max(1, Math.ceil(W * MK));
       maskCanvas.height = Math.max(1, Math.ceil(H * MK));
     }
@@ -1576,6 +1725,12 @@ const TribeMap = (() => {
           g.fx += ((best.x - x) / dd - g.fx) * k;
           g.fy += ((best.y - y) / dd - g.fy) * k;
         }
+      }
+      const at = WorkSites.facing(id); // someone at their workshop turns to the work
+      if (at) {
+        const k = Math.min(1, dt * 5);
+        g.fx += (at[0] - g.fx) * k;
+        g.fy += (at[1] - g.fy) * k;
       }
       // let the stride settle back to feet together
       if (g.mv < 0.05) g.ph = g.ph < 0.5 ? g.ph * 0.9 : 1 - (1 - g.ph) * 0.9;
@@ -1892,15 +2047,29 @@ const TribeMap = (() => {
       pplLook.clear();
     }
   }
-  const TASK_TOOL = { pilgrim: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'hammer', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
+  const TASK_TOOL = { pilgrim: 'staff', chop: 'axe', till: 'hoe', farm: 'hoe', hunt: 'spear', mine: 'pick', build: 'hammer', mend: 'hammer', craft: 'hammer', smelt: 'rake', grind: 'none', thresh: 'none', spin: 'none', sew: 'none', pot: 'none', forage: 'basket', heal: 'basket', nurse: 'basket', herd: 'crook', pray: 'staff', fish: 'rod' };
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
-  const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1 };
+  const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1, grind: 1, thresh: 1 };
   // all that shows of one person: their build, clothes and gear (person-art.js paints it)
+  // What each person's people know how to make (0 tied pelts to 5 full dyes; the snapshot's dress digits). New ways
+  // spread slowly: a quarter of folk, and half the old, still dress the way of the age before
+  let dressSnap = null;
+  const dressAt = new Map();
+  function dressOf(pr) {
+    if (dressSnap !== snap) {
+      dressSnap = snap;
+      dressAt.clear();
+      if (snap.dress) snap.people.forEach((q, i) => dressAt.set(q[0], +snap.dress[i]));
+    }
+    const d = dressAt.has(pr[0]) ? dressAt.get(pr[0]) : 5;
+    return d > 1 && !pr[12] && h(pr[0], 33) < (pr[4] > 55 ? 0.5 : 0.25) ? d - 1 : d;
+  }
   function lookOf(pr, cloth, skin, war) {
     const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
     const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0;
     const style = Math.floor(h(id, 23) * 3);
     return {
+      era: dressOf(pr), v: id % 3,
       cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, war: war ? 1 : 0, pilgrim: task === 'pilgrim' ? 1 : 0,
       cold, hood: cold && band >= 2 && h(id, 29) > 0.5 ? 1 : 0, style,
       hair: band === 3 ? (h(id, 13) > 0.5 ? '#e6e4de' : '#bdb9b0') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
@@ -1915,10 +2084,10 @@ const TribeMap = (() => {
   function personLook(pr, r, cloth, skin, war) {
     const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
     const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
-    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0;
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0, era = dressOf(pr);
     const sig = ((((((((qi * 16 + (job || 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold) * 2 + grown) * 2) + (war ? 1 : 0)) * 2 + (task === 'pilgrim' ? 1 : 0);
     let e = pplLook.get(id);
-    if (e && e.sig === sig && e.cloth === cloth && e.skin === skin) return e;
+    if (e && e.sig === sig && e.era === era && e.cloth === cloth && e.skin === skin) return e;
     const L = lookOf(pr, cloth, skin, war);
     const q = '|' + qi, rq = Math.pow(HOME_STEP, qi);
     const part = (k) => {
@@ -1927,15 +2096,15 @@ const TribeMap = (() => {
       return e;
     };
     // a trade's things are not worn by children, the great or men at war, so those share pictures whatever their trade
-    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex].join();
+    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex, era].join();
     const set = {
       qi, rq, L,
-      body: part(['b', cloth, wears, L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
-      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? L.wool : ''].join('|') + q),
+      body: part(['b', cloth, wears, band < 2 || L.war || L.rank ? '' : L.v, era === 0 ? skin : '', L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
+      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? (era <= 1 ? cloth : L.wool) : ''].join('|') + q),
       arm: part(['a', cloth, skin, wears, cold, cold ? L.wool : ''].join('|') + q),
     };
     // the look they had (at the last zoom step, say) stands in while the new one's pictures are painted
-    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, cloth, skin, set, prev: null }));
+    if (e) { e.prev = e.set; e.sig = sig; e.era = era; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, era, cloth, skin, set, prev: null }));
     return e;
   }
   // body, head and arms, each turned to way i of 16 (side -1, the right arm, is the left one mirrored), with the light
@@ -1960,8 +2129,9 @@ const TribeMap = (() => {
     ctx.bezierCurveTo(x + r * 0.7, y - r * 1.1, x + r * 1.6, y - r * 0.1, x, y + r);
     ctx.fill();
   }
-  function drawPerson(pr, x, y, s, t, gt) {
-    const [id, , , sex, age, carry, task, asleep, name, boat0, job, sick, rank, starving, fled] = pr;
+  function drawPerson(pr, x, y, s, t, gt, hand) {
+    const [id, , , sex, age, carry, task, asleep, name, boat1, job, sick, rank, starving, fled] = pr;
+    const boat0 = hand && hand.on && hand.ox ? 3 : boat1;
     const war = task === 'raid' || task === 'defend', foe = war ? foeDir(pr, x, y) : null, up = war ? storm.get(id) : null, boat = up && up.slot ? 0 : boat0;
     // men in the ranks stand close: drawn a little smaller there, so each can be told from the next
     const size = age < 3 ? 0.19 : age < 12 ? 0.22 + age * 0.006 : foe || (up && up.slot) ? 0.31 : age < 17 ? 0.29 + (age - 12) * 0.012 : age > 55 ? 0.335 : sex === 'f' ? 0.345 : 0.37;
@@ -1978,22 +2148,24 @@ const TribeMap = (() => {
         y = b.y;
       }
     } else if (boat === 3 && !asleep) {
-      // a yoke of oxen drawing the plough ahead of its driver
-      const ox = sx(x) + s * 1.02, oy = sy(y), hitch = ox + s * 0.35, stem = Math.max(1, s * 0.055);
+      // a yoke of oxen drawing the plough ahead of its driver, the way the furrow runs
+      const ang = hand && hand.ang !== null ? hand.ang : 0, ca = Math.cos(ang), sa = Math.sin(ang), at = (u, v) => [sx(x) + (u * ca - v * sa) * s, sy(y) + (u * sa + v * ca) * s];
       ctx.lineCap = 'round';
-      const pole = (c, w, x1, y1, x2, y2) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
-      pole('rgba(52,34,20,0.5)', s * 0.12, sx(x) - s * 0.5, oy + s * 0.04, sx(x) + s * 0.45, oy + s * 0.04); // the fresh furrow
-      for (const sd of [-1, 1]) drawAnimal('cow', { coat: id % 5, male: true }, ox, oy + sd * s * 0.2, s * 0.9, 0, { moving: true, clock: t * 0.7 + (sd > 0 ? 0.3 : 0) + id });
-      pole('#5a4228', stem, sx(x) + s * 0.4, oy, hitch, oy); // the beam between them
-      pole('#7a5c38', stem * 1.3, hitch, oy - s * 0.34, hitch, oy + s * 0.34); // the yoke across their necks
-      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy - s * 0.1, sx(x) + s * 0.46, oy); // the stilts he steers by
-      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy + s * 0.1, sx(x) + s * 0.46, oy);
+      const pole = (c, w, u1, v1, u2, v2) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(...at(u1, v1)); ctx.lineTo(...at(u2, v2)); ctx.stroke(); };
+      const stem = Math.max(1, s * 0.055);
+      if (!hand) pole('rgba(52,34,20,0.5)', s * 0.12, -0.5, 0.04, 0.45, 0.04); // the fresh furrow
+      for (const sd of [-1, 1]) drawAnimal('cow', { coat: id % 5, male: true }, ...at(1.02, sd * 0.2), s * 0.9, ang, { moving: true, clock: t * 0.7 + (sd > 0 ? 0.3 : 0) + id });
+      pole('#5a4228', stem, 0.4, 0, 1.37, 0); // the beam between them
+      pole('#7a5c38', stem * 1.3, 1.37, -0.34, 1.37, 0.34); // the yoke across their necks
+      pole('#5a4228', stem * 1.3, 0.18, -0.1, 0.46, 0); // the stilts he steers by
+      pole('#5a4228', stem * 1.3, 0.18, 0.1, 0.46, 0);
       ctx.lineCap = 'butt';
     }
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     // at war a man wears his people's colour, no two dyed quite alike, and mail dulls it
     const A = war || (task === 'homeward' && warSide.has(id)) ? armsFor(foe ? foe.B[foe.atk ? 7 : 8] : warSide.get(id), pr) : null;
-    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const era = dressOf(pr), dyed = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const cloth = A ? (era <= 1 ? WarArt.mix(dyed, '#8a6440', 0.45) : dyed) : PersonArt.clothOf(dyed, era, id, rank);
     const px = sx(x), py = sy(y);
     if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
     if (asleep === 3) {
@@ -2066,7 +2238,7 @@ const TribeMap = (() => {
     const pics = !!(bodyE && headE);
     if (limbs) {
       // feet, one ahead and one behind as they walk, together when they stand
-      const st = r * (pics && band === 3 ? 0.75 : 0.95) * mv, fr = Math.max(0.9, r * 0.3), shoe = age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
+      const st = r * (pics && band === 3 ? 0.75 : 0.95) * mv, fr = Math.max(0.9, r * 0.3), shoe = era === 0 && snowNow < 0.35 ? skin : age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
       ctx.fillStyle = shoe;
       ctx.beginPath();
       for (const side of [1, -1]) {
@@ -2084,7 +2256,7 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'scout' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
+      const tk = limbs && !carry && !(boat === 3 && hand) && task !== 'raid' && task !== 'defend' && task !== 'scout' ? (hand && hand.on && hand.to === 0 && 'sickle') || TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
       if (limbs && r * pK >= 7) { // farther out the arms would be a pixel or two
         // arms swing against the legs; the right hand holds the tool still, or works it
@@ -2488,7 +2660,10 @@ const TribeMap = (() => {
     }
     ctx.restore();
   }
+  // a public building's roof under snow: white on both slopes, the one turned from the light bluer and darker
+  const roofSnowed = (c1, c2) => (civPart ? [snowyHex(c1, 6), snowyHex(c2, -26)] : [c1, c2]);
   function roofPitched(cx, cy, w, hh, c1, c2, mat, seed = 0, ts = 0) {
+    [c1, c2] = roofSnowed(c1, c2);
     // seen from above: two roof halves split along a ridge, the lit one and the shaded one, hipped at the
     // gable ends, with courses of thatch or tiles running along them and a dark ridge
     const e = Math.min(w, hh) * 0.28, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2;
@@ -2540,173 +2715,6 @@ const TribeMap = (() => {
     ctx.strokeStyle = 'rgba(0,0,0,0.35)';
     ctx.lineWidth = 1;
     ctx.strokeRect(x0, y0, w, hh);
-  }
-
-  function drawHome(style, cx, cy, s, id) {
-    const r = s * 0.85;
-    if (style === 'mud') {
-      // a flat-roofed house of mud brick, no two alike: longer or squarer, some with a lean-to at the side,
-      // reed matting on the roof, beam ends through the walls, and a woodpile or pots by the door
-      const v = Math.round((h(id, 43) - 0.5) * 24), w = r * (1.5 + h(id, 47) * 0.35), hh = w * (0.72 + h(id, 48) * 0.28);
-      const wall = `rgb(${150 + v},${112 + v},${72 + v})`, roof = `rgb(${196 + v},${154 + v},${102 + v})`, roof2 = `rgb(${180 + v},${134 + v},${84 + v})`;
-      const side = h(id, 49), lean = side < 0.45 ? (side < 0.22 ? -1 : 1) : 0, lw = w * 0.42, lh = hh * 0.62;
-      const lx = cx + lean * (w / 2 + lw / 2 - s * 0.04), ly = cy + hh / 2 - lh / 2;
-      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.2, 'rgba(0,0,0,0.3)');
-      if (lean) rect(lx - lw / 2 + s * 0.15, ly - lh / 2 + s * 0.2, lw, lh + s * 0.12, 'rgba(0,0,0,0.25)');
-      // the sunlit front wall below the roof edge, with a dark doorway
-      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.28, wall);
-      const door = cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4;
-      rect(door, cy + hh / 2, w * 0.2, s * 0.23, '#3a2818');
-      rect(cx - w / 2, cy - hh / 2, w, hh, roof);
-      rect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08, w * 0.84, hh - w * 0.16, roof2); // flat roof inside its parapet
-      // reed matting laid across the roof
-      ctx.fillStyle = `rgba(120,86,48,0.22)`;
-      const mats = 3 + ((h(id, 50) * 3) | 0);
-      for (let k = 1; k <= mats; k++) ctx.fillRect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08 + ((hh - w * 0.16) * k) / (mats + 1), w * 0.84, Math.max(1, s * 0.035));
-      ctx.strokeStyle = '#8f6a40';
-      ctx.lineWidth = Math.max(1, s * 0.05);
-      ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
-      // beam ends poking out of the front and back walls
-      ctx.fillStyle = '#5e4128';
-      const beams = 3 + ((h(id, 51) * 2) | 0), bz = Math.max(1, s * 0.07);
-      for (let k = 0; k < beams; k++) {
-        const bx = cx - w / 2 + (w * (k + 0.5)) / beams - bz / 2;
-        ctx.fillRect(bx, cy - hh / 2 - bz * 0.8, bz, bz);
-        ctx.fillRect(bx, cy + hh / 2 - bz * 0.2, bz, bz * 0.8);
-      }
-      if (fine(s)) {
-        // the mud plaster: mottled where it was patched, a few cracks, rain-darkened along the parapet,
-        // a window with shutters beside the door and a worn step before it
-        const fd = matFade(), ix = cx - w / 2 + w * 0.08, iy = cy - hh / 2 + w * 0.08, iw = w * 0.84, ih = hh - w * 0.16;
-        for (let k = 0; k < 7; k++) {
-          ctx.fillStyle = k % 2 ? `rgba(226,190,140,${0.22 * fd})` : `rgba(120,84,48,${0.16 * fd})`;
-          ctx.beginPath();
-          ctx.ellipse(ix + h(id, 320 + k) * iw, iy + h(id, 330 + k) * ih, s * (0.06 + h(id, 340 + k) * 0.1), s * (0.04 + h(id, 350 + k) * 0.06), h(id, 360 + k) * 3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.strokeStyle = `rgba(80,52,26,${0.4 * fd})`;
-        ctx.lineWidth = Math.max(0.6, s * 0.012);
-        ctx.beginPath();
-        for (let k = 0; k < 3; k++) {
-          let x = ix + h(id, 370 + k) * iw, y = iy + h(id, 375 + k) * ih;
-          ctx.moveTo(x, y);
-          for (let j = 0; j < 3; j++) {
-            x += (h(id, 380 + k * 4 + j) - 0.5) * s * 0.16;
-            y += (h(id, 395 + k * 4 + j) - 0.3) * s * 0.12;
-            ctx.lineTo(x, y);
-          }
-        }
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(90,60,30,${0.3 * fd})`;
-        ctx.lineWidth = Math.max(1.5, s * 0.06);
-        ctx.strokeRect(ix, iy, iw, ih);
-        const wx = door < cx ? cx + w * 0.24 : cx - w * 0.26;
-        shutteredWindow(wx, cy + hh / 2 + s * 0.02, s * 0.1, s * 0.1, id);
-        doorStep(door, cy + hh / 2 + s * 0.22, w * 0.2, s);
-      }
-      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -hh * 0.25 : hh * 0.06), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
-      if (lean) {
-        // a lower lean-to for the goats or the stores, roofed with thatch
-        rect(lx - lw / 2, ly + lh / 2 - s * 0.04, lw, s * 0.2, wall);
-        rect(lx - lw / 2, ly - lh / 2, lw, lh, h(id, 52) < 0.5 ? '#a48a52' : '#9a7c48');
-        ctx.fillStyle = 'rgba(80,60,30,0.3)';
-        for (let k = 1; k < 4; k++) ctx.fillRect(lx - lw / 2 + (lw * k) / 4, ly - lh / 2, Math.max(1, s * 0.03), lh);
-      }
-      // by the door: a stack of firewood, or water jars
-      const by = h(id, 53), dx = door + (by < 0.5 ? w * 0.3 : -w * 0.16), dy = cy + hh / 2 + s * 0.3;
-      if (by < 0.35) {
-        ctx.fillStyle = '#6b4a2c';
-        for (let k = 0; k < 3; k++) ctx.fillRect(dx, dy - k * s * 0.07, s * 0.28, Math.max(1, s * 0.06));
-      } else if (by < 0.7) {
-        circle(dx + s * 0.05, dy, Math.max(0.8, s * 0.08), '#b0643a');
-        circle(dx + s * 0.22, dy + s * 0.02, Math.max(0.8, s * 0.07), '#9a5432');
-      }
-      return;
-    }
-    if (style === 'stone') {
-      const w = r * 1.8, hh = r * 1.5;
-      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.25, 'rgba(0,0,0,0.3)');
-      rect(cx - w / 2, cy - hh / 2, w, hh, '#8d8a82');
-      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, '#7a776f'); // stone front wall
-      for (let k = 1; k < 4; k++) rect(cx - w / 2, cy + hh / 2 + k * s * 0.08, w, 1, 'rgba(0,0,0,0.15)');
-      rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
-      if (fine(s)) {
-        stoneCourses(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, s * 0.6, id);
-        rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
-        shutteredWindow(cx + (h(id, 22) > 0.5 ? w * 0.28 : -w * 0.28), cy + hh / 2 + s * 0.08, s * 0.1, s * 0.11, id);
-        doorStep(cx - w * 0.08, cy + hh / 2 + s * 0.26, w * 0.16, s);
-      }
-      roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a', 'tile', id, s);
-      if (fine(s)) chimney(cx + w * 0.28, cy - hh * 0.32, w * 0.12, true, s);
-      else rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
-      return;
-    }
-    // a hide tent: each one sewn from different skins, some patched, the poles not quite evenly spaced
-    const tone = Math.round((h(id, 54) - 0.5) * 30), hr = r * (0.9 + h(id, 55) * 0.18);
-    circle(cx + s * 0.12, cy + s * 0.15, hr, 'rgba(0,0,0,0.3)');
-    circle(cx, cy, hr, `rgb(${139 + tone},${106 + tone},${62 + tone * 0.6})`);
-    if (h(id, 56) < 0.6) {
-      // a patch of a paler or darker hide
-      const pa = h(id, 57) * Math.PI * 2;
-      ctx.fillStyle = h(id, 58) < 0.5 ? 'rgba(200,170,120,0.45)' : 'rgba(70,50,30,0.35)';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, hr, pa, pa + 0.9);
-      ctx.fill();
-    }
-    ctx.strokeStyle = '#6e5230';
-    ctx.lineWidth = Math.max(1, s * 0.05);
-    const poles = 7 + ((h(id, 59) * 3) | 0), turn = h(id, 60) * 3;
-    for (let k = 0; k < poles; k++) {
-      const a = (k / poles) * Math.PI * 2 + turn + (h(id, 70 + k) - 0.5) * 0.25;
-      const r = hr;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-      ctx.stroke();
-    }
-    if (fine(s)) {
-      // the skins sewn edge to edge (stitched seams between the poles), worn paler on top, sooty round the smoke hole
-      const fd = matFade();
-      ctx.strokeStyle = `rgba(60,40,20,${0.45 * fd})`;
-      ctx.lineWidth = Math.max(0.6, s * 0.014);
-      ctx.setLineDash([Math.max(1, s * 0.03), Math.max(1, s * 0.025)]);
-      ctx.beginPath();
-      for (let k = 0; k < poles; k++) {
-        const a = ((k + 0.5) / poles) * Math.PI * 2 + turn + (h(id, 90 + k) - 0.5) * 0.3;
-        ctx.moveTo(cx + Math.cos(a) * hr * 0.3, cy + Math.sin(a) * hr * 0.3);
-        ctx.lineTo(cx + Math.cos(a) * hr * 0.97, cy + Math.sin(a) * hr * 0.97);
-      }
-      ctx.moveTo(cx + hr * 0.82, cy);
-      ctx.arc(cx, cy, hr * 0.82, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      const g = ctx.createRadialGradient(cx - hr * 0.3, cy - hr * 0.3, hr * 0.1, cx, cy, hr);
-      g.addColorStop(0, `rgba(255,236,200,${0.18 * fd})`);
-      g.addColorStop(0.6, 'rgba(255,236,200,0)');
-      g.addColorStop(1, `rgba(30,18,8,${0.22 * fd})`);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, hr, 0, Math.PI * 2);
-      ctx.fill();
-      circle(cx, cy, hr * 0.36, `rgba(26,18,10,${0.35 * fd})`);
-      // a hide flap tied back over the door, on the side away from the wind
-      const da = h(id, 61) * Math.PI * 2;
-      ctx.fillStyle = `rgba(90,64,36,${0.8 * Math.max(fd, 0.5)})`;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(da - 0.18) * hr * 0.55, cy + Math.sin(da - 0.18) * hr * 0.55);
-      ctx.lineTo(cx + Math.cos(da - 0.25) * hr * 1.02, cy + Math.sin(da - 0.25) * hr * 1.02);
-      ctx.lineTo(cx + Math.cos(da + 0.25) * hr * 1.02, cy + Math.sin(da + 0.25) * hr * 1.02);
-      ctx.closePath();
-      ctx.fill();
-    }
-    circle(cx, cy, hr * 0.22, '#5a4228');
-    if (fine(s)) circle(cx, cy, hr * 0.14, '#1e150d');
-    ctx.strokeStyle = '#a3814e';
-    ctx.lineWidth = Math.max(1, s * 0.04);
-    ctx.beginPath();
-    ctx.arc(cx, cy, hr * 0.6, 0, Math.PI * 2);
-    ctx.stroke();
   }
 
   // a round roof seen from above (a cone of thatch, boards, slate or lead), lit from the upper left
@@ -2771,6 +2779,7 @@ const TribeMap = (() => {
   }
   // a pyramid roof over a rect (a tower or a keep), four faces meeting at a point
   function pyramidRoof(cx, cy, w, hh, c1, c2, mat, seed, s) {
+    [c1, c2] = roofSnowed(c1, c2);
     const x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - hh / 2, y1 = cy + hh / 2, fd = matFade();
     const F = [[[[x0, y0], [x1, y0], [cx, cy]], 0, c1], [[[x0, y0], [x0, y1], [cx, cy]], 3, c1], [[[x1, y0], [x1, y1], [cx, cy]], 1, c2], [[[x0, y1], [x1, y1], [cx, cy]], 2, c2]];
     for (const [P, fall, c] of F) {
@@ -2783,6 +2792,7 @@ const TribeMap = (() => {
   }
   // the roofs of four ranges round a square court: each range pitched, its ridge halfway across
   function courtRoof(cx, cy, w, iw, c1, c2, mat, seed, s) {
+    [c1, c2] = roofSnowed(c1, c2);
     const o = w / 2, i = iw / 2, m = (o + i) / 2, fd = matFade();
     const P = (a) => a.map(([x, y]) => [cx + x, cy + y]);
     const F = [
@@ -2815,30 +2825,17 @@ const TribeMap = (() => {
   function drawCivic(b, cx, cy, s, t) {
     const S = civPart !== 2, L = civPart !== 1;
     if (!S && !CIVIC_LIVE.has(b.kind)) return;
+    if (CivicArt.has(b.kind)) { // civic-art.js: temples, markets and the other places where people gather
+      ctx.save();
+      ctx.translate(cx, cy);
+      CivicArt.paint({ ctx, fine: fine(s), snow: snowNow, style: b.style, h, snowy: snowyHex, matFade, roofFace, ridgeCap, stoneCourses, courtRoof, pyramidRoof, chimney }, b, s);
+      ctx.restore();
+      return;
+    }
     const lw = Math.max(1, s * 0.05);
     const stone = b.style === 'stone', wall = stone ? '#8d8a82' : b.style === 'mud' ? '#c49a66' : '#8b6a3e';
     const shadow = (w, hh) => rect(cx - w / 2 + s * 0.15, cy - hh / 2 + s * 0.18, w, hh, 'rgba(0,0,0,0.3)');
     switch (b.kind) {
-      case 'well': { // a stone ring round dark water, a small roof on posts and a bucket
-        circle(cx + s * 0.12, cy + s * 0.15, s * 0.62, 'rgba(0,0,0,0.3)');
-        circle(cx, cy, s * 0.6, '#8d8a82');
-        circle(cx, cy, s * 0.42, '#2c3a48');
-        circle(cx - s * 0.1, cy - s * 0.1, s * 0.12, 'rgba(160,190,220,0.5)');
-        rect(cx - s * 0.7, cy - s * 0.08, s * 1.4, s * 0.16, '#6e5236');
-        rect(cx + s * 0.18, cy - s * 0.02, s * 0.16, s * 0.22, '#9a7a44');
-        break;
-      }
-      case 'shrine': { // a ring of standing stones around a flat altar
-        circle(cx, cy, s * 0.9, 'rgba(120,110,90,0.35)');
-        for (let k = 0; k < 7; k++) {
-          const a = (k / 7) * Math.PI * 2;
-          const px = cx + Math.cos(a) * s * 0.75, py = cy + Math.sin(a) * s * 0.75;
-          rect(px - s * 0.12 + s * 0.06, py - s * 0.18 + s * 0.08, s * 0.24, s * 0.36, 'rgba(0,0,0,0.3)');
-          rect(px - s * 0.12, py - s * 0.18, s * 0.24, s * 0.36, '#b8b4a8');
-        }
-        rect(cx - s * 0.25, cy - s * 0.15, s * 0.5, s * 0.3, '#9a958a');
-        return;
-      }
       case 'granary': { // round store on stilts, under a cone of thatch
         if (!S) return;
         for (const [dx, dy] of [[-0.55, -0.55], [0.55, -0.55], [-0.55, 0.55], [0.55, 0.55]]) rect(cx + dx * s - s * 0.08, cy + dy * s - s * 0.08, s * 0.16, s * 0.16, '#5a4228');
@@ -2853,50 +2850,14 @@ const TribeMap = (() => {
         }
         return;
       }
-      case 'kiln': { // clay dome with a smoking vent
-        if (S) {
-          circle(cx + s * 0.15, cy + s * 0.18, s * 0.7, 'rgba(0,0,0,0.3)');
-          circle(cx, cy, s * 0.7, '#a6533a');
-          circle(cx, cy, s * 0.45, '#8c4430');
-          if (fine(s)) {
-            domeBricks(cx, cy, s * 0.7, b.id, s);
-            const g = ctx.createRadialGradient(cx, cy, s * 0.15, cx, cy, s * 0.5);
-            g.addColorStop(0, 'rgba(20,12,8,0.55)');
-            g.addColorStop(1, 'rgba(20,12,8,0)');
-            ctx.fillStyle = g;
-            ctx.beginPath();
-            ctx.arc(cx, cy, s * 0.5, 0, Math.PI * 2);
-            ctx.fill();
-            rect(cx - s * 0.12, cy + s * 0.55, s * 0.24, s * 0.16, '#2a1810'); // the stoke hole
-            circle(cx, cy + s * 0.6, s * 0.06, '#ff8a3a');
-          }
-          circle(cx, cy, s * 0.2, '#ff8a3a');
-        }
-        if (L) for (let k = 0; k < 3; k++) {
-          const ph = (t * 0.4 + k / 3) % 1;
-          ctx.globalAlpha = 0.45 * (1 - ph);
-          circle(cx + Math.sin(t + k) * s * 0.2, cy - s * (0.3 + ph * 1.6), s * (0.18 + ph * 0.35), '#cfcac2');
-          ctx.globalAlpha = 1;
-        }
+      case 'kiln':
+      case 'forge': // the town's workshops: work-sites.js and work-art.js
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (S) WorkSites.building(ctx, b, s);
+        if (L) WorkSites.live(ctx, b.kind, b, s, t);
+        ctx.restore();
         return;
-      }
-      case 'forge': { // dark smithy with a glowing hearth
-        const w = s * 1.7;
-        if (S) {
-          shadow(w, w);
-          rect(cx - w / 2, cy - w / 2, w, w, '#4a4440');
-          roofPitched(cx, cy, w * 0.9, w * 0.9, '#5e5650', '#45403c', 'slate', b.id, s);
-          if (fine(s)) chimney(cx + w * 0.3, cy + w * 0.1, s * 0.28, true, s); // the hearth's stack, the roof sooted round it
-        }
-        if (L) {
-          ctx.save();
-          ctx.shadowColor = '#ff8a2a';
-          ctx.shadowBlur = s * (0.6 + 0.3 * Math.sin(t * 6));
-          circle(cx + w * 0.3, cy + w * 0.3, s * 0.2, '#ffa040');
-          ctx.restore();
-        }
-        return;
-      }
       case 'hall': { // the chief's long hall
         const w = s * 2.8, hh = s * 1.5;
         shadow(w, hh);
@@ -2935,81 +2896,6 @@ const TribeMap = (() => {
         if (fine(s)) rect(cx - w * 0.38 + s * 0.08, cy - hh / 2 - s * 0.5 + s * 0.2, s * 0.35, s * 0.05, 'rgba(0,0,0,0.26)');
         return;
       }
-      case 'temple': { // stone platform with columns and a raised centre
-        const w = s * 2.2;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#c8c2b2');
-        if (fine(s)) {
-          stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.3, b.id, 0.8); // flagstones
-          ctx.fillStyle = 'rgba(0,0,0,0.12)'; // steps down at the front
-          for (let k = 1; k <= 3; k++) ctx.fillRect(cx - w / 2, cy + w / 2 - k * s * 0.07, w, Math.max(1, s * 0.015));
-        }
-        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#e2dccb');
-        if (fine(s)) {
-          stoneCourses(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, s * 0.9, b.id + 5, 0.6);
-          ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-          ctx.lineWidth = Math.max(1, s * 0.04);
-          ctx.strokeRect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6);
-          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
-          ctx.lineWidth = Math.max(0.6, s * 0.015);
-          ctx.beginPath();
-          ctx.moveTo(cx - w * 0.3, cy + w * 0.3);
-          ctx.lineTo(cx - w * 0.3, cy - w * 0.3);
-          ctx.lineTo(cx + w * 0.3, cy - w * 0.3);
-          ctx.stroke();
-        }
-        for (let k = 0; k < 4; k++) {
-          const off = -w * 0.42 + k * w * 0.28, cols = [];
-          for (const yy of [-w * 0.42, w * 0.42]) cols.push([cx + off, cy + yy]);
-          for (const xx of [-w * 0.42, w * 0.42]) cols.push([cx + xx, cy + off]);
-          for (const [x, y] of cols) {
-            if (fine(s)) {
-              circle(x + s * 0.03, y + s * 0.04, s * 0.12, 'rgba(0,0,0,0.26)'); // fluted columns, shaded round
-              circle(x, y, s * 0.13, '#d8d2c2');
-            }
-            circle(x, y, s * 0.1, '#f4efe2');
-          }
-        }
-        circle(cx, cy, s * 0.18, '#d8a84a');
-        if (fine(s)) circle(cx - s * 0.05, cy - s * 0.05, s * 0.07, 'rgba(255,240,190,0.7)');
-        return;
-      }
-      case 'market': { // a cluster of striped awnings
-        const cols = ['#c8463a', '#3a7ac8', '#d8b03a', '#4aa06a'];
-        for (let k = 0; k < 4; k++) {
-          const dx = (k % 2 ? 0.5 : -0.5) * s, dy = (k < 2 ? -0.5 : 0.5) * s;
-          rect(cx + dx - s * 0.4 + s * 0.1, cy + dy - s * 0.35 + s * 0.12, s * 0.8, s * 0.7, 'rgba(0,0,0,0.25)');
-          rect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7, cols[(k + b.id) % 4]);
-          if (fine(s)) {
-            // the canvas in stripes, sagging between its poles (shaded towards the edges), its hem scalloped
-            ctx.fillStyle = 'rgba(250,244,230,0.5)';
-            for (let j = 0; j < 4; j++) ctx.fillRect(cx + dx - s * 0.4 + (j * 2 + 1) * s * 0.1, cy + dy - s * 0.35, s * 0.1, s * 0.7);
-            const g = ctx.createLinearGradient(0, cy + dy - s * 0.35, 0, cy + dy + s * 0.35);
-            g.addColorStop(0, 'rgba(255,255,255,0.18)');
-            g.addColorStop(0.5, 'rgba(0,0,0,0.04)');
-            g.addColorStop(1, 'rgba(0,0,0,0.22)');
-            ctx.fillStyle = g;
-            ctx.fillRect(cx + dx - s * 0.4, cy + dy - s * 0.35, s * 0.8, s * 0.7);
-            ctx.fillStyle = cols[(k + b.id) % 4];
-            for (let j = 0; j < 8; j++) {
-              ctx.beginPath();
-              ctx.arc(cx + dx - s * 0.35 + j * s * 0.1, cy + dy + s * 0.35, s * 0.05, 0, Math.PI);
-              ctx.fill();
-            }
-          }
-          rect(cx + dx - s * 0.4, cy + dy - s * 0.05, s * 0.8, s * 0.1, '#f4efe2');
-        }
-        if (fine(s)) {
-          // baskets and crates of goods set out between the stalls
-          const G = ['#c8462e', '#d8b03a', '#6a8a3a', '#b88a5a', '#8a4a8a'];
-          for (let k = 0; k < 6; k++) {
-            const a = h(b.id, 520 + k) * Math.PI * 2, d = s * (0.1 + h(b.id, 530 + k) * 0.12), x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
-            circle(x, y, s * 0.075, '#7a5a34');
-            circle(x, y, s * 0.055, G[(b.id + k) % 5]);
-          }
-        }
-        return;
-      }
       case 'mill': { // mill house with a turning water wheel at its side
         const w = s * 1.3, mx = cx - s * 0.3;
         const wx = mx + w / 2 + s * 0.45, wy = cy, wr = s * 0.55;
@@ -3027,30 +2913,18 @@ const TribeMap = (() => {
           if (fine(s)) rect(mx + w / 2 - s * 0.02, wy - s * 0.06, s * 0.45, s * 0.12, '#4a3420'); // the axle
         }
         if (L) {
-          ctx.strokeStyle = '#5a4228';
-          ctx.lineWidth = Math.max(1, s * 0.1);
-          ctx.beginPath();
-          ctx.arc(wx, wy, wr, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.beginPath();
-          for (let k = 0; k < 6; k++) {
-            const a = t * 1.5 + (k / 6) * Math.PI * 2;
-            ctx.moveTo(wx, wy);
-            ctx.lineTo(wx + Math.cos(a) * wr, wy + Math.sin(a) * wr);
+          // the wheel from above: its rims, and the paddles coming over the top and going down into the race
+          const ww = s * 0.15;
+          rect(wx - ww, wy - wr, ww * 2, wr * 2, 'rgba(20,14,8,0.45)');
+          for (let k = 0; k < 14; k++) {
+            const a = (t * 1.1 + (k / 14) * Math.PI * 2) % (Math.PI * 2);
+            if (a > Math.PI) continue; // under the axle
+            const y = wy - Math.cos(a) * wr, up = Math.sin(a);
+            rect(wx - ww, y - s * 0.035, ww * 2, s * (0.03 + 0.05 * up), `rgb(${Math.round(70 + up * 84)},${Math.round(48 + up * 66)},${Math.round(28 + up * 46)})`);
           }
-          ctx.stroke();
-          if (fine(s)) {
-            // the paddles round the rim
-            ctx.strokeStyle = '#7a5a36';
-            ctx.lineWidth = Math.max(1, s * 0.06);
-            ctx.beginPath();
-            for (let k = 0; k < 12; k++) {
-              const a = t * 1.5 + (k / 12) * Math.PI * 2;
-              ctx.moveTo(wx + Math.cos(a) * wr * 0.85, wy + Math.sin(a) * wr * 0.85);
-              ctx.lineTo(wx + Math.cos(a) * wr * 1.12, wy + Math.sin(a) * wr * 1.12);
-            }
-            ctx.stroke();
-          }
+          for (const q of [-1, 1]) rect(wx + q * ww - s * 0.025, wy - wr, s * 0.05, wr * 2, q < 0 ? '#8d6a43' : '#5a4228');
+          rect(wx - s * 0.2, wy - s * 0.045, s * 0.4, s * 0.09, '#4a3420');
+          if (fine(s)) for (let k = 0; k < 6; k++) circle(wx + (h(b.id, 560 + k) - 0.5) * s * 0.26, wy + wr * (1.02 + 0.1 * Math.sin(t * 7 + k * 2)), s * 0.04, 'rgba(236,246,250,0.75)'); // white water below it
         }
         return;
       }
@@ -3123,18 +2997,6 @@ const TribeMap = (() => {
         }
         return;
       }
-      case 'tomb': { // a prophet's tomb: a small white domed shrine with a dark doorway
-        shadow(s * 1.3, s * 1.3);
-        rect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3, '#e2dccb');
-        circle(cx, cy - s * 0.05, s * 0.52, '#f2ede0');
-        circle(cx - s * 0.12, cy - s * 0.17, s * 0.22, '#fbf8ef');
-        circle(cx, cy - s * 0.05, s * 0.1, '#c8a84a');
-        rect(cx - s * 0.16, cy + s * 0.36, s * 0.32, s * 0.29, '#4a3a2a');
-        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - s * 0.65, cy - s * 0.65, s * 1.3, s * 1.3);
-        return;
-      }
       case 'memorial': // a cairn, post, stone, statue or column for something that happened (culture-art.js)
         if (b.mem) CultureArt.monument(ctx, b.mem, cx, cy, s, b.id);
         return;
@@ -3181,41 +3043,12 @@ const TribeMap = (() => {
         rect(cx - s * 0.26, cy - s * 0.1, s * 0.52, s * 0.2, '#8f8a7e');
         return;
       }
-      case 'monastery': { // a cloister round a green garth, the church along one side, a bell tower
-        const w = s * 2.4;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#b8ae98');
-        if (fine(s)) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 1.1, b.id, 0.7);
-        rect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52, '#6f8f48');
-        if (fine(s)) {
-          // the cloister walk round the garth, its arcade of pillars, paths crossing the grass to the well
-          ctx.strokeStyle = 'rgba(0,0,0,0.2)';
-          ctx.lineWidth = Math.max(1, s * 0.05);
-          ctx.strokeRect(cx - w * 0.3, cy - w * 0.18, w * 0.6, w * 0.52);
-          ctx.fillStyle = 'rgba(220,210,180,0.75)';
-          ctx.fillRect(cx - s * 0.04, cy - w * 0.18, s * 0.08, w * 0.52);
-          ctx.fillRect(cx - w * 0.3, cy + w * 0.08 - s * 0.04, w * 0.6, s * 0.08);
-          ctx.fillStyle = '#e2dccb';
-          for (let k = 0; k <= 8; k++) for (const [x, y] of [[cx - w * 0.3 + (k * w * 0.6) / 8, cy - w * 0.18], [cx - w * 0.3 + (k * w * 0.6) / 8, cy + w * 0.34]]) ctx.fillRect(x - s * 0.03, y - s * 0.03, s * 0.06, s * 0.06);
-          for (let k = 0; k <= 7; k++) for (const x of [cx - w * 0.3, cx + w * 0.3]) ctx.fillRect(x - s * 0.03, cy - w * 0.18 + (k * w * 0.52) / 7 - s * 0.03, s * 0.06, s * 0.06);
-        }
-        circle(cx, cy + w * 0.08, s * 0.14, '#8d8a82');
-        if (fine(s)) circle(cx, cy + w * 0.08, s * 0.08, '#2a3a48');
-        roofPitched(cx, cy - w * 0.36, w * 0.98, w * 0.26, '#8a5a3c', '#6a4430', 'tile', b.id, s);
-        rect(cx + w * 0.34, cy - w * 0.5, w * 0.16, w * 0.2, '#9c968b');
-        if (fine(s)) pyramidRoof(cx + w * 0.42, cy - w * 0.4, w * 0.16, w * 0.2, '#7a7e86', '#5a5e66', 'slate', b.id + 9, s);
-        circle(cx + w * 0.42, cy - w * 0.4, s * 0.08, '#d8a84a');
-        ctx.strokeStyle = 'rgba(0,0,0,0.3)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-        return;
-      }
       case 'castle': { // a curtain wall with round towers at the corners, a square keep, the ruler's banner
         const w = s * 2.6, tw = s * 0.34, fs = fine(s);
         shadow(w, w);
         rect(cx - w / 2, cy - w / 2, w, w, '#8d8a82');
         if (fs) stoneCourses(cx - w / 2, cy - w / 2, w, w, s * 0.9, b.id);
-        rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, '#a49c88'); // the bailey
+        rect(cx - w / 2 + s * 0.22, cy - w / 2 + s * 0.22, w - s * 0.44, w - s * 0.44, snowyHex('#a49c88', -8)); // the bailey
         if (fs) {
           // the bailey trodden to bare earth and gravel, the wall-walk's inner edge in shadow, lean-to sheds against the wall
           for (let k = 0; k < 40; k++) circle(cx + (h(b.id, 600 + k) - 0.5) * (w - s * 0.5), cy + (h(b.id, 650 + k) - 0.5) * (w - s * 0.5), s * (0.015 + h(b.id, 700 + k) * 0.03), k % 2 ? 'rgba(90,80,64,0.35)' : 'rgba(220,210,190,0.35)');
@@ -3231,7 +3064,7 @@ const TribeMap = (() => {
         }
         for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
           circle(cx + ex * w * 0.5 + s * 0.06, cy + ey * w * 0.5 + s * 0.08, tw, 'rgba(0,0,0,0.3)');
-          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, '#9c968b');
+          circle(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, snowyHex('#9c968b', 0));
           if (fs) {
             domeBricks(cx + ex * w * 0.5, cy + ey * w * 0.5, tw, b.id + ex * 3 + ey, s, true);
             coneThatch(cx + ex * w * 0.5, cy + ey * w * 0.5, tw * 0.8, b.id + ex * 5 + ey, s, 'slate');
@@ -3263,146 +3096,8 @@ const TribeMap = (() => {
         rect(cx + s * 0.03, cy - s * 1.05, s * 0.42, s * 0.26, clanColor((snap.settlements[b.settle - 1] || {}).clan));
         return;
       }
-      case 'guildhall': { // a tall timber-framed hall with the guild's sign hung out
-        const w = s * 2.2, hh = s * 1.45;
-        shadow(w, hh);
-        rect(cx - w / 2, cy - hh / 2, w, hh, '#e4d8b8');
-        ctx.strokeStyle = '#4a3420';
-        ctx.lineWidth = Math.max(1, s * 0.07);
-        ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
-        for (let k = 1; k < 5; k++) {
-          ctx.beginPath();
-          ctx.moveTo(cx - w / 2 + (k * w) / 5, cy - hh / 2);
-          ctx.lineTo(cx - w / 2 + (k * w) / 5, cy + hh / 2);
-          ctx.stroke();
-        }
-        if (fine(s)) {
-          // braces across the panels and leaded windows in the jettied front showing under the eaves
-          ctx.lineWidth = Math.max(1, s * 0.045);
-          ctx.beginPath();
-          for (let k = 0; k < 5; k++) {
-            const x0 = cx - w / 2 + (k * w) / 5, y0 = cy + hh * 0.23, sg = k % 2 ? 1 : -1;
-            ctx.moveTo(x0 + (sg > 0 ? 0 : w / 5), y0);
-            ctx.lineTo(x0 + (sg > 0 ? w / 5 : 0), cy + hh / 2);
-          }
-          ctx.stroke();
-          for (let k = 0; k < 5; k++) {
-            const x0 = cx - w / 2 + ((k + 0.5) * w) / 5;
-            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.12, '#2a3038');
-            rect(x0 - s * 0.09, cy + hh * 0.3, s * 0.18, s * 0.025, 'rgba(200,220,240,0.4)');
-            rect(x0 - s * 0.005, cy + hh * 0.3, s * 0.01, s * 0.12, '#4a3420');
-          }
-        }
-        roofPitched(cx, cy - hh * 0.12, w * 0.96, hh * 0.7, '#7a3a2a', '#5a2a1e', 'tile', b.id, s);
-        if (fine(s)) chimney(cx - w * 0.3, cy - hh * 0.12, s * 0.2, true, s);
-        rect(cx + w * 0.5, cy + hh * 0.1, s * 0.3, s * 0.06, '#3a2a1a');
-        circle(cx + w * 0.5 + s * 0.26, cy + hh * 0.1 + s * 0.2, s * 0.15, '#d8a84a');
-        return;
-      }
-      case 'university': { // a stone quadrangle under slate, a lawn with crossing paths, a gate tower
-        const w = s * 2.6, fs = fine(s);
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#a8956e');
-        if (fs) courtRoof(cx, cy, w, w * 0.6, '#9a907e', '#7a7060', 'slate', b.id, s);
-        rect(cx - w * 0.3, cy - w * 0.3, w * 0.6, w * 0.6, '#7a9a4a');
-        if (fs) {
-          ctx.fillStyle = 'rgba(40,60,20,0.2)'; // the lawn mown in stripes
-          for (let k = 0; k < 6; k += 2) ctx.fillRect(cx - w * 0.3 + (k * w * 0.6) / 6, cy - w * 0.3, (w * 0.6) / 6, w * 0.6);
-        }
-        ctx.strokeStyle = 'rgba(240,232,210,0.7)';
-        ctx.lineWidth = Math.max(1, s * 0.06);
-        ctx.beginPath();
-        ctx.moveTo(cx - w * 0.3, cy);
-        ctx.lineTo(cx + w * 0.3, cy);
-        ctx.moveTo(cx, cy - w * 0.3);
-        ctx.lineTo(cx, cy + w * 0.3);
-        ctx.stroke();
-        rect(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, '#8a7650');
-        if (fs) {
-          stoneCourses(cx - s * 0.32, cy + w / 2 - s * 0.5, s * 0.64, s * 0.64, s * 0.7, b.id + 1);
-          ctx.fillStyle = '#6a5a3a'; // the gate tower's battlements
-          for (let k = 0; k < 4; k++) for (const yy of [-0.5, 0.1]) ctx.fillRect(cx - s * 0.3 + k * s * 0.18, cy + w / 2 + yy * s, s * 0.08, s * 0.06);
-        }
-        circle(cx, cy + w / 2 - s * 0.18, s * 0.16, '#3a2a1a');
-        for (const ex of [-1, 1]) {
-          circle(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, '#6a5a3a');
-          if (fs) coneThatch(cx + ex * w * 0.42, cy - w * 0.42, s * 0.16, b.id + ex, s, 'slate');
-        }
-        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-        return;
-      }
-      case 'cathedral': { // a cross of nave and transepts under grey lead, a great tower and a rose window
-        const L = s * 2.9, nw = s * 0.95, tl = s * 2.0, fs = fine(s);
-        rect(cx - L / 2 + s * 0.15, cy - nw / 2 + s * 0.18, L, nw, 'rgba(0,0,0,0.3)');
-        rect(cx + s * 0.15 - nw / 2 + s * 0.15, cy - tl / 2 + s * 0.18, nw, tl, 'rgba(0,0,0,0.3)');
-        rect(cx - L / 2, cy - nw / 2, L, nw, '#c8c2b2');
-        rect(cx + s * 0.15 - nw / 2, cy - tl / 2, nw, tl, '#c8c2b2');
-        if (fs) {
-          // buttresses standing out along the nave walls between the windows
-          for (let k = 1; k < 9; k++) {
-            const x = cx - L / 2 + (k * L) / 9;
-            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
-            for (const sg of [-1, 1]) rect(x - s * 0.05 + s * 0.03, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0) + s * 0.04, s * 0.1, s * 0.12, 'rgba(0,0,0,0.26)');
-          }
-          ctx.fillStyle = '#b0aa9a';
-          for (let k = 1; k < 9; k++) {
-            const x = cx - L / 2 + (k * L) / 9;
-            if (Math.abs(x - cx - s * 0.15) < nw * 0.6) continue;
-            for (const sg of [-1, 1]) ctx.fillRect(x - s * 0.05, cy + sg * nw / 2 - (sg < 0 ? s * 0.12 : 0), s * 0.1, s * 0.12);
-          }
-        }
-        roofPitched(cx, cy, L * 0.98, nw * 0.9, '#7f8a92', '#5f6a72', 'lead', b.id, s);
-        roofPitched(cx + s * 0.15, cy, nw * 0.9, tl * 0.98, '#7f8a92', '#5f6a72', 'lead', b.id + 1, s);
-        circle(cx + L / 2 - s * 0.08, cy, nw * 0.46, '#b8b2a2'); // the round east end
-        if (fs) coneThatch(cx + L / 2 - s * 0.08, cy, nw * 0.4, b.id + 2, s, 'lead');
-        rect(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, '#b0aa9a'); // the west tower
-        if (fs) {
-          stoneCourses(cx - L / 2 - s * 0.2, cy - s * 0.5, s * 0.8, s * 1.0, s * 0.7, b.id + 3);
-          ctx.fillStyle = '#9a9484'; // pinnacles at its corners
-          for (const [ex, ey] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) ctx.fillRect(cx - L / 2 + s * 0.2 + ex * s * 0.4 - s * 0.07 - (ex > 0 ? s * 0.0 : 0), cy + ey * s * 0.5 - s * 0.07, s * 0.14, s * 0.14);
-        }
-        circle(cx - L / 2 + s * 0.2, cy, s * 0.26, '#8d8a82');
-        if (fs) coneThatch(cx - L / 2 + s * 0.2, cy, s * 0.26, b.id + 4, s, 'slate');
-        circle(cx - L / 2 + s * 0.2, cy, s * 0.1, '#d8a84a');
-        circle(cx - L / 2 + s * 0.68, cy, s * 0.16, 'rgba(120,150,210,0.8)'); // the rose window
-        if (fs) {
-          ctx.strokeStyle = 'rgba(70,62,52,0.8)'; // its tracery
-          ctx.lineWidth = Math.max(0.6, s * 0.015);
-          ctx.beginPath();
-          for (let k = 0; k < 8; k++) {
-            const a = (k / 8) * Math.PI * 2;
-            ctx.moveTo(cx - L / 2 + s * 0.68, cy);
-            ctx.lineTo(cx - L / 2 + s * 0.68 + Math.cos(a) * s * 0.16, cy + Math.sin(a) * s * 0.16);
-          }
-          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.16, cy);
-          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.16, 0, Math.PI * 2);
-          ctx.moveTo(cx - L / 2 + s * 0.68 + s * 0.07, cy);
-          ctx.arc(cx - L / 2 + s * 0.68, cy, s * 0.07, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        return;
-      }
-      case 'school': { // courtyard building, its ranges under tiles round a yard with a tree
-        const w = s * 2;
-        shadow(w, w);
-        rect(cx - w / 2, cy - w / 2, w, w, '#8a4a36');
-        if (fine(s)) courtRoof(cx, cy, w, w * 0.56, '#a0543c', '#7a3a2a', 'tile', b.id, s);
-        rect(cx - w * 0.28, cy - w * 0.28, w * 0.56, w * 0.56, '#7a9a4a'); // yard
-        circle(cx, cy, s * 0.2, '#5a7a3a');
-        if (fine(s)) {
-          circle(cx - s * 0.06, cy - s * 0.06, s * 0.12, '#6e9048');
-          doorStep(cx - s * 0.12, cy + w / 2 + s * 0.01, s * 0.24, s);
-          rect(cx - s * 0.12, cy + w / 2 - s * 0.1, s * 0.24, s * 0.12, '#3a2a1a');
-        }
-        ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-        ctx.lineWidth = lw;
-        ctx.strokeRect(cx - w / 2, cy - w / 2, w, w);
-        return;
-      }
     }
-    drawHome(b.style, cx, cy, s, b.id);
+    HomeArt.paint(ctx, { id: b.id, kind: { hide: 'round', mud: 'flat' }[b.style] || 'stone', style: b.style, w: 1, town: false, wing: false, rot: 0, snow: snowNow }, s, !glOn); // a kind with no picture of its own
   }
 
   // Which way a town home faces: towards the nearest street or the square. Worked out once per home and plan.
@@ -3453,7 +3148,7 @@ const TribeMap = (() => {
   // half width, half depth and the shift of the drawn middle (all in tiles) of each public building
   const CIVIC_BOX = {
     well: [0.7, 0.62, 0, 0], shrine: [0.93, 0.93, 0, 0], granary: [0.76, 0.76, 0, 0], kiln: [0.7, 0.7, 0, 0],
-    forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [0.9, 0.85, 0, 0],
+    forge: [0.85, 0.85, 0, 0], hall: [1.4, 1.125, 0, -0.125], temple: [1.1, 1.1, 0, 0], market: [1.08, 1.0, 0, 0],
     mill: [1.175, 0.68, 0.225, 0], school: [1.0, 1.0, 0, 0],
     windmill: [0.7, 0.7, 0, 0], monastery: [1.3, 1.3, 0, 0], castle: [1.4, 1.4, 0, 0], guildhall: [1.15, 0.8, 0, 0], university: [1.35, 1.35, 0, 0], cathedral: [1.45, 1.05, 0, 0],
   };
@@ -3799,107 +3494,6 @@ const TribeMap = (() => {
     }
     return out;
   }
-  // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
-  // a hipped roof seen from above, its four slopes lit from the top left: thatch on a cob or timber house
-  // (combed in courses along the eaves), red tiles in rows on a stone one; the door shows under the front eave
-  function hipRoof(b, w, v, s) {
-    const stone = b.style === 'stone', e = w / 2, r = w * (0.12 + 0.12 * h(b.id, 48));
-    // a stone house is roofed with clay tiles, or (one in four) with grey slate; others with thatch
-    const slate = stone && h(b.id, 61) < 0.25, mat = slate ? 'slate' : stone ? 'tile' : 'thatch', fn = fine(s);
-    const base = slate ? [108, 112, 120] : stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
-    // snow lies on the slopes in winter, still lit and shaded by the way each one faces (thinner on the steep tiles)
-    const sn = Math.min(0.85, snowNow * (stone ? 0.95 : 1.05));
-    const col = (d) => {
-      const c = [base[0] + v + d, base[1] + v * (stone ? 0.5 : 1) + d, base[2] + (stone ? 0 : v) + d * 0.7];
-      if (sn > 0.02) for (let k = 0; k < 3; k++) c[k] = Math.round(mix(c[k], [232, 237, 244][k] + d * 0.6, sn));
-      return `rgb(${c[0]},${c[1]},${c[2]})`;
-    };
-    // the walls just show at the front, with the door
-    rect(-e, e - w * 0.1, w, w * 0.14, stone ? '#8f8b82' : `rgb(${150 + v},${112 + v},${72 + v})`);
-    const dx = -w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4;
-    if (fn) {
-      // the front wall: a window or two with shutters either side of the door, and the step before it
-      if (stone) stoneCourses(-e, e - w * 0.1, w, w * 0.14, s * 0.55, b.id, 0.8);
-      else {
-        ctx.fillStyle = 'rgba(70,48,26,0.55)'; // timber framing in the daub
-        for (let k = 0; k <= 4; k++) ctx.fillRect(-e + (k * (w - s * 0.03)) / 4, e - w * 0.1, Math.max(1, s * 0.03), w * 0.14);
-      }
-      const n = (b.w || 0) > 0 ? 2 : 1;
-      for (let k = 0; k < n; k++) {
-        const wx = dx < 0 ? w * (0.22 + k * 0.17) : -w * (0.22 + k * 0.17);
-        shutteredWindow(wx, e - w * 0.06, w * 0.07, w * 0.065, b.id + k * 7);
-      }
-      doorStep(dx, e + w * 0.035, w * 0.15, s);
-    }
-    rect(dx, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
-    const faces = [
-      [[-e, -e], [e, -e], [r, 0], [-r, 0], 16], // back slope, toward the light
-      [[-e, -e], [-r, 0], [-e, e * 0.86], 6], // left
-      [[e, -e], [e, e * 0.86], [r, 0], -12], // right
-      [[-e, e * 0.86], [-r, 0], [r, 0], [e, e * 0.86], -22], // front, in shade
-    ];
-    for (const f of faces) {
-      ctx.fillStyle = col(f[f.length - 1]);
-      ctx.beginPath();
-      for (let k = 0; k < f.length - 1; k++) ctx.lineTo(f[k][0], f[k][1]);
-      ctx.closePath();
-      ctx.fill();
-      if (fn) {
-        const P = f.slice(0, -1), fall = f === faces[0] ? 0 : f === faces[1] ? 3 : f === faces[2] ? 1 : 2;
-        roofFace(P, fall, mat, b.id * 4 + fall, s, 1 - sn * 0.95);
-      }
-    }
-    if (s >= 18 && !fn) {
-      // courses of thatch or rows of tiles, running along the eaves of the back and front slopes
-      ctx.strokeStyle = stone ? 'rgba(70,30,20,0.28)' : 'rgba(90,64,30,0.22)';
-      ctx.lineWidth = Math.max(0.6, s * 0.018);
-      ctx.beginPath();
-      const n = stone ? 5 : 4;
-      for (let k = 1; k < n; k++) {
-        const f = k / n, yb = -e + f * e, xb = e - f * (e - r), yf = e * 0.86 - f * e * 0.86, xf = e - f * (e - r);
-        ctx.moveTo(-xb, yb);
-        ctx.lineTo(xb, yb);
-        ctx.moveTo(-xf, yf);
-        ctx.lineTo(xf, yf);
-      }
-      ctx.stroke();
-    }
-    // the ridge and the hips
-    ctx.strokeStyle = stone ? 'rgba(60,28,20,0.55)' : 'rgba(96,70,36,0.55)';
-    ctx.lineWidth = Math.max(1, s * 0.035);
-    ctx.beginPath();
-    ctx.moveTo(-r, 0);
-    ctx.lineTo(r, 0);
-    for (const [a, c] of [[-e, -e], [-e, e * 0.86]]) {
-      ctx.moveTo(-r, 0);
-      ctx.lineTo(a, c);
-      ctx.moveTo(r, 0);
-      ctx.lineTo(-a, c);
-    }
-    ctx.stroke();
-    if (fn) ridgeCap([[-r, 0, r, 0], [-r, 0, -e, -e], [r, 0, e, -e], [-r, 0, -e, e * 0.86], [r, 0, e, e * 0.86]], mat, s, 1 - sn * 0.95);
-    // a chimney on the ridge where the hearth is (every home whose fire smokes), its flue black with soot
-    if (fn && h(b.id, 47) >= 0.3) chimney((h(b.id, 49) - 0.5) * r * 1.6, 0, w * 0.15, stone, s);
-    else if (h(b.id, 47) > 0.4) rect((h(b.id, 49) - 0.5) * r * 1.6 - w * 0.05, -w * 0.05, w * 0.1, w * 0.1, stone ? '#6e6a62' : '#5a4430');
-  }
-  function drawTownHome(b, cx, cy, s, rot, wing) {
-    // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
-    const tier = b.w || 0, w = s * [0.72, 0.94, 0.98][tier], v = Math.round((h(b.id, 43) - 0.5) * 22);
-    ctx.save();
-    ctx.translate(cx, cy);
-    rect(-w / 2 + s * 0.12, -w / 2 + s * 0.16, w, w, 'rgba(0,0,0,0.28)');
-    ctx.rotate(rot);
-    if (wing) {
-      const ww = w * 0.62, wd = w * 0.4;
-      rect(-ww / 2 + s * 0.1, -w / 2 - wd + s * 0.12, ww, wd, 'rgba(0,0,0,0.25)');
-      rect(-ww / 2, -w / 2 - wd, ww, wd + 1, b.style === 'stone' ? `rgb(${120 + v},${64 + v / 2},48)` : `rgb(${176 + v},${136 + v},${90 + v})`);
-      rect(-ww / 2, -w / 2 - wd, ww, Math.max(1, s * 0.05), 'rgba(0,0,0,0.2)');
-    }
-    if (b.style === 'stone' || b.style === 'mud') hipRoof(b, w, v, s);
-    else drawHome('hide', 0, 0, s * 0.62, b.id);
-    ctx.restore();
-  }
-
   // The plot behind a town home: a kitchen garden, or the household's workshop, barn or pen,
   // fenced off from its neighbours' plots. It is drawn turned the way the house faces.
   function drawYard(b, s, t) {
@@ -3922,6 +3516,10 @@ const TribeMap = (() => {
     ctx.lineTo(w / 2, -w / 2);
     ctx.stroke();
     if (u < 7) {
+      ctx.restore();
+      return;
+    }
+    if (WorkSites.yard(kind, b, s, f.k, t)) { // a workshop
       ctx.restore();
       return;
     }
@@ -3954,60 +3552,6 @@ const TribeMap = (() => {
         for (let k = 0; k < 3; k++) {
           const graze = Math.sin(t * 0.5 + b.id + k * 2) > 0 ? 1 : 0;
           drawAnimal(kind, { coat: Math.floor(r(k + 5) * 4) }, w * (k === 2 ? 0.16 : -0.14), w * (k - 1) * 0.22, u * f.k * 0.62, (k === 1 ? Math.PI : 0) + (r(k + 8) - 0.5) * 0.7, { graze, flat: true });
-        }
-        break;
-      }
-      case 'woodpile': { // stacked logs and a chopping block
-        for (let k = 0; k < 3; k++) for (let j = 0; j < 4 - k; j++) circle(-w * 0.3 + j * u * 0.15 + k * u * 0.07, w * 0.25 - k * u * 0.13, u * 0.075, k % 2 ? '#8a6238' : '#9c7244');
-        circle(w * 0.22, -w * 0.2, u * 0.1, '#6e4e2e');
-        break;
-      }
-      case 'forge': { // a smithy shed with the hearth glowing
-        rect(-w * 0.38, -w * 0.38, w * 0.6, w * 0.5, '#3e3a36');
-        circle(-w * 0.08, -w * 0.13, u * 0.09, `rgba(255,${140 + Math.floor(60 * Math.sin(t * 5 + b.id))},40,0.9)`);
-        rect(w * 0.18, w * 0.15, w * 0.16, w * 0.1, '#55524e'); // anvil
-        break;
-      }
-      case 'kiln': { // a clay kiln and pots set out to dry
-        circle(-w * 0.12, -w * 0.1, u * 0.24, '#a8644a');
-        circle(-w * 0.12, -w * 0.1, u * 0.08, '#3a2418');
-        for (let k = 0; k < 3; k++) circle(w * 0.18 + (k % 2) * u * 0.14, w * 0.12 + k * u * 0.1, u * 0.065, '#b87a52');
-        break;
-      }
-      case 'loom': { // a shed and cloth hung out on lines
-        rect(-w * 0.38, -w * 0.38, w * 0.4, w * 0.4, '#7a5a3c');
-        const cols = ['#b65a4a', '#4a72a8', '#c9a848', '#6a8a4a'];
-        for (let k = 0; k < 3; k++) rect(-w * 0.3 + k * w * 0.22, w * 0.1, w * 0.16, w * 0.22, cols[(b.id + k) % 4]);
-        break;
-      }
-      case 'stones': { // dressed stone waiting to be carted
-        for (let k = 0; k < 4; k++) rect(-w * 0.3 + (k % 2) * w * 0.3, -w * 0.25 + Math.floor(k / 2) * w * 0.3, w * 0.24, w * 0.2, k % 2 ? '#8e897e' : '#a09a8e');
-        break;
-      }
-      case 'carts': { // a cart and a heap of sacks
-        rect(-w * 0.3, -w * 0.12, w * 0.5, w * 0.28, '#7a5434');
-        circle(-w * 0.22, w * 0.2, u * 0.08, '#3a2a1a');
-        circle(w * 0.12, w * 0.2, u * 0.08, '#3a2a1a');
-        circle(w * 0.3, -w * 0.25, u * 0.11, '#c8b48a');
-        break;
-      }
-      case 'nets': { // nets hung on poles to dry
-        ctx.strokeStyle = 'rgba(70,64,52,0.9)';
-        ctx.lineWidth = Math.max(0.5, u * 0.03);
-        ctx.beginPath();
-        for (let k = 0; k <= 4; k++) {
-          ctx.moveTo(-w * 0.35 + k * w * 0.175, -w * 0.3);
-          ctx.lineTo(-w * 0.35 + k * w * 0.175, w * 0.3);
-          ctx.moveTo(-w * 0.35, -w * 0.3 + k * w * 0.15);
-          ctx.lineTo(w * 0.35, -w * 0.3 + k * w * 0.15);
-        }
-        ctx.stroke();
-        break;
-      }
-      case 'hides': { // hides stretched on frames
-        for (let k = 0; k < 2; k++) {
-          rect(-w * 0.32 + k * w * 0.36, -w * 0.25, w * 0.28, w * 0.4, '#5a4028');
-          rect(-w * 0.29 + k * w * 0.36, -w * 0.22, w * 0.22, w * 0.34, '#b8946a');
         }
         break;
       }
@@ -4271,17 +3815,17 @@ const TribeMap = (() => {
     return `rgb(${[0, 1, 2].map((j) => Math.round(mix(a[j], [222, 228, 236][j] + lift, k))).join(',')})`;
   }
   function roofSnow(b, cx, cy, s) {
-    if (snowNow <= 0.02 || b.kind === 'market' || b.kind === 'shrine') return;
+    if (WorkSites.isWork(b.kind)) return; // painted with their own snow
+    if (snowNow <= 0.02 || (b.kind !== 'hut' && b.kind !== 'granary')) return; // the other roofs whiten as they are drawn
     ctx.save();
     ctx.globalAlpha = Math.min(0.9, snowNow * 1.05);
     ctx.fillStyle = '#eef2f7';
-    const r = s * (b.kind === 'hut' ? 0.6 : b.kind === 'hall' ? 0.9 : 0.65);
-    if (b.kind === 'hut' && b.style === 'hide' || b.kind === 'granary' || b.kind === 'kiln') {
+    const r = s * 0.65;
+    if (b.kind === 'granary') {
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
-    } else if (b.kind === 'hall') ctx.fillRect(cx - r * 1.3, cy - r * 0.65, r * 2.6, r * 1.3);
-    else ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    } else ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
     ctx.restore();
   }
 
@@ -4852,41 +4396,34 @@ const TribeMap = (() => {
   // sharpness a little above the zoom, and that picture is stamped down after; it is painted again only
   // when the home, the snow on it or the zoom step changes.
   const homePics = new Map();
-  let homePicFrame = 0, homePicBytes = 0;
+  let homePicFrame = 0, homePicBytes = 0, homePicMs = 0; // homePicMs: spent painting homes this frame
   const HOME_PIC_BYTES = 48e6, HOME_STEP = Math.pow(2, 0.25);
-  function homePic(b, f, s) {
-    const snowQ = Math.round(snowNow * 12) / 12;
+  // what HomeArt needs to know to paint a home: its kind follows what its people have learned
+  function homeLook(b, f) {
+    const st = snap.settlements[b.settle - 1], w = b.w || 0;
+    let state;
+    if (!b.built) state = b.progress < 0.05 && (b.burnt || b.fell) ? (b.burnt ? 'burnt' : 'fell') : Math.round(b.progress * 16) / 16;
+    return { id: b.id, kind: HomeArt.kindOf(b, !!f.town, (id) => !!st && knows(st.clan, id)), style: b.style, w, town: !!f.town, wing: !!f.wing, rot: f.r, snow: Math.round(snowNow * 12) / 12, state };
+  }
+  function homePic(b, s, o) {
     const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP))); // device pixels a tile, a step up
-    const key = b.kind + '|' + b.style + '|' + (b.w || 0) + '|' + (f.town ? 1 : 0) + '|' + f.r.toFixed(3) + '|' + (f.wing ? 1 : 0) + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0);
+    const key = `${o.kind}|${o.w}|${o.town ? 1 : 0}|${o.rot.toFixed(3)}|${o.wing ? 1 : 0}|${o.snow}|${o.state}|${glOn ? 1 : 0}`;
     let e = homePics.get(b.id);
-    if (!e || e.key !== key) {
+    // while the view is zoomed, a home keeps the picture it has, a little soft, until there is time to paint it afresh
+    if (!e || e.key !== key || (e.sq !== sq && homePicMs < 6)) {
+      const t0 = performance.now();
       const R = 1.25; // tiles from the middle to the picture's edge (the house, its back wing and shadow)
       const n = Math.max(4, Math.ceil(sq * R * 2));
       if (e) homePicBytes -= e.c.width * e.c.height * 4;
       const c = e && e.c.width === n ? e.c : document.createElement('canvas');
       c.width = c.height = n;
-      const g = c.getContext('2d'), keep = ctx, keepSnow = snowNow;
-      g.clearRect(0, 0, n, n);
+      const g = c.getContext('2d');
       g.setTransform(1, 0, 0, 1, n / 2, n / 2);
-      ctx = g;
-      snowNow = snowQ;
-      noBaked = glOn;
-      painting = true;
-      try {
-        if (f.town) drawTownHome(b, 0, 0, sq, f.r, f.wing);
-        else {
-          drawHome(b.style, 0, 0, sq, b.id);
-          roofSnow(b, 0, 0, sq);
-        }
-      } finally {
-        ctx = keep;
-        snowNow = keepSnow;
-        noBaked = false;
-        painting = false;
-      }
+      HomeArt.paint(g, o, sq, !glOn);
       e = { key, c, sq, R: n / 2 / sq, ver: (e ? e.ver : 0) + 1 };
       homePics.set(b.id, e);
       homePicBytes += n * n * 4;
+      homePicMs += performance.now() - t0;
     }
     e.used = homePicFrame;
     return e;
@@ -4933,7 +4470,9 @@ const TribeMap = (() => {
   }
   // forget the pictures of homes not seen for longest, past the budget
   function trimHomePics() {
+    WorkSites.tick();
     homePicFrame++;
+    homePicMs = 0;
     if (homePicBytes <= HOME_PIC_BYTES) return;
     const old = [...homePics].sort((a, b) => a[1].used - b[1].used);
     for (const [k, e] of old) {
@@ -4950,6 +4489,24 @@ const TribeMap = (() => {
     const f = fit.at.get(b.id) || { x: b.x + 0.5, y: b.y + 0.5, r: 0, k: 1, kb: 1, box: [0.5, 0.5, 0, 0] };
     const cx = sx(f.x), cy = sy(f.y);
     const hx = f.box[0] * f.kb * s, hy = f.box[1] * f.kb * s, ox = f.box[2] * f.kb * s, oy = f.box[3] * f.kb * s;
+    if (b.kind === 'hut') {
+      // a home, one being built, or what is left of one: painted once, then stamped
+      const o = homeLook(b, f), e = homePic(b, s, o), r = e.R * s * f.k, up = o.state;
+      if (b.fire) ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2); // under its flames, which are drawn later
+      else stampPic(e, cx - r, cy - r, r * 2, r * 2);
+      if (up === 'burnt' && Math.sin(t * 2 + b.id) > 0.3) circle(cx + (h(b.id, 64) - 0.5) * hx, cy + (h(b.id, 65) - 0.5) * hy, Math.max(0.8, s * 0.06), 'rgba(255,120,40,0.8)'); // embers
+      const tall = up === undefined ? HomeArt.TALL[o.kind] : up > 0.3 ? HomeArt.TALL[o.kind] * Math.min(1, up) * 0.8 : 0;
+      if (tall) maskStamp((m) => {
+        m.save();
+        m.translate(cx, cy);
+        m.scale(s * f.k, s * f.k);
+        m.rotate(f.r);
+        HomeArt.plan(m, o);
+        m.fill();
+        m.restore();
+      }, tall);
+      return;
+    }
     if (!b.built && b.burnt && b.progress < 0.05) {
       // burnt out: blackened ground, charred posts and ash
       const r = Math.min(hx, hy);
@@ -4989,8 +4546,7 @@ const TribeMap = (() => {
       ctx.lineWidth = Math.max(1, s * 0.08);
       ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
       ctx.beginPath();
-      if (b.kind === 'hut' && b.style === 'hide') ctx.arc(0, 0, Math.min(hx, hy) * 0.95, 0, Math.PI * 2);
-      else ctx.rect(-hx * 0.95, -hy * 0.95, hx * 1.9, hy * 1.9);
+      ctx.rect(-hx * 0.95, -hy * 0.95, hx * 1.9, hy * 1.9);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(160,122,74,0.5)';
@@ -5001,22 +4557,10 @@ const TribeMap = (() => {
       ctx.restore();
       return;
     }
-    if ((f.town || b.kind === 'hut') && !window.__noHomePics) {
-      const e = homePic(b, f, s), r = e.R * s * f.k;
-      if (b.fire) ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2); // under its flames, which are drawn later
-      else stampPic(e, cx - r, cy - r, r * 2, r * 2);
-      maskStamp((m) => m.drawImage(e.c, cx - r, cy - r, r * 2, r * 2), f.town ? (b.w === 2 ? 0.75 : 0.6) : b.style === 'hide' ? 0.4 : 0.5);
-      return;
-    }
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(f.k, f.k);
-    if (f.town) drawTownHome(b, 0, 0, s, f.r, f.wing);
-    else if (b.kind === 'hut') {
-      // size follows the household's wealth (set in fitSettlement, with a little jitter so a village does not look stamped out)
-      drawHome(b.style, 0, 0, s, b.id);
-      roofSnow(b, 0, 0, s);
-    } else {
+    { // a public building
       if (b.holy >= 20) {
         // a holy place known far and wide: a soft light about it
         const R = s * (1.4 + Math.min(1.6, b.holy / 40)), g = ctx.createRadialGradient(0, 0, s * 0.3, 0, 0, R);
@@ -5047,7 +4591,9 @@ const TribeMap = (() => {
         m.translate(cx, cy);
         m.rotate(f.r);
         m.translate(ox, oy);
-        const k = f.k, round = b.kind === 'granary' || b.kind === 'kiln' || b.kind === 'shrine' || b.kind === 'well' || b.kind === 'windmill';
+        if (WorkSites.mask(m, b, s * f.k)) return m.restore();
+        const k = f.k, round = b.kind === 'granary' || b.kind === 'windmill';
+        if (CivicArt.mask(m, b, s * k, MASK_H)) return m.restore();
         m.beginPath();
         if (round) m.arc(0, 0, Math.min(hx, hy) * 0.85 * k, 0, Math.PI * 2);
         else m.rect(-hx * 0.85 * k, -hy * 0.85 * k, hx * 1.7 * k, hy * 1.7 * k);
@@ -5191,7 +4737,7 @@ const TribeMap = (() => {
   }
   function drawFireRing(st, fx, fy, s, t, f, night) {
     const id = st.id * 131;
-    if (night) {
+    if (night && !glOn) {
       // firelight thrown on the ground round about
       const gl = ctx.createRadialGradient(fx, fy, s * 0.3, fx, fy, s * 2.4);
       gl.addColorStop(0, `rgba(255,150,60,${0.42 * f})`);
@@ -5244,9 +4790,7 @@ const TribeMap = (() => {
 
   // warm low sun at dawn and dusk, and a soft vignette that frames the map
   function drawLight(tod) {
-    let warm = 0;
-    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
-    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
+    const warm = warmAt(tod);
     ctx.save();
     if (warm > 0.01) {
       ctx.globalCompositeOperation = 'soft-light';
@@ -5262,20 +4806,8 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // how dark it is (0 by day, 1 at night) and how warm the low sun is, by the time of day
-  function darkAt(tod) {
-    let dark = 0;
-    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
-    if (tod < 0.06) dark = 1 - tod / 0.06;
-    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
-    return Math.max(0, dark);
-  }
-  function warmAt(tod) {
-    let warm = 0;
-    if (tod > 0.6 && tod < 0.78) warm = Math.sin(((tod - 0.6) / 0.18) * Math.PI);
-    if (tod < 0.12) warm = Math.sin((tod / 0.12) * Math.PI) * 0.7;
-    return Math.max(0, warm);
-  }
+  // how dark it is (0 by day, 1 at night) and how warm the low sun is, by the time of day (day-light.js)
+  const darkAt = DayLight.dark, warmAt = DayLight.warm;
 
   // ---- the GPU layer ----
   let onUI = false, frameS = 0, frameClose = false, glNight = 0, glCost = [];
@@ -5388,8 +4920,12 @@ const TribeMap = (() => {
         }
     });
   }
+  // what the waters are and how they run, worked out again only when land and water change places
+  let waters = null;
+  const watersNow = () => waters || (waters = WaterGL.field(world.W, world.H, (i) => world.tiles[i] === T.WATER, world.fords, world.hills));
   function glShore() {
     if (!glOn || !world || !shoreUp) return;
+    MapGL.setCurrents(world.W, world.H, watersNow());
     const w = world.W * SU, h = world.H * SU;
     MapGL.setShore(w, h, (d) => {
       for (let v = 0; v < h; v++)
@@ -5593,7 +5129,8 @@ const TribeMap = (() => {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     onUI = true;
   }
-  // firelight and lit doorways, a quarter of the screen's size: the GPU lights the ground and houses with it
+  // Lamps in the houses, torches and lanterns, half the screen's size: soft spots of light painted here. The open
+  // fires go to the graphics card as a list, which works out their light and the shadows round them (day-light.js).
   // (each light is a soft round sprite, made once for each colour, so a town full of doors stays cheap)
   const glowSprites = new Map();
   function glowSprite(c) {
@@ -5603,20 +5140,41 @@ const TribeMap = (() => {
     g.width = g.height = 64;
     const x = g.getContext('2d'), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
     gr.addColorStop(0, `rgba(${c},1)`);
-    gr.addColorStop(0.35, `rgba(${c},0.55)`);
+    gr.addColorStop(0.35, `rgba(${c},0.5)`);
+    gr.addColorStop(0.7, `rgba(${c},0.12)`);
     gr.addColorStop(1, `rgba(${c},0)`);
     x.fillStyle = gr;
     x.fillRect(0, 0, 64, 64);
     glowSprites.set(c, g);
     return g;
   }
+  // the light that falls out of an open door: a fan widening from the doorway (the middle of the top edge)
+  let doorFan = null;
+  function doorLight() {
+    if (doorFan) return doorFan;
+    const n = 64, c = document.createElement('canvas'), g = c.getContext('2d');
+    c.width = c.height = n;
+    const img = g.createImageData(n, n);
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++) {
+        const v = (y + 0.5) / n, half = 0.1 + 0.3 * v, u = Math.abs((x + 0.5) / n - 0.5);
+        const a = DayLight.smooth(half + 0.04 + 0.06 * v, half - 0.04 - 0.1 * v, u) * (1 - v) * (1 - v);
+        img.data.set([255, 178, 92, 255 * Math.max(0, a)], (y * n + x) * 4);
+      }
+    g.putImageData(img, 0, 0);
+    return (doorFan = c);
+  }
+  const DARK_KINDS = new Set(['barrow', 'mound', 'henge', 'spring', 'memorial', 'well', 'granary', 'market']); // no one keeps a lamp there
+  const fireBuf = new Float32Array(4 * DayLight.MAX_FIRES);
+  let fireCount = 0;
   function paintLights(s, dark) {
-    const k = lightCanvas.width / W;
+    const k = lightCanvas.width / W, tod = snap.tod;
     lctx.setTransform(1, 0, 0, 1, 0, 0);
     lctx.globalCompositeOperation = 'source-over';
     lctx.globalAlpha = 1;
     lctx.fillStyle = '#000';
     lctx.fillRect(0, 0, lightCanvas.width, lightCanvas.height);
+    fireCount = 0;
     if (dark <= 0 || !snap.hasFire) return;
     lctx.globalCompositeOperation = 'lighter';
     const glow = (x, y, r, c, a) => {
@@ -5624,30 +5182,55 @@ const TribeMap = (() => {
       lctx.globalAlpha = Math.min(1, a);
       lctx.drawImage(glowSprite(c), (x - r) * k, (y - r) * k, r * 2 * k, r * 2 * k);
     };
-    const now = performance.now();
-    for (const st of snap.settlements) {
-      if (!st.pop || !st.fire) continue;
-      // the fire flickers a little
-      const f = 0.92 + 0.08 * Math.sin(now / 130 + st.id) * Math.sin(now / 77 + st.id * 3);
-      glow(sx(st.x), sy(st.y), s * 6.5 * f, '255,146,60', 0.75);
+    const now = performance.now(), fires = [];
+    // an open fire: x, y and reach in tiles. The flames leap and lean, so its light and the shadows never quite rest
+    const fire = (x, y, reach, bright, id) => {
+      const f = 0.93 + 0.07 * Math.sin(now / 130 + id) * Math.sin(now / 77 + id * 3), r = reach * (0.97 + 0.03 * f);
+      const px = sx(x) + Math.sin(now / 160 + id * 5) * s * 0.035, py = sy(y) + Math.sin(now / 117 + id * 2) * s * 0.03;
+      if (px < -r * s || py < -r * s || px > W + r * s || py > H + r * s) return;
+      fires.push({ px, py, r, a: bright * f, far: Math.hypot(px - W / 2, py - H / 2) });
+    };
+    const hearth = DayLight.hearth(tod);
+    for (const st of snap.settlements) if (st.pop && st.fire) fire(st.x, st.y, 6 + 2.5 * hearth, 1.25 * hearth, st.id);
+    for (const [id, x, y] of snap.meets || []) fire(x, y, 8, 1.2, id);
+    for (const b of snap.buildings) if (b.fire) fire(b.x + 0.5, b.y + 0.5, 9, 1.8, b.id);
+    for (const c of siegeCamps.values()) for (const f of c.fires) fire(f.x, f.y, 4.5, 1, f.v * 5);
+    // the nearest to the middle of the view cast shadows; any more only glow
+    fires.sort((a, b) => a.far - b.far);
+    for (const [i, f] of fires.entries()) {
+      if (i < DayLight.MAX_FIRES) {
+        fireBuf.set([f.px, f.py, f.r, f.a], i * 4);
+        fireCount++;
+      } else glow(f.px, f.py, f.r * s * 0.8, '255,130,52', 0.6 * f.a);
     }
+    const fan = doorLight();
     for (const b of snap.buildings) {
-      if (!b.built) continue;
-      // the lamps and hearths inside flicker, each house in its own time, and a small warm light spills from the door
-      const ph = b.x * 7.3 + b.y * 3.1, f = 0.9 + 0.1 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7);
-      const px = sx(b.x + 0.5), py = sy(b.y + 0.5) + s * 0.4;
-      glow(px, py, s * 2.1, '255,180,96', (b.kind === 'hut' ? 0.3 : 0.42) * f);
-      glow(px, py + s * 0.1, s * 0.75, '255,196,120', 0.38 * f * f);
+      if (!b.built || DARK_KINDS.has(b.kind) || WorkSites.isWork(b.kind)) continue; // (a workshop is lit by its own fire, below)
+      const px0 = sx(b.x + 0.5), py0 = sy(b.y + 0.5);
+      if (px0 < -s * 4 || py0 < -s * 4 || px0 > W + s * 4 || py0 > H + s * 4) continue;
+      const lit = DayLight.lamp(tod, h(b.id, 211), h(b.id, 212));
+      if (lit < 0.02) continue;
+      // each flame flickers in its own time
+      const ph = b.id * 7.3, f = lit * (0.92 + 0.08 * Math.sin(now / 210 + ph) * Math.sin(now / 133 + ph * 1.7));
+      const at = fit.at.get(b.id), home = b.kind === 'hut', r = at ? at.r : 0;
+      const cx = at ? sx(at.x) : px0, cy = at ? sy(at.y) : py0, door = home ? HomeArt.doorOf(homeLook(b, at || { r: 0 })) : null;
+      const foot = door ? door[1] * s * (at ? at.k : 1) : (at ? at.box[1] * at.kb : 0.5) * s * 0.92, dx = door ? door[0] * s * (at ? at.k : 1) : 0;
+      const X = cx + Math.cos(r) * dx - Math.sin(r) * foot, Y = cy + Math.sin(r) * dx + Math.cos(r) * foot;
+      const L = s * (home ? 1.7 : 2.5);
+      lctx.globalAlpha = Math.min(1, (home ? 0.75 : 0.9) * f);
+      lctx.setTransform(k * Math.cos(r), k * Math.sin(r), -k * Math.sin(r), k * Math.cos(r), X * k, Y * k);
+      lctx.drawImage(fan, -L / 2, -s * 0.06, L, L);
+      lctx.setTransform(1, 0, 0, 1, 0, 0);
+      glow(X, Y, s * 0.42, '255,200,124', 0.8 * f); // the doorway itself
+      glow(cx, cy, s * (home ? 1.5 : 2.2), '255,150,70', 0.16 * f); // and a little through the eaves and shutters
     }
-    for (const [, x, y] of snap.meets || []) glow(sx(x), sy(y), s * 6.5, '255,146,60', 0.75);
     for (const st of snap.settlements) {
       if (!frameClose || !wallsInView(st, s)) continue;
-      for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.5);
+      for (const L of wallRings(st)) for (const g of L.gates) if (g.main && !L.old) for (const [x, y] of gateTorches(g)) glow(sx(st.x + x), sy(st.y + y), s * 2.2 * (0.93 + 0.07 * Math.sin(now / 90 + x * 9)), '255,150,64', 0.6);
     }
+    if (frameClose) for (const [x, y, , r] of WorkSites.fires()) glow(sx(x), sy(y + 0.3), s * r * (0.92 + 0.08 * Math.sin(now / 97 + x * 5)), '255,132,48', 0.6);
     // a lamp at the end of a bigger landing's pier
     if (s >= 10) for (const L of landingsInView(s)) for (const [x, y] of L.lamps) glow(sx(x), sy(y), s * 2.4, '255,190,104', 0.5);
-    for (const b of snap.buildings) if (b.fire) glow(sx(b.x + 0.5), sy(b.y + 0.5), s * 4, '255,120,40', 1);
-    for (const c of siegeCamps.values()) for (const f of c.fires) glow(sx(f.x), sy(f.y), s * 3.6 * (0.92 + 0.08 * Math.sin(now / 120 + f.v * 5) * Math.sin(now / 71 + f.v)), '255,146,60', 0.7);
     lctx.globalAlpha = 1;
   }
   // what gives off smoke and sparks on screen, for the GPU: [x, y (tiles), kind, puffs a second] four floats each
@@ -5671,36 +5254,51 @@ const TribeMap = (() => {
     };
     for (const st of snap.settlements) if (st.pop && st.fire) add(st.x, st.y - 0.1, 0, 2.4 * (1 + winter * 0.5));
     for (const c of siegeCamps.values()) for (const f of c.fires) add(f.x, f.y - 0.1, 0, 0.9);
+    for (const [x, y, rate] of WorkSites.fires()) add(x, y, 2, rate);
     for (const b of snap.buildings) {
       if (b.fire) {
         add(b.x + 0.5, b.y + 0.2, 3, 4.5);
         continue;
       }
       if (!b.built) continue;
-      const home = b.kind === 'hut' || b.kind === 'hall', work = b.kind === 'forge' || b.kind === 'kiln';
-      if (!home && !work) continue;
-      if (home && h(b.id, 47) < 0.3) continue; // not every home has its fire lit
+      const home = b.kind === 'hut' || b.kind === 'hall';
+      if (!home) continue;
+      if (h(b.id, 47) < 0.3) continue; // not every home has its fire lit
       const f = fit.at.get(b.id), x = (f ? f.x : b.x + 0.5) + (h(b.id, 49) - 0.5) * 0.4, y = (f ? f.y : b.y + 0.5) - 0.25;
-      if (work) add(x, y, 2, 0.9);
-      else add(x, y, 1, (b.kind === 'hall' ? 0.8 : 0.5) * cold * (0.6 + h(b.id, 48) * 0.8));
+      if (b.kind === 'hut' && f) {
+        // out of its own chimney or smoke hole, whichever way the house is turned
+        const [a, c] = HomeArt.flueOf(homeLook(b, f)), C = Math.cos(f.r), Z = Math.sin(f.r);
+        add(f.x + (a * C - c * Z) * f.k, f.y + (a * Z + c * C) * f.k, 1, 0.5 * cold * (0.6 + h(b.id, 48) * 0.8));
+        continue;
+      }
+      add(x, y, 1, (b.kind === 'hall' ? 0.8 : 0.5) * cold * (0.6 + h(b.id, 48) * 0.8));
     }
     return n;
   }
+  let tameAt = -1e9;
   function presentGL(now) {
     if (!glOn) return;
+    if (now - tameAt > 3000) {
+      // houses level the ground they stand on: no rock or boulders among them
+      tameAt = now;
+      for (const i of Hills.setTame(world.W, world.H, snap.buildings) || []) if (world.hills && world.hills[i] >= 52) dirtyDetail(i % world.W, (i / world.W) | 0);
+    }
     if (glWaterDirty && now - glWaterAt > 3000) glWater(false);
     else if (glMatDirty && now - glMatAt > 3000) glGround();
     const dark = frameClose ? darkAt(snap.tod) : 0;
     glNight = dark;
     if (dark > 0) paintLights(frameS, dark);
+    // by night the shadows are the moon's, and faint; the sun's have gone before they come
+    const moon = DayLight.moon(snap.tick, snap.tod), moonlit = DayLight.smooth(0.6, 1, darkAt(snap.tod));
     const t0 = performance.now();
     const on = MapGL.present({
       groundCanvas: canvas, groundSame, objCanvas, gpuGround: gpuGround ? { terrain, tpx: TPX, terrVer, dirty: terrDirty.splice(0), detail: glDetail, over: glSeason ? over : null, overVer, season: glSeason } : null, pics: stillMode ? glPics : null, under: stillMode ? { canvas: underCanvas, fresh: stillMode === 1 } : null, lightCanvas, dpr, W, H, trees: gpuTrees(cam.s), treeCell: TCELL, treeR: TR0,
-      sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (1 - 0.65 * gloom()), wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
+      sun: moonlit > 0 ? [-moon.x, 0.42] : sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (moonlit > 0 ? moonlit * moon.full * 0.6 : 1 - DayLight.smooth(0, 0.6, darkAt(snap.tod))) * (1 - 0.65 * gloom()),
+      moon: { ...moon, full: moon.full * (1 - 0.8 * gloom()) }, sky: frameClose ? DayLight.sky(snap.tod) : [1, 1, 1], glow: snap.tod < 0.4 || snap.tod > 0.88 ? [1.07, 0.87, 0.78] : DayLight.duskGlow(snap.tod), fires: fireBuf, fireN: fireCount, wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: (frameClose ? warmAt(snap.tod) : 0) * (1 - 0.6 * gloom()),
       cloud: 0.9 * (1 - 0.7 * gloom()), water: 1, vignette: frameClose ? 0.26 : 0.16,
-      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow,
-      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
+      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow, year: snap.season === undefined ? 0.4 : (snap.season + (snap.seasonP || 0)) / 4,
+      close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: frameClose && !window.__sky ? Math.max(sky.fog, DayLight.mist(snap.tick, snap.tod) * (1 - sky.wind * 0.6)) : sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
     glCost.push(performance.now() - t0);
@@ -5725,10 +5323,7 @@ const TribeMap = (() => {
 
   function drawNight(tod, s) {
     // darkness from dusk to dawn, with light around the fire and huts
-    let dark = 0;
-    if (tod > 0.7) dark = Math.min(1, (tod - 0.7) / 0.08);
-    if (tod < 0.06) dark = 1 - tod / 0.06;
-    if (tod > 0.97) dark = 1 - (tod - 0.97) / 0.03;
+    const dark = darkAt(tod);
     if (dark <= 0) return;
     ctx.save();
     ctx.fillStyle = `rgba(10,14,40,${(snap.hasFire ? 0.55 : 0.7) * dark})`;
@@ -5897,7 +5492,7 @@ const TribeMap = (() => {
   // fords: pale shallows with stepping stones; bridges over the water: logs or planks on piles, or a
   // stone deck on arches, with a rail each side
   function drawBridges(s) {
-    if (world && world.fords && s >= 6) {
+    if (world && world.fords && s >= 6 && !glOn) { // (the GPU's rivers have their own: WaterGL and WaterArt)
       for (const i of world.fords) {
         const fx = i % world.W, fy = (i / world.W) | 0, cx = sx(fx + 0.5), cy = sy(fy + 0.5);
         if (cx < -s || cy < -s || cx > W + s || cy > H + s) continue;
@@ -6902,11 +6497,13 @@ const TribeMap = (() => {
   }
 
   function drawLodes(s) {
-    if (!world.lodes || !world.lodes.length || s < 3) return;
+    if (s < 3) return;
+    if (!world.lodes || !world.lodes.length) return;
     ctx.save();
     for (const [x, y, kind] of world.lodes) {
       const px = sx(x + 0.5), py = sy(y + 0.5), col = LODE_COL[kind], id = y * world.W + x;
-      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
+      if (!onScreen(px, py, Math.max(40, s * 5))) continue;
+      if (WorkSites.mined(x, y, kind, s)) continue; // dug by someone
       if (s < 9) {
         // from afar, a fleck of the ore's colour on grey rock
         circle(px, py, Math.max(1.5, s * 0.7), 'rgba(110,104,96,0.55)');
@@ -6951,29 +6548,6 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
-  // charcoal clamps in the woods near a working forge: earth-covered mounds, smouldering for days
-  function drawClamps(s, t) {
-    if (s < 3 || !snap || !snap.settlements) return;
-    ctx.save();
-    for (const st of snap.settlements) {
-      if (!st.clamp) continue;
-      const [x, y] = st.clamp, px = sx(x + 0.5), py = sy(y + 0.5);
-      if (px < -40 || py < -40 || px > W + 40 || py > H + 40) continue;
-      circle(px, py + s * 0.1, s * 0.62, 'rgba(30,26,22,0.35)');
-      ctx.fillStyle = '#3b3129';
-      ctx.beginPath();
-      ctx.ellipse(px, py, s * 0.55, s * 0.4, 0, Math.PI, 0);
-      ctx.lineTo(px + s * 0.55, py + s * 0.08);
-      ctx.lineTo(px - s * 0.55, py + s * 0.08);
-      ctx.fill();
-      // a thin blue-grey smoke drifting up
-      for (let k = 0; k < 4; k++) {
-        const f = (t * 0.35 + k / 4) % 1;
-        circle(px + Math.sin(t + k * 1.7) * s * 0.25 * f, py - s * 0.3 - f * s * 1.6, s * (0.12 + 0.22 * f), `rgba(105,105,115,${0.5 * (1 - f)})`);
-      }
-    }
-    ctx.restore();
-  }
   // a shieling: the herders' summer hut on the high pasture, turf-roofed on a stone footing, with a fold of piled stones
   function drawShielings(s, t) {
     if (s < 3 || !snap || !snap.settlements) return;
@@ -8897,26 +8471,29 @@ const TribeMap = (() => {
   }
 
   // a herders' camp: round felt tents in a loose ring, each with its smoke hole, and a horse line
+  function yurtsOf(st, s) {
+    const out = [];
+    if (s < 3 || !st.steppe || !st.pop) return out;
+    if (sx(st.x) < -s * 8 || sy(st.y) < -s * 8 || sx(st.x) > W + s * 8 || sy(st.y) > H + s * 8) return out;
+    const n = Math.min(14, 3 + Math.floor(st.pop / 5));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + h(st.id, k) * 0.5, d = 1.6 + h(k, st.id * 3) * 1.4;
+      out.push([sx(st.x + Math.cos(a) * d), sy(st.y + Math.sin(a) * d * 0.85), s * (0.42 + 0.12 * h(k, 7)), st.id * 97 + k]);
+    }
+    return out;
+  }
+  // how tall they stand, for their shadows (every frame, while the tents themselves are only drawn when something moves)
+  function yurtShadows(s) {
+    for (const st of snap.settlements) for (const [x, y, r] of yurtsOf(st, s)) maskStamp((m) => { m.beginPath(); m.arc(x, y, r, 0, Math.PI * 2); m.fill(); }, HomeArt.TALL.yurt);
+  }
   function drawYurts(s) {
-    if (s < 3) return;
     for (const st of snap.settlements) {
-      if (!st.steppe || !st.pop) continue;
-      const n = Math.min(14, 3 + Math.floor(st.pop / 5));
-      if (sx(st.x) < -s * 8 || sy(st.y) < -s * 8 || sx(st.x) > W + s * 8 || sy(st.y) > H + s * 8) continue;
-      for (let k = 0; k < n; k++) {
-        const a = (k / n) * Math.PI * 2 + h(st.id, k) * 0.5, d = 1.6 + h(k, st.id * 3) * 1.4;
-        const x = sx(st.x + Math.cos(a) * d), y = sy(st.y + Math.sin(a) * d * 0.85), r = s * (0.42 + 0.12 * h(k, 7));
-        circle(x + r * 0.25, y + r * 0.35, r * 1.05, 'rgba(0,0,0,0.25)');
-        circle(x, y, r, '#e9e1cf');
-        circle(x, y, r * 0.78, '#d8ceb8');
-        circle(x, y, r * 0.22, '#5a4a3a');
-        if (s >= 8) {
-          ctx.strokeStyle = 'rgba(120,60,40,0.7)';
-          ctx.lineWidth = Math.max(1, s * 0.05);
-          ctx.beginPath();
-          ctx.arc(x, y, r * 0.95, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+      const tents = yurtsOf(st, s);
+      if (!tents.length) continue;
+      for (const [x, y, r, id] of tents) {
+        const e = homePic({ id: `yurt${id}` }, s, { id, kind: 'yurt', style: 'hide', w: 0, town: false, wing: false, rot: 0, snow: Math.round(snowNow * 12) / 12 });
+        const R = e.R * r * 2; // painted half a tile round, shown r
+        ctx.drawImage(e.c, x - R, y - R, R * 2, R * 2);
       }
       // horses tethered on a line
       if (s >= 6) rect(sx(st.x - 2.5), sy(st.y + 1.98), s * 0.62 * Math.min(6, 1 + Math.floor(st.pop / 10)), Math.max(1, s * 0.05), '#8a6a42');
@@ -10063,6 +9640,8 @@ const TribeMap = (() => {
     ctx.restore();
   }
 
+  WorkSites.use({ T, ctx: () => ctx, cam: () => cam, snap: () => snap, world: () => world, snow: () => snowNow, dpr: () => dpr, sx, sy, onScreen, fit, clashes, obb, tileAt, knows, h, lodeCol: LODE_COL });
+
   // ---------- frame ----------
   function frame(now) {
     requestAnimationFrame(frame);
@@ -10198,7 +9777,8 @@ const TribeMap = (() => {
     if (!stillMode) {
       // moving: the old order, all in one picture
       if (gpuGround) groundMarks(s);
-      drawClamps(s, t);
+      WorkSites.drawClamps(s, t);
+      WorkSites.drawMinesLive(s, t);
       drawBands(s, t);
     }
     if (stillMode === 1) toUnder();
@@ -10229,6 +9809,7 @@ const TribeMap = (() => {
         drawCrofts(s);
       }
       drawLandings(s);
+      WorkSites.drawMines(s);
     }
     if (stillMode === 1) {
       ctx = octx;
@@ -10236,17 +9817,20 @@ const TribeMap = (() => {
     }
     if (stillMode) {
       // still: what moves is drawn over the kept marks
-      drawClamps(s, t);
+      WorkSites.drawClamps(s, t);
+      WorkSites.drawMinesLive(s, t);
       drawBands(s, t);
       drawFlocks(s, t, far);
       drawWildLand(s, t, a, far);
     }
+    if (s >= CLOSE * 0.6) drawFieldHands(s, a, dt);
     drawMoored(s, t);
     drawFerries(s, t);
     if (s >= CLOSE * 0.6) {
       ensureFit();
       for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
+      yurtShadows(s);
       drawWalls(s, t, false);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
@@ -10420,11 +10004,15 @@ const TribeMap = (() => {
     stepClosing(dt);
     stepStorm(dt);
     // people, sorted by y so nearer ones overlap
-    const list = snap.people.map((pr) => ({ pr, ...inLine(pr, personPos(pr[0], a), t) })).sort((p, q) => p.y - q.y);
+    const list = snap.people.map((pr) => ({ pr, ...inLine(pr, personPos(pr[0], a), t) })).map(atWork).sort((p, q) => p.y - q.y);
     const walkers = s >= 7;
     nameBoxes = [];
     trimPplPics();
-    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
+    for (const o of list) {
+      const gt = walkers ? handGait(gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]), o.hand) : null;
+      WorkSites.prop(o.pr, o.x, o.y, gt, s, t);
+      drawPerson(o.pr, o.x, o.y, s, t, gt, o.hand);
+    }
     drawWalls(s, t, true); // the gatehouses pass over the heads of those going through
     settleFresh();
     warAir(s, t); // dust, arrows and banners over the men
@@ -10626,6 +10214,10 @@ const TribeMap = (() => {
     },
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
+      waters = null;
+      cutAt.clear();
+      fieldHands.clear();
+      fieldsSeen = false;
       buildTerrain();
       sky = null;
       groundVer++;
@@ -10658,6 +10250,7 @@ const TribeMap = (() => {
       wildPrev = new Map();
       wildCur = new Map();
       curPos.clear();
+      WorkSites.reset();
     },
     update(s) {
       if (!world) return;
@@ -10672,16 +10265,19 @@ const TribeMap = (() => {
         if (s.tileChanges.length) overDirty = true;
         const wet = [];
         for (const [i, t, r] of s.tileChanges) {
-          if ((world.tiles[i] === T.WATER) !== (t === T.WATER)) wet.push(i);
+          const was = world.tiles[i];
+          if ((was === T.WATER) !== (t === T.WATER)) wet.push(i);
+          if (t === T.FIELD && was === T.FIELD) noteCut(i, world.res[i], r, s.tick);
           world.tiles[i] = t;
           world.res[i] = r;
-          paintTile(i);
+          paintTile(i, was);
         }
         if (s.tileChanges.length) glWaterDirty = true;
         if (wet.length) glShoreDirty = true;
         if (wet.length) {
           // land won from the water or lost to it: the shore field changes for a few tiles round
           buildShoreRaw();
+          waters = null;
           detail.clear();
           landingsVer++;
           berths.clear();
@@ -10713,6 +10309,12 @@ const TribeMap = (() => {
       if (deerPrev.length !== deerCur.length) deerPrev = deerCur;
       snapAt = performance.now();
       snap = s;
+      WorkSites.place(s, prevPos, curPos, gtPrev); // those at a craft are shown at their workshop
+      if (!fieldsSeen) {
+        fieldsSeen = true;
+        firstFields(s.tick);
+      } else if (snapSeq % 20 === 0) cartStooks(s.tick);
+      noteHands(s);
       if (selected !== null && !curPos.has(selected)) {
         // died, or went over the sea: the card stays open to tell how it ended
         selected = null;

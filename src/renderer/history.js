@@ -9,9 +9,10 @@ const History = (() => {
     ['hunger', 'Hunger and cold', '#00a888', 9],
     ['other', 'Age and other', '#5c5448', -1],
   ];
-  const MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆', mile: '★' };
-  const MARK_NAME = { age: 'New age', war: 'Conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works', legend: 'Heroes and legends', mile: 'Milestone' };
-  let data = null, range = 0, timer = null, hoverX = null;
+  // when several bunch up on the graph, the first of these is the one drawn
+  const RANK = ['age', 'war', 'plague', 'famine', 'rule', 'unrest', 'legend', 'build', 'mile', 'found', 'land', 'move'];
+  const MARK_NAME = { age: 'New age', war: 'War and conquest', plague: 'Plague', famine: 'Famine', rule: 'Rulers and peoples', found: 'Settling', unrest: 'Unrest', land: 'Disasters and failing land', move: 'Refugees', build: 'Great works', legend: 'Heroes and legends', mile: 'Milestone' };
+  let data = null, range = 0, timer = null, hoverX = null, only = null;
 
   const css = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
   function canvas(id) {
@@ -38,7 +39,8 @@ const History = (() => {
     const from = data.today - range;
     return days.filter((d) => d[0] >= from);
   }
-  const PAD = { l: 44, r: 14 };
+  const PAD = { l: 44, r: 14 }, SLOT = 18;
+  const MARK_COL = { war: '#e8856a', plague: '#7fb2ec', famine: '#5fc4a8', rule: '#e8c878', legend: '#e8c878', mile: '#e8c878' };
   const xOf = (d, w, d0, d1) => PAD.l + ((d - d0) / Math.max(1, d1 - d0)) * (w - PAD.l - PAD.r);
 
   function drawPeople(days, d0, d1) {
@@ -92,23 +94,20 @@ const History = (() => {
     g.closePath();
     g.fillStyle = 'rgba(240,166,58,0.12)';
     g.fill();
-    // turning points as markers along the top edge
-    g.font = '13px system-ui, sans-serif';
-    g.textAlign = 'center';
-    const marks = data.marks.filter((m) => m[0] >= d0 && m[0] <= d1);
-    const lastX = {};
-    for (const m of marks) {
-      const x = xOf(m[0], w, d0, d1);
-      if (Math.abs(x - (lastX[m[1]] ?? -99)) < 10) continue; // one marker per kind when they bunch up
-      lastX[m[1]] = x;
-      g.strokeStyle = 'rgba(236,228,214,0.18)';
+    // turning points as markers along the top edge, one to a slot, and a line down the graph where an age began
+    const slots = new Map();
+    for (const m of data.marks) {
+      if (m[0] < d0 || m[0] > d1 || (only && m[1] !== only)) continue;
+      const x = xOf(m[0], w, d0, d1), k = Math.floor((x - PAD.l) / SLOT), was = slots.get(k);
+      if (!was || RANK.indexOf(m[1]) < RANK.indexOf(was)) slots.set(k, m[1]);
+      if (m[1] !== 'age') continue;
+      g.strokeStyle = 'rgba(236,228,214,0.22)';
       g.beginPath();
       g.moveTo(Math.round(x) + 0.5, top);
       g.lineTo(Math.round(x) + 0.5, bot);
       g.stroke();
-      g.fillStyle = text;
-      g.fillText(MARK[m[1]] || '·', x, 14);
     }
+    for (const [k, kind] of slots) Ico.draw(g, Ico.MARK[kind] || 'dot', PAD.l + (k + 0.5) * SLOT, 11, 14, kind === 'age' ? accent : MARK_COL[kind] || muted);
     g.textAlign = 'left';
     if (hoverX != null) crosshair(g, hoverX, top, bot);
   }
@@ -210,7 +209,7 @@ const History = (() => {
     const day = d0 + ((hoverX - PAD.l) / (w - PAD.l - PAD.r)) * (d1 - d0);
     let best = days[0];
     for (const d of days) if (Math.abs(d[0] - day) < Math.abs(best[0] - day)) best = d;
-    const near = data.marks.filter((m) => Math.abs(xOf(m[0], w, d0, d1) - hoverX) < 8).slice(-4);
+    const near = data.marks.filter((m) => (!only || m[1] === only) && Math.abs(xOf(m[0], w, d0, d1) - hoverX) < SLOT / 2).slice(-4);
     const lines = [
       [`Day ${best[0].toLocaleString()}`, `${data.eras[best[4]]} age`],
       ['People', best[1].toLocaleString()],
@@ -231,24 +230,45 @@ const History = (() => {
     for (const m of near) {
       const r = document.createElement('div');
       r.className = 'h-tip-mark';
-      r.textContent = `${MARK[m[1]] || '·'} ${m[2]}`;
+      r.append(Ico.el(Ico.MARK[m[1]]), m[2]);
       t.appendChild(r);
     }
     t.classList.remove('hidden');
     const box = $('hCharts').getBoundingClientRect();
     t.style.left = (hoverX > box.width / 2 ? hoverX - 256 : hoverX + 16) + 'px'; // on the side away from the newest days
   }
+  // the kinds of turning point there have been: click one to list and mark only those
+  function kinds() {
+    const box = $('hKinds'), n = {};
+    for (const m of data.marks) n[m[1]] = (n[m[1]] || 0) + 1;
+    if (only && !n[only]) only = null;
+    box.innerHTML = '';
+    const chip = (k, name, count) => {
+      const b = el('button', `h-kind${only === k ? ' on' : ''}`);
+      if (k) b.append(Ico.el(Ico.MARK[k], `m-${k}`));
+      b.append(name, el('span', null, count.toLocaleString()));
+      b.addEventListener('click', () => {
+        only = only === k ? null : k;
+        draw();
+        events();
+      });
+      box.appendChild(b);
+    };
+    if (data.marks.length) chip(null, 'All', data.marks.length);
+    for (const k of RANK) if (n[k]) chip(k, MARK_NAME[k], n[k]);
+  }
   function events() {
     const box = $('hEvents');
     box.innerHTML = '';
-    const list = data.marks.slice().reverse();
+    kinds();
+    const list = data.marks.filter((m) => !only || m[1] === only).reverse();
     if (!list.length) box.textContent = 'Nothing yet. Wars, plagues, famines, rulers and new ages will be listed here as they happen.';
     for (const m of list) {
       const r = document.createElement('div');
       const d = document.createElement('span');
       d.textContent = `Day ${m[0].toLocaleString()}`;
       const i = document.createElement('i');
-      i.textContent = MARK[m[1]] || '·';
+      i.appendChild(Ico.el(Ico.MARK[m[1]], `m-${m[1]}`));
       i.title = MARK_NAME[m[1]] || '';
       const tx = document.createElement('b');
       tx.textContent = m[2];
@@ -266,7 +286,7 @@ const History = (() => {
       const d = document.createElement('span');
       d.textContent = `Day ${L.day.toLocaleString()}`;
       const i = document.createElement('i');
-      i.textContent = '☆';
+      i.appendChild(Ico.el('legend', 'm-legend'));
       const tx = document.createElement('b');
       tx.textContent = `${L.name}, of the ${L.people}: ${{ warrior: `a warrior, first into the fight at ${L.at}`, defender: `held ${L.at} against raiders`, conqueror: `took ${L.at}`, ruler: 'a long reign', old: 'lived to a great age' }[L.kind]}${L.told ? ' · the songs have grown' : ''}`;
       r.append(d, i, tx);
@@ -284,7 +304,8 @@ const History = (() => {
       g.appendChild(el('h4', null, name));
       for (const m of M.done.filter((q) => q.group === name)) {
         const r = el('div', m.day ? 'got' : 'got old');
-        r.append(el('b', null, `★ ${m.name}`), el('span', null, m.year ? `Year ${m.year.toLocaleString()}` : 'Before records'));
+        r.append(el('b', null, m.name), el('span', null, m.year ? `Year ${m.year.toLocaleString()}` : 'Before records'));
+        r.firstChild.prepend(Ico.el('star'));
         if (m.then) r.append(el('small', null, thenLine(m.then)));
         r.title = `${m.say[0].toUpperCase() + m.say.slice(1)}${m.day ? ` · day ${m.day.toLocaleString()}` : ''}`;
         g.appendChild(r);
