@@ -923,9 +923,10 @@ const TribeMap = (() => {
   // the bean fields, which hang on what each people knows, are painted now that that is known
   function firstFields(tick) {
     cutAt.clear();
+    const reaped = snap.season === 2 && snap.seasonP > 0.1; // stooks stand only in the harvest season
     for (let i = 0; i < world.tiles.length; i++) {
       if (world.tiles[i] !== T.FIELD) continue;
-      const x = i % world.W, y = (i / world.W) | 0, fresh = world.res[i] === 0 && h(i, 35) < 0.5;
+      const x = i % world.W, y = (i / world.W) | 0, fresh = reaped && world.res[i] === 0 && h(i, 35) < 0.5;
       if (fresh) cutAt.set(i, tick - Math.floor(h(i, 36) * CropArt.STOOK_TICKS));
       if (fresh || sowsBeans(fieldBlock(x, y), x, y)) paintTile(i);
     }
