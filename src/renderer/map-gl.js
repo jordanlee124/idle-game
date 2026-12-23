@@ -679,16 +679,19 @@ void main() {
       c = lay(c, texture(uSnowO, ouv), uSeason.w, false);
       if (uWoodsAt.x > 0.0) {
         // Broadleaf woods in winter: the baked trees are in leaf, so lay the forest floor over them (leaf mould, then
-        // snow) and bare trees on that. The wood's edge is ragged, and two pieces of the picture take turns so its
+        // snow) and bare trees on that. The wood's edge is frayed, and two pieces of the picture take turns so its
         // repeat never shows.
         vec2 wt = world / uWoodsAt.x;
         vec4 w1 = texture(uWoods, wt), w2 = texture(uWoods, wt.yx * vec2(1.0, -1.0) + 0.37);
         vec4 w = mix(w1, w2, smoothstep(0.42, 0.58, soft(world * 0.13)));
         float near = smoothstep(4.0, 11.0, uCam.z), n = mix(0.5, soft(world * 1.9), near); // no speckle far out
-        float in_ = smoothstep(0.12, 0.8, texture(uBare, ouv).a / 0.686 + (n - 0.5) * 0.35) * smoothstep(0.5, 0.95, uSeason.z);
+        // the ground under the wood thins out to open snow, and the outermost twigs reach a little past it
+        float on = smoothstep(0.5, 0.95, uSeason.z), wood = texture(uBare, ouv + (vec2(soft(world * 3.1), soft(world * 3.1 + 17.0)) - 0.5) * 0.8 * near / uView.zw).a / 0.686, fray = mix(0.5, soft(world * 4.3), near) - 0.5;
+        float in_ = smoothstep(0.2, 1.0, wood + (n - 0.5) * 0.35 + fray * 0.55 * (1.0 - wood)) * on, twig = smoothstep(0.08, 0.5, wood + fray * 0.3) * on;
         vec3 snowy = mix(vec3(0.57, 0.58, 0.58), vec3(0.72, 0.74, 0.74), mix(0.5, soft(world * 0.8), near));
         vec3 ground = mix(vec3(0.33, 0.30, 0.19), snowy, min(1.0, uSeason.w * 1.2));
-        c = mix(c, vec4(ground * (1.0 - w.a) + w.rgb, 1.0), in_);
+        c = mix(c, vec4(ground, 1.0), in_);
+        c = c * (1.0 - w.a * twig) + w * twig;
       }
     }
   }
