@@ -50,6 +50,7 @@ const TribeMap = (() => {
   }
 
   GroundArt.use({ h, vnoise });
+  WaterArt.use({ h, vnoise });
 
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
@@ -960,6 +961,8 @@ const TribeMap = (() => {
       }
     }
   }
+  // whether people live close by (they cut the reeds, and their boats lie on the shore)
+  const nearHomes = (x, y) => !!snap && snap.settlements.some((st) => st.pop && Math.hypot(st.x - x, st.y - y) < 5 + Math.sqrt(st.pop) * 0.6);
   function drawFloor(c, x, y, i, P) {
     let out = 0;
     for (let d = 0; d < 4; d++) if (!isTree(x + [1, -1, 0, 0][d], y + [0, 0, 1, -1][d])) out++;
@@ -1065,6 +1068,7 @@ const TribeMap = (() => {
           const i = y * world.W + x, t = world.tiles[i];
           if (t === T.TREE) drawFloor(c, x, y, i, P);
           else if (t === T.SAND || t === T.GRASS) drawStrand(c, x, y, i, P);
+          else if (t === T.WATER && waterHoles) WaterArt.tile(c, x, y, i, P, watersNow(), (fx, fy) => shoreAt(fx, fy, vnoise(fx * 0.7, fy * 0.7, 52)), gs, nearHomes(x, y));
         }
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
@@ -5388,8 +5392,12 @@ const TribeMap = (() => {
         }
     });
   }
+  // what the waters are and how they run, worked out again only when land and water change places
+  let waters = null;
+  const watersNow = () => waters || (waters = WaterGL.field(world.W, world.H, (i) => world.tiles[i] === T.WATER, world.fords, world.hills));
   function glShore() {
     if (!glOn || !world || !shoreUp) return;
+    MapGL.setCurrents(world.W, world.H, watersNow());
     const w = world.W * SU, h = world.H * SU;
     MapGL.setShore(w, h, (d) => {
       for (let v = 0; v < h; v++)
@@ -5897,7 +5905,7 @@ const TribeMap = (() => {
   // fords: pale shallows with stepping stones; bridges over the water: logs or planks on piles, or a
   // stone deck on arches, with a rail each side
   function drawBridges(s) {
-    if (world && world.fords && s >= 6) {
+    if (world && world.fords && s >= 6 && !glOn) { // (the GPU's rivers have their own: WaterGL and WaterArt)
       for (const i of world.fords) {
         const fx = i % world.W, fy = (i / world.W) | 0, cx = sx(fx + 0.5), cy = sy(fy + 0.5);
         if (cx < -s || cy < -s || cx > W + s || cy > H + s) continue;
@@ -10626,6 +10634,7 @@ const TribeMap = (() => {
     },
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
+      waters = null;
       buildTerrain();
       sky = null;
       groundVer++;
@@ -10682,6 +10691,7 @@ const TribeMap = (() => {
         if (wet.length) {
           // land won from the water or lost to it: the shore field changes for a few tiles round
           buildShoreRaw();
+          waters = null;
           detail.clear();
           landingsVer++;
           berths.clear();

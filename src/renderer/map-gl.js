@@ -6,7 +6,7 @@
 // Labels and clouds over unknown land are drawn above this, in a second 2D canvas, so they stay crisp.
 // If WebGL is missing or anything fails, the map falls back to the plain 2D picture.
 const MapGL = (() => {
-  let app = null, mesh = null, shader = null, worldTex = null, lightTex = null, waterTex = null, waterCanvas = null, shoreTex = null, shoreCanvas = null;
+  let app = null, mesh = null, shader = null, worldTex = null, lightTex = null, waterTex = null, waterCanvas = null, shoreTex = null, shoreCanvas = null, flowTex = null, flowCanvas = null, bodyTex = null, bodyCanvas = null;
   let weather = null; // WeatherGL: rain, snow, fog, wind, lightning, smoke and sparks
   let ok = false, failed = false;
 
@@ -56,59 +56,7 @@ float fbm(vec2 p) {
   return v;
 }
 
-float wave(vec2 p, float t) {
-  return noise(p + vec2(t * 0.30, t * 0.15)) * 0.6 + noise(p * 2.3 - vec2(t * 0.21, -t * 0.34)) * 0.3 + noise(p * 5.1 + vec2(-t * 0.5, t * 0.4)) * 0.1;
-}
-float gEmit = 0.0; // light given off (not lit): moon glints
-vec3 waterAt(vec2 world, float s, float t, float day) {
-  vec2 wuv = world / uView.zw;
-  float sd = texture(uShore, wuv).r * 6.0 - 3.0;
-  vec3 wf = texture(uWater, wuv).rgb;
-  float fish = wf.g, open = wf.b;
-  // turquoise shallows by the shore, deep blue further out; fished-out water is greyer
-  float d = clamp(0.12 + max(sd, 0.0) / 2.6, 0.0, 1.0), depth = d * (2.0 - d);
-  vec3 c = mix(vec3(0.306, 0.588, 0.612), vec3(0.11, 0.29, 0.44), depth);
-  float avg = (c.r + c.g + c.b) / 3.0;
-  c = mix(c, vec3(avg, avg, avg + 0.02), (1.0 - fish) * 0.45);
-  // the surface: moving swells, lit from the top left like the rest of the map
-  // (the swells keep to a dozen pixels or more across when far out, so open sea doesn't turn to grain)
-  vec2 p = world * clamp(s / 12.0, 0.2, 0.9);
-  float e = 0.2;
-  float hx = wave(p - vec2(e, 0.0), t) - wave(p + vec2(e, 0.0), t);
-  float hy = wave(p - vec2(0.0, e), t) - wave(p + vec2(0.0, e), t);
-  vec3 n = normalize(vec3(hx, hy, e * 2.4));
-  vec3 L = normalize(vec3(-0.5, -0.6, 0.62));
-  c *= 1.0 + (max(dot(n, L), 0.0) - 0.64) * 0.22 * clamp((s - 2.0) / 8.0, 0.35, 1.0);
-  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 140.0);
-  c += vec3(1.0, 0.97, 0.88) * spec * 0.3 * uMood2.z * (0.25 + 0.75 * day) * clamp((s - 2.0) / 5.0, 0.0, 1.0);
-  // by night the moon glints on the open water, high and cool (kept bright through the dark by the post pass)
-  if (uMoon.z > 0.0) {
-    vec3 Lm = normalize(vec3(uMoon.xy, 0.55));
-    float ms = pow(max(dot(n, normalize(Lm + vec3(0.0, 0.0, 1.0))), 0.0), 120.0);
-    float sparkle = smoothstep(0.2, 0.85, noise(world * 3.0 + t * 0.7));
-    // (most on the moon's side of the view, a path of light; few when far out, where they'd be a scatter of dots)
-    vec2 dv = (world - uCam.xy) * s / uView.y;
-    float path = 0.3 + 0.7 * smoothstep(-0.4, 0.7, dot(dv, normalize(uMoon.xy)));
-    gEmit += ms * sparkle * path * uMoon.z * smoothstep(0.15, 0.6, open) * clamp((s - 6.0) / 14.0, 0.0, 1.0) * (1.0 - uMood2.w * 0.6);
-  }
-  // sunlight dancing on the bottom in the shallows
-  float sh = 1.0 - smoothstep(0.0, 1.1, sd);
-  float ca = abs(noise(world * 2.4 + t * 0.35) - noise(world * 3.1 - t * 0.28));
-  c += vec3(0.03, 0.04, 0.03) * smoothstep(0.08, 0.0, ca) * sh * day * clamp((s - 5.0) / 6.0, 0.0, 1.0);
-  // foam: a broken line along the shore, and on open coasts the swells breaking as they come in
-  float brk = noise(world * 1.7 + vec2(t * 0.3, 0.0));
-  float edge = smoothstep(0.16, 0.02, sd - (brk - 0.5) * 0.08);
-  float swell = sin(sd * 8.0 - t * 1.5 + noise(world * 0.5) * 6.0);
-  float band = smoothstep(0.8, 0.97, swell) * smoothstep(1.1, 0.2, sd) * smoothstep(0.35, 0.6, brk) * smoothstep(0.5, 0.7, open);
-  float foam = max(edge * 0.7, band * 0.35 * clamp((s - 4.0) / 6.0, 0.0, 1.0));
-  c = mix(c, vec3(0.84, 0.91, 0.92), foam);
-  // a slow sheen across open water
-  c *= 1.0 + (fbm(world * 0.15 + vec2(t * 0.02, 0.0)) - 0.5) * 0.12;
-  // winter: open water dark and still
-  c *= 1.0 - uMood2.w * 0.25;
-  return c;
-}
-
+` + WaterGL.glsl + `
 void main() {
   vec2 px = vUV * uView.xy;
   float s = uCam.z, t = uCam.w;
@@ -183,7 +131,6 @@ in vec2 vUV;
 out vec4 finalColor;
 uniform sampler2D uTexture; // the 2D map picture
 uniform sampler2D uWater;   // one texel a tile: r 1 on water, g fish left (1 full), b how open the water is round about
-uniform sampler2D uShore;   // four texels a tile: r the distance from the shore (tiles, +3 .. -3, water positive)
 uniform sampler2D uLand;    // one texel a tile: r the lie of the land (hills), g grass or crops, b crops
 uniform vec4 uSun;   // where the light comes from (x, y), how high the sun is, how strong the shading
 uniform sampler2D uLight;   // firelight and lit doorways, a quarter of the screen's size
@@ -204,48 +151,6 @@ float fbm(vec2 p) {
   mat2 r = mat2(0.8, 0.6, -0.6, 0.8);
   for (int k = 0; k < 5; k++) { v += a * noise(p); p = r * p * 2.03 + 11.7; a *= 0.5; }
   return v;
-}
-
-float wave(vec2 p, float t) {
-  return noise(p + vec2(t * 0.30, t * 0.15)) * 0.6 + noise(p * 2.3 - vec2(t * 0.21, -t * 0.34)) * 0.3 + noise(p * 5.1 + vec2(-t * 0.5, t * 0.4)) * 0.1;
-}
-vec3 waterAt(vec2 world, float s, float t, float day) {
-  vec2 wuv = world / uView.zw;
-  float sd = texture(uShore, wuv).r * 6.0 - 3.0;
-  vec3 wf = texture(uWater, wuv).rgb;
-  float fish = wf.g, open = wf.b;
-  // turquoise shallows by the shore, deep blue further out; fished-out water is greyer
-  float d = clamp(0.12 + max(sd, 0.0) / 2.6, 0.0, 1.0), depth = d * (2.0 - d);
-  vec3 c = mix(vec3(0.306, 0.588, 0.612), vec3(0.11, 0.29, 0.44), depth);
-  float avg = (c.r + c.g + c.b) / 3.0;
-  c = mix(c, vec3(avg, avg, avg + 0.02), (1.0 - fish) * 0.45);
-  // the surface: moving swells, lit from the top left like the rest of the map
-  // (the swells keep to a dozen pixels or more across when far out, so open sea doesn't turn to grain)
-  vec2 p = world * clamp(s / 12.0, 0.2, 0.9);
-  float e = 0.2;
-  float hx = wave(p - vec2(e, 0.0), t) - wave(p + vec2(e, 0.0), t);
-  float hy = wave(p - vec2(0.0, e), t) - wave(p + vec2(0.0, e), t);
-  vec3 n = normalize(vec3(hx, hy, e * 2.4));
-  vec3 L = normalize(vec3(-0.5, -0.6, 0.62));
-  c *= 1.0 + (max(dot(n, L), 0.0) - 0.64) * 0.22 * clamp((s - 2.0) / 8.0, 0.35, 1.0);
-  float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), 140.0);
-  c += vec3(1.0, 0.97, 0.88) * spec * 0.3 * uMood2.z * (0.25 + 0.75 * day) * clamp((s - 2.0) / 5.0, 0.0, 1.0);
-  // sunlight dancing on the bottom in the shallows
-  float sh = 1.0 - smoothstep(0.0, 1.1, sd);
-  float ca = abs(noise(world * 2.4 + t * 0.35) - noise(world * 3.1 - t * 0.28));
-  c += vec3(0.03, 0.04, 0.03) * smoothstep(0.08, 0.0, ca) * sh * day * clamp((s - 5.0) / 6.0, 0.0, 1.0);
-  // foam: a broken line along the shore, and on open coasts the swells breaking as they come in
-  float brk = noise(world * 1.7 + vec2(t * 0.3, 0.0));
-  float edge = smoothstep(0.16, 0.02, sd - (brk - 0.5) * 0.08);
-  float swell = sin(sd * 8.0 - t * 1.5 + noise(world * 0.5) * 6.0);
-  float band = smoothstep(0.8, 0.97, swell) * smoothstep(1.1, 0.2, sd) * smoothstep(0.35, 0.6, brk) * smoothstep(0.5, 0.7, open);
-  float foam = max(edge * 0.7, band * 0.35 * clamp((s - 4.0) / 6.0, 0.0, 1.0));
-  c = mix(c, vec3(0.84, 0.91, 0.92), foam);
-  // a slow sheen across open water
-  c *= 1.0 + (fbm(world * 0.15 + vec2(t * 0.02, 0.0)) - 0.5) * 0.12;
-  // winter: open water dark and still
-  c *= 1.0 - uMood2.w * 0.25;
-  return c;
 }
 
 // the scene lit: the shadows of clouds, the low sun's colour across the sky, the night with its moon and firelight.
@@ -878,6 +783,10 @@ void main() {
       waterTex = P.Texture.from(waterCanvas);
       shoreCanvas = blank();
       shoreTex = P.Texture.from(shoreCanvas);
+      flowCanvas = blank();
+      flowTex = P.Texture.from(flowCanvas);
+      bodyCanvas = blank();
+      bodyTex = P.Texture.from(bodyCanvas);
       landCanvas = blank();
       landTex = P.Texture.from(landCanvas);
       matCanvas = blank();
@@ -905,7 +814,7 @@ void main() {
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
       });
       // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
-      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, mood } });
+      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uFlow: flowTex.source, uBody: bodyTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, mood } });
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
       Pref = P;
       terrRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
@@ -1090,6 +999,23 @@ void main() {
     shoreTex.source.update();
   }
 
+  // what each stretch of water is and which way it runs (WaterGL.field), one texel a tile
+  function setCurrents(W, H, field) {
+    if (!ok) return;
+    const img = [flowCanvas, bodyCanvas].map((c) => {
+      c.width = W;
+      c.height = H;
+      return c.getContext('2d').createImageData(W, H);
+    });
+    WaterGL.pictures(W, H, field, img[0].data, img[1].data);
+    flowCanvas.getContext('2d').putImageData(img[0], 0, 0);
+    bodyCanvas.getContext('2d').putImageData(img[1], 0, 0);
+    for (const x of [flowTex, bodyTex]) {
+      x.source.resize(W, H);
+      x.source.update();
+    }
+  }
+
   let lastW = 0, lastH = 0, lastR = 0;
   let groundW = 0, groundH = 0;
   function present(o) {
@@ -1239,5 +1165,5 @@ void main() {
     }
   }
 
-  return { init, setWater, setShore, setLand, setGround, setTreeAtlas, setTrees, setWoods, present, get on() { return ok; } };
+  return { init, setWater, setShore, setCurrents, setLand, setGround, setTreeAtlas, setTrees, setWoods, present, get on() { return ok; } };
 })();
