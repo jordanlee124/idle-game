@@ -17865,7 +17865,9 @@ function lifeDay(s) {
     }
     if (p.settle !== was.settle) {
       const st = stOf(s, p);
-      lifeAdd(s, p, 'move', now.clan !== was.clan ? `Went to live in ${st.name}, among the ${c.name}.` : st.founded > s.tick - DAY * 2 ? `Went with the settlers who founded ${st.name}.` : `Moved to ${st.name}.`);
+      const last = p.life && p.life[p.life.length - 1];
+      // an apprentice or a journeyman on the move: already told with the reason (crafts.js)
+      if (!(p.craft && last && last[0] === s.tick && last[2].includes(st.name))) lifeAdd(s, p, 'move', now.clan !== was.clan ? `Went to live in ${st.name}, among the ${c.name}.` : st.founded > s.tick - DAY * 2 ? `Went with the settlers who founded ${st.name}.` : `Moved to ${st.name}.`);
     } else if (now.clan !== was.clan) lifeAdd(s, p, 'move', `${stOf(s, p).name} passed to the ${c.name}.`);
     if (now.rank !== was.rank) {
       if (now.rank) lifeAdd(s, p, 'rank', `Became ${now.rank}.`);
