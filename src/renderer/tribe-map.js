@@ -52,6 +52,7 @@ const TribeMap = (() => {
   GroundArt.use({ h, vnoise });
   WaterArt.use({ h, vnoise });
   Hills.use({ h, vnoise });
+  CropArt.use({ h, vnoise });
 
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
@@ -865,124 +866,167 @@ const TribeMap = (() => {
       c.fillRect(cx + Math.cos(a) * rad * 0.6 - P * 0.04, cy + Math.sin(a) * rad * 0.6 - P * 0.067, P * 0.083, P * 0.083);
     }
   }
-  // A field: ploughed ridges in long rows that run on into the next field tile (a patch of fields reads as one
-  // field, not a grid of squares), turned one way or the other by blocks so neighbouring fields make a patchwork
-  // of strips, a grassy balk where a field ends, and the crop standing in the rows: green shoots, then full rows,
-  // then ripe gold with the heads catching the light, then grey and fallen over if left too long.
-  const fieldTurn = (x, y) => h(Math.floor(x / 4 + 0.5 * (Math.floor(y / 4) & 1)) * 7919 + Math.floor(y / 4), 31) < 0.5;
+  // ---------- the fields ----------
+  // Fields lie in blocks of about four tiles by four, each block's rows turned one way or the other, so neighbouring
+  // fields make a patchwork of strips. crop-art.js paints them.
+  const fieldBlock = (x, y) => Math.floor(x / 4 + 0.5 * (Math.floor(y / 4) & 1)) * 7919 + Math.floor(y / 4);
+  const fieldTurn = (x, y) => h(fieldBlock(x, y), 31) < 0.5;
+  // where peoples know to rest the land with beans, some of the blocks are sown with them
+  function sowsBeans(block, x, y) {
+    if (!fieldsSeen || h(block, 33) >= 0.24) return false;
+    const bx = Math.floor(x / 4) * 4 + 2, by = Math.floor(y / 4) * 4 + 2; // one answer for the whole block
+    let best = null, bd = 900;
+    for (const st of snap.settlements) {
+      const d = st.pop ? (st.x - bx) * (st.x - bx) + (st.y - by) * (st.y - by) : 900;
+      if (d < bd) {
+        bd = d;
+        best = st;
+      }
+    }
+    return !!best && knows(best.clan, 'legumes');
+  }
+  let fieldsSeen = false; // whether firstFields has run on this world
+  const cutAt = new Map(); // a field reaped not long ago -> the tick it was cut, while its stooks stand
   function drawField(c, x, y, i, r, P = TPX) {
-    const px = x * P, py = y * P, vert = fieldTurn(x, y);
-    const joined = (dx, dy) => {
-      const nx = x + dx, ny = y + dy;
-      return nx >= 0 && ny >= 0 && nx < world.W && ny < world.H && world.tiles[ny * world.W + nx] === T.FIELD && fieldTurn(nx, ny) === vert;
-    };
+    const vert = fieldTurn(x, y), block = fieldBlock(x, y);
+    const isField = (nx, ny) => nx >= 0 && ny >= 0 && nx < world.W && ny < world.H && world.tiles[ny * world.W + nx] === T.FIELD;
+    const joined = (dx, dy) => isField(x + dx, y + dy) && fieldTurn(x + dx, y + dy) === vert;
+    const tall = (dx, dy) => (isField(x + dx, y + dy) ? CropArt.heightOf(world.res[i + dx + dy * world.W]) : 0);
+    const stage = CropArt.stageOf(r), alike = (dx, dy) => joined(dx, dy) && CropArt.stageOf(world.res[i + dx + dy * world.W]) === stage;
     c.save();
-    // work in the field's own frame: u along the rows, v across them (a vertical field swaps x and y)
-    if (vert) c.transform(0, 1, 1, 0, px, py);
-    else c.translate(px, py);
-    const [L, R, U, D] = vert ? [joined(0, -1), joined(0, 1), joined(-1, 0), joined(1, 0)] : [joined(-1, 0), joined(1, 0), joined(0, -1), joined(0, 1)];
-    const m = P * 0.07, u0 = L ? 0 : m, u1 = R ? P : P - m, v0 = U ? 0 : m, v1 = D ? P : P - m;
-    const fine = P >= 18;
-    // the earth, a little lighter or darker field to field
-    const tone = 0.9 + 0.2 * h(Math.floor(x / 4) * 131 + Math.floor(y / 4), 5);
-    c.fillStyle = `rgb(${Math.round(110 * tone)},${Math.round(85 * tone)},${Math.round(56 * tone)})`;
-    c.fillRect(u0, v0, u1 - u0, v1 - v0);
-    // a dark edge where the plough turned, against the balk
-    c.fillStyle = 'rgba(64,46,28,0.55)';
-    const e = Math.max(0.6, P * 0.025);
-    if (!L) c.fillRect(u0, v0, e, v1 - v0);
-    if (!R) c.fillRect(u1 - e, v0, e, v1 - v0);
-    if (!U) c.fillRect(u0, v0, u1 - u0, e);
-    if (!D) c.fillRect(u0, v1 - e, u1 - u0, e);
-    c.beginPath();
-    c.rect(u0, v0, u1 - u0, v1 - v0);
-    c.clip();
-    const n = P >= 40 ? 6 : 5, d = P / n;
-    const snow = gs && gs.snow > 0.05 ? Math.min(1, gs.snow * 1.15) : 0;
-    // furrows and ridges, lit from the top left
-    for (let k = 0; k <= n; k++) {
-      const v = k * d;
-      c.fillStyle = 'rgba(58,40,24,0.16)';
-      c.fillRect(u0, v - d * 0.24, u1 - u0, d * 0.48);
-      c.fillStyle = 'rgba(58,40,24,0.24)';
-      c.fillRect(u0, v - d * 0.1, u1 - u0, d * 0.2);
-      c.fillStyle = 'rgba(255,228,186,0.12)';
-      c.fillRect(u0, v + d * 0.26, u1 - u0, d * 0.2);
-    }
-    // damper and drier patches, so a big field isn't one flat colour
-    for (let k = 0; k < 3; k++) {
-      const q = h(i, 200 + k);
-      c.fillStyle = q < 0.5 ? 'rgba(50,34,20,0.09)' : 'rgba(255,236,200,0.07)';
-      c.beginPath();
-      c.ellipse(h(i, 210 + k) * P, h(i, 220 + k) * P, P * (0.25 + q * 0.3), P * (0.15 + q * 0.2), 0, 0, Math.PI * 2);
-      c.fill();
-    }
-    if (fine && !snow) {
-      // clods along the ridges
-      c.fillStyle = 'rgba(60,42,26,0.45)';
-      for (let k = 0; k < n * 4; k++) {
-        const cu = h(i, 40 + k) * P, cv = (Math.floor(h(i, 80 + k) * n) + 0.5) * d + (h(i, 120 + k) - 0.5) * d * 0.5, z = P * (0.012 + h(i, 160 + k) * 0.014);
-        c.fillRect(cu, cv, z * 1.6, z);
-      }
-    }
-    if (snow) {
-      c.globalAlpha = snow;
-      c.fillStyle = '#e8eef5';
-      c.fillRect(u0, v0, u1 - u0, v1 - v0);
-      // the ridges showing through as faint lines, stubble poking out
-      c.fillStyle = 'rgba(150,140,130,0.45)';
-      for (let k = 0; k <= n; k++) c.fillRect(u0, k * d - d * 0.08, u1 - u0, Math.max(0.8, d * 0.12));
-      c.globalAlpha = 1;
-      c.restore();
-      return;
-    }
-    if (r > 0) {
-      const ripe = r >= 100, old = r >= 140, g = Math.min(100, r) / 100;
-      const body = old ? '#958453' : ripe ? '#c6a44c' : `hsl(${102 - r * 0.3}, ${42 + g * 8}%, ${27 + r * 0.12}%)`;
-      const lit = old ? '#b3a272' : ripe ? '#e4c76e' : `hsl(${96 - r * 0.28}, 52%, ${40 + r * 0.14}%)`;
-      const dark = old ? '#6f6240' : ripe ? '#94762f' : `hsl(${110 - r * 0.3}, 40%, ${16 + r * 0.1}%)`;
-      const bw = d * (ripe ? 0.86 : 0.24 + 0.56 * g); // the width of a row of crop
-      for (let k = 0; k < n; k++) {
-        const v = (k + 0.5) * d;
-        // the shadow of the row on the furrow, then the row
-        c.fillStyle = 'rgba(30,22,10,0.22)';
-        c.fillRect(u0, v - bw / 2 + d * 0.12, u1 - u0, bw);
-        c.fillStyle = body;
-        c.fillRect(u0, v - bw / 2, u1 - u0, bw);
-        if (!fine) {
-          c.fillStyle = lit;
-          c.fillRect(u0, v - bw / 2, u1 - u0, bw * 0.35);
-          continue;
-        }
-        // single plants (shoots) or the stalks and heads (grown), each lit on its top-left side
-        const per = Math.round(P / (ripe ? 3.2 : 4.5)), z = Math.max(0.8, bw * (ripe ? 0.26 : 0.42));
-        for (let j = 0; j < per; j++) {
-          const q = h(i, 300 + k * 41 + j), cu = ((j + q * 0.8) / per) * P, cv = v + (h(i, 700 + k * 41 + j) - 0.5) * bw * 0.7;
-          c.fillStyle = dark;
-          c.fillRect(cu + z * 0.3, cv - z * 0.2, z * 1.1, z);
-          c.fillStyle = q < 0.35 ? lit : body;
-          c.fillRect(cu - z * 0.2, cv - z * 0.55, z * (ripe ? 1.3 : 0.9), z * 0.8);
-          if (ripe && q > 0.55) {
-            c.fillStyle = old ? '#c8bb92' : '#f0d98c';
-            c.fillRect(cu - z * 0.2, cv - z * 0.6, z * 0.6, z * 0.4);
-          }
-        }
-        if (old) {
-          // grain left too long falls over across the furrow
-          c.strokeStyle = dark;
-          c.lineWidth = Math.max(0.6, d * 0.08);
-          c.beginPath();
-          for (let j = 0; j < 3; j++) {
-            const cu = h(i, 900 + k * 7 + j) * P;
-            c.moveTo(cu, v);
-            c.lineTo(cu + d * 0.5, v + d * 0.55);
-          }
-          c.stroke();
-        }
-      }
-    }
+    // the field's own frame: a field with its rows running down the map swaps x and y
+    if (vert) c.transform(0, 1, 1, 0, x * P, y * P);
+    else c.translate(x * P, y * P);
+    const W1 = joined(-1, 0), E1 = joined(1, 0), N1 = joined(0, -1), S1 = joined(0, 1), hw = tall(-1, 0), hn = tall(0, -1);
+    const W2 = alike(-1, 0), E2 = alike(1, 0), N2 = alike(0, -1), S2 = alike(0, 1);
+    CropArt.field(c, P, {
+      u: vert ? y : x, v: vert ? x : y, i, r, block, kind: CropArt.kindFor(block, sowsBeans(block, x, y)), snow: gs ? gs.snow : 0, stooks: cutAt.has(i),
+      L: vert ? N1 : W1, R: vert ? S1 : E1, A: vert ? W1 : N1, B: vert ? E1 : S1,
+      sL: vert ? N2 : W2, sR: vert ? S2 : E2, sA: vert ? W2 : N2, sB: vert ? E2 : S2, hl: vert ? hn : hw, ha: vert ? hw : hn,
+    });
     c.restore();
   }
+  // keep count of the fields just cut: their stooks stand to dry a while, then are carted home
+  function noteCut(i, was, r, tick) {
+    if (r === 0 && was >= 100 && was < 190) cutAt.set(i, tick); // past that the grain was lost, not reaped
+    else if (r > 0) cutAt.delete(i);
+  }
+  function cartStooks(tick) {
+    for (const [i, at] of cutAt)
+      if (tick - at > CropArt.STOOK_TICKS || tick < at) {
+        cutAt.delete(i);
+        groundVer++;
+        paintTile(i);
+      }
+  }
+  // on a world just opened: which of its bare fields were cut lately is not known, so some are taken to be, and
+  // the bean fields, which hang on what each people knows, are painted now that that is known
+  function firstFields(tick) {
+    cutAt.clear();
+    for (let i = 0; i < world.tiles.length; i++) {
+      if (world.tiles[i] !== T.FIELD) continue;
+      const x = i % world.W, y = (i / world.W) | 0, fresh = world.res[i] === 0 && h(i, 35) < 0.5;
+      if (fresh) cutAt.set(i, tick - Math.floor(h(i, 36) * CropArt.STOOK_TICKS));
+      if (fresh || sowsBeans(fieldBlock(x, y), x, y)) paintTile(i);
+    }
+  }
+
+  // Someone at work on a field close by: the reaper cuts it swathe by swathe and leaves the sheaves behind, the
+  // sower's plough turns the stubble under strip by strip. Only the picture moves: the simulation has them stand
+  // in the middle of the field until it is done, and says nothing of how far they are, so that is reckoned from
+  // when they came. fieldHands: person -> { i, at, to (what the field becomes), ox, vert, u, v (off the middle), ang }
+  const fieldHands = new Map(), HAND_TICKS = 62, SWATHES = 4;
+  function noteHands(s) {
+    const on = new Set();
+    for (const pr of s.people) {
+      if ((pr[6] !== 'farm' && pr[6] !== 'till') || pr[5] || pr[7]) continue;
+      const x = Math.floor(pr[1]), y = Math.floor(pr[2]);
+      if (Math.abs(pr[1] - x - 0.5) > 0.06 || Math.abs(pr[2] - y - 0.5) > 0.06) continue;
+      const i = y * world.W + x, field = world.tiles[i] === T.FIELD, r = world.res[i];
+      if (pr[6] === 'till' ? world.tiles[i] !== T.GRASS : !field || (r > 0 && r < 100)) continue;
+      on.add(pr[0]);
+      const was = fieldHands.get(pr[0]);
+      if (was && was.i === i && was.on && was.to === (r >= 100 ? 0 : 1)) continue;
+      const ox = pr[9] === 3 || (field && r === 0 && pr[4] >= 13 && ploughsAt(x, y));
+      fieldHands.set(pr[0], { i, x, y, at: s.tick, to: r >= 100 ? 0 : 1, ox, vert: fieldTurn(x, y), u: 0, v: 0, ang: null, on: true, pic: null });
+    }
+    // done: drawFieldHands lets them go once they are back in their place, or this does if nobody is looking
+    for (const [id, w] of fieldHands)
+      if (!on.has(id)) {
+        if (!w.on && s.tick - w.at > HAND_TICKS * 6) fieldHands.delete(id);
+        w.on = false;
+      }
+  }
+  // whether the people of the nearest place plough with oxen
+  function ploughsAt(x, y) {
+    let best = null, bd = 900;
+    for (const st of snap.settlements) {
+      const d = st.pop ? (st.x - x) * (st.x - x) + (st.y - y) * (st.y - y) : 900;
+      if (d < bd) {
+        bd = d;
+        best = st;
+      }
+    }
+    return !!best && knows(best.clan, 'plough');
+  }
+  // how far along they are: whole swathes done, and how far down the one in hand (every other one runs back)
+  function swathOf(w, now) {
+    const f = Math.max(0, Math.min(0.999, (now - w.at) / HAND_TICKS)) * SWATHES, k = Math.floor(f);
+    return { k, f: f - k, back: k & 1 };
+  }
+  // the part of each field already worked, laid over the ground picture, and where its worker stands
+  function drawFieldHands(s, a, dt) {
+    const now = gameNow(a), want = Math.max(20, Math.min(72, Math.ceil((s * dpr) / 8) * 8));
+    for (const [id, w] of fieldHands) {
+      let u = 0, v = 0, ang = w.ang;
+      if (w.on) {
+        const q = swathOf(w, now), part = q.back ? 1 - q.f : q.f;
+        u = part - 0.5;
+        v = (q.k + 0.5) / SWATHES - 0.5;
+        ang = w.vert ? (q.back ? -Math.PI / 2 : Math.PI / 2) : q.back ? Math.PI : 0;
+        const px = sx(w.x), py = sy(w.y);
+        if (onScreen(px, py, s * 2)) {
+          const key = want + detailSK;
+          if (!w.pic || w.key !== key) {
+            const c = w.pic || document.createElement('canvas'), cut = cutAt.get(w.i);
+            c.width = c.height = want;
+            const g = c.getContext('2d'), was = gs;
+            g.translate(-w.x * want, -w.y * want);
+            gs = detailSeason;
+            if (w.to === 0) cutAt.set(w.i, now); // the sheaves are bound and stooked as they go
+            drawField(g, w.x, w.y, w.i, w.to, want);
+            if (cut === undefined) cutAt.delete(w.i);
+            gs = was;
+            w.pic = c;
+            w.key = key;
+          }
+          ctx.save();
+          ctx.beginPath();
+          const box = (u0, v0, u1, v1) => (w.vert ? ctx.rect(px + v0 * s, py + u0 * s, (v1 - v0) * s, (u1 - u0) * s) : ctx.rect(px + u0 * s, py + v0 * s, (u1 - u0) * s, (v1 - v0) * s));
+          if (q.k) box(0, 0, 1, q.k / SWATHES);
+          box(q.back ? part : 0, q.k / SWATHES, q.back ? 1 : part, (q.k + 1) / SWATHES);
+          ctx.clip();
+          ctx.drawImage(w.pic, px, py, s, s);
+          ctx.restore();
+        }
+      }
+      // they ease to their place and back, never jumping
+      const e = Math.min(1, dt * 5);
+      w.u += (u - w.u) * e;
+      w.v += (v - w.v) * e;
+      if (ang !== null) {
+        if (w.ang === null) w.ang = ang;
+        w.ang += Math.atan2(Math.sin(ang - w.ang), Math.cos(ang - w.ang)) * Math.min(1, dt * 4);
+      }
+      if (!w.on && (!curPos.has(id) || Math.abs(w.u) + Math.abs(w.v) < 0.02)) fieldHands.delete(id);
+    }
+  }
+  // the worker's place and facing, for drawing the person
+  function atWork(o) {
+    const w = fieldHands.get(o.pr[0]);
+    return w ? { ...o, x: o.x + (w.vert ? w.v : w.u), y: o.y + (w.vert ? w.u : w.v), hand: w } : o;
+  }
+  const handGait = (g, w) => (g && w && w.on ? { ...g, fx: Math.cos(w.ang), fy: Math.sin(w.ang), mv: w.ox ? 1 : g.mv } : g);
 
   // repaint the ground and objects for tiles x0..x1, y0..y1 (inclusive)
   function groundImage(g, x0, y0, x1, y1, res = TPX) {
@@ -2078,8 +2122,9 @@ const TribeMap = (() => {
     ctx.bezierCurveTo(x + r * 0.7, y - r * 1.1, x + r * 1.6, y - r * 0.1, x, y + r);
     ctx.fill();
   }
-  function drawPerson(pr, x, y, s, t, gt) {
-    const [id, , , sex, age, carry, task, asleep, name, boat0, job, sick, rank, starving, fled] = pr;
+  function drawPerson(pr, x, y, s, t, gt, hand) {
+    const [id, , , sex, age, carry, task, asleep, name, boat1, job, sick, rank, starving, fled] = pr;
+    const boat0 = hand && hand.on && hand.ox ? 3 : boat1;
     const war = task === 'raid' || task === 'defend', foe = war ? foeDir(pr, x, y) : null, up = war ? storm.get(id) : null, boat = up && up.slot ? 0 : boat0;
     // men in the ranks stand close: drawn a little smaller there, so each can be told from the next
     const size = age < 3 ? 0.19 : age < 12 ? 0.22 + age * 0.006 : foe || (up && up.slot) ? 0.31 : age < 17 ? 0.29 + (age - 12) * 0.012 : age > 55 ? 0.335 : sex === 'f' ? 0.345 : 0.37;
@@ -2096,16 +2141,17 @@ const TribeMap = (() => {
         y = b.y;
       }
     } else if (boat === 3 && !asleep) {
-      // a yoke of oxen drawing the plough ahead of its driver
-      const ox = sx(x) + s * 1.02, oy = sy(y), hitch = ox + s * 0.35, stem = Math.max(1, s * 0.055);
+      // a yoke of oxen drawing the plough ahead of its driver, the way the furrow runs
+      const ang = hand && hand.ang !== null ? hand.ang : 0, ca = Math.cos(ang), sa = Math.sin(ang), at = (u, v) => [sx(x) + (u * ca - v * sa) * s, sy(y) + (u * sa + v * ca) * s];
       ctx.lineCap = 'round';
-      const pole = (c, w, x1, y1, x2, y2) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
-      pole('rgba(52,34,20,0.5)', s * 0.12, sx(x) - s * 0.5, oy + s * 0.04, sx(x) + s * 0.45, oy + s * 0.04); // the fresh furrow
-      for (const sd of [-1, 1]) drawAnimal('cow', { coat: id % 5, male: true }, ox, oy + sd * s * 0.2, s * 0.9, 0, { moving: true, clock: t * 0.7 + (sd > 0 ? 0.3 : 0) + id });
-      pole('#5a4228', stem, sx(x) + s * 0.4, oy, hitch, oy); // the beam between them
-      pole('#7a5c38', stem * 1.3, hitch, oy - s * 0.34, hitch, oy + s * 0.34); // the yoke across their necks
-      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy - s * 0.1, sx(x) + s * 0.46, oy); // the stilts he steers by
-      pole('#5a4228', stem * 1.3, sx(x) + s * 0.18, oy + s * 0.1, sx(x) + s * 0.46, oy);
+      const pole = (c, w, u1, v1, u2, v2) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(...at(u1, v1)); ctx.lineTo(...at(u2, v2)); ctx.stroke(); };
+      const stem = Math.max(1, s * 0.055);
+      if (!hand) pole('rgba(52,34,20,0.5)', s * 0.12, -0.5, 0.04, 0.45, 0.04); // the fresh furrow
+      for (const sd of [-1, 1]) drawAnimal('cow', { coat: id % 5, male: true }, ...at(1.02, sd * 0.2), s * 0.9, ang, { moving: true, clock: t * 0.7 + (sd > 0 ? 0.3 : 0) + id });
+      pole('#5a4228', stem, 0.4, 0, 1.37, 0); // the beam between them
+      pole('#7a5c38', stem * 1.3, 1.37, -0.34, 1.37, 0.34); // the yoke across their necks
+      pole('#5a4228', stem * 1.3, 0.18, -0.1, 0.46, 0); // the stilts he steers by
+      pole('#5a4228', stem * 1.3, 0.18, 0.1, 0.46, 0);
       ctx.lineCap = 'butt';
     }
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
@@ -2203,7 +2249,7 @@ const TribeMap = (() => {
     }
     if (pics) {
       // up close: body and head from their pictures, turned the way they face, and a tool in hand by the work
-      const tk = limbs && !carry && task !== 'raid' && task !== 'defend' && task !== 'scout' ? TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
+      const tk = limbs && !carry && !(boat === 3 && hand) && task !== 'raid' && task !== 'defend' && task !== 'scout' ? (hand && hand.on && hand.to === 0 && 'sickle') || TASK_TOOL[task] || (task === 'socialize' || task === 'hearth' || task === 'court' || !task ? null : JOB_TOOL[job || 0]) || (band === 3 ? 'stick' : null) : null;
       const swinging = tk && SWING[task] && mv < 0.5;
       if (limbs && r * pK >= 7) { // farther out the arms would be a pixel or two
         // arms swing against the legs; the right hand holds the tool still, or works it
@@ -10370,6 +10416,7 @@ const TribeMap = (() => {
       drawFlocks(s, t, far);
       drawWildLand(s, t, a, far);
     }
+    if (s >= CLOSE * 0.6) drawFieldHands(s, a, dt);
     drawMoored(s, t);
     drawFerries(s, t);
     if (s >= CLOSE * 0.6) {
@@ -10549,11 +10596,11 @@ const TribeMap = (() => {
     stepClosing(dt);
     stepStorm(dt);
     // people, sorted by y so nearer ones overlap
-    const list = snap.people.map((pr) => ({ pr, ...inLine(pr, personPos(pr[0], a), t) })).sort((p, q) => p.y - q.y);
+    const list = snap.people.map((pr) => ({ pr, ...inLine(pr, personPos(pr[0], a), t) })).map(atWork).sort((p, q) => p.y - q.y);
     const walkers = s >= 7;
     nameBoxes = [];
     trimPplPics();
-    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]) : null);
+    for (const o of list) drawPerson(o.pr, o.x, o.y, s, t, walkers ? handGait(gaitOf(o.pr[0], o.x, o.y, dt, o.pr[6]), o.hand) : null, o.hand);
     drawWalls(s, t, true); // the gatehouses pass over the heads of those going through
     settleFresh();
     warAir(s, t); // dust, arrows and banners over the men
@@ -10756,6 +10803,9 @@ const TribeMap = (() => {
     setWorld(w) {
       world = { W: w.W, H: w.H, tiles: w.tiles.slice(), res: w.res.slice(), soil: w.soil || null, lodes: w.lodes || [], grain: w.grain || [], fords: w.fords || [], hills: w.hills || null };
       waters = null;
+      cutAt.clear();
+      fieldHands.clear();
+      fieldsSeen = false;
       buildTerrain();
       sky = null;
       groundVer++;
@@ -10804,6 +10854,7 @@ const TribeMap = (() => {
         for (const [i, t, r] of s.tileChanges) {
           const was = world.tiles[i];
           if ((was === T.WATER) !== (t === T.WATER)) wet.push(i);
+          if (t === T.FIELD && was === T.FIELD) noteCut(i, world.res[i], r, s.tick);
           world.tiles[i] = t;
           world.res[i] = r;
           paintTile(i, was);
@@ -10845,6 +10896,11 @@ const TribeMap = (() => {
       if (deerPrev.length !== deerCur.length) deerPrev = deerCur;
       snapAt = performance.now();
       snap = s;
+      if (!fieldsSeen) {
+        fieldsSeen = true;
+        firstFields(s.tick);
+      } else if (snapSeq % 20 === 0) cartStooks(s.tick);
+      noteHands(s);
       if (selected !== null && !curPos.has(selected)) {
         // died, or went over the sea: the card stays open to tell how it ended
         selected = null;

@@ -559,7 +559,11 @@ const PersonArt = (() => {
     const wood = '#7a5a36', iron = '#9a9ca0', w = Math.max(1.1 / px1, 0.1);
     const stick = (x0, x1, c, lw) => stroke(g, lw, c, [[x0, 0], [x1, 0]]);
     if (k === 'hoe') { stick(-0.5, 1.7, wood, w); g.fillStyle = iron; g.fillRect(1.6, -0.04, 0.16, 0.4); }
-    else if (k === 'axe') {
+    else if (k === 'sickle') {
+      stick(-0.1, 0.45, wood, w * 1.3);
+      g.strokeStyle = '#b4b8bc'; g.lineWidth = w * 1.1;
+      g.beginPath(); g.moveTo(0.45, 0); g.quadraticCurveTo(0.75, -0.5, 1.2, -0.3); g.quadraticCurveTo(1.5, 0, 1.3, 0.35); g.stroke();
+    } else if (k === 'axe') {
       stick(-0.2, 1.15, wood, w * 1.1);
       g.fillStyle = iron;
       g.beginPath(); g.moveTo(0.85, 0); g.lineTo(0.95, 0.42); g.lineTo(1.2, 0.46); g.lineTo(1.15, 0); g.fill();
