@@ -18574,6 +18574,8 @@ const api = {
   _bandSite: bandSite,
   _shaky: shaky,
   _landOwner: landOwner,
+  _fedBy: fedBy,
+  _buildingsAt: (s, id) => housesOf(s, id),
   _findPath: findPath,
   _regionAt: regionAt,
   _spans: spans,
