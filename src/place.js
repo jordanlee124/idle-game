@@ -61,6 +61,7 @@ class Place {
     this.ferries = t.ferries; this.endemic = t.endemic; this.waveAt = t.waveAt; this.martyrAt = t.martyrAt; this.packLogged = t.packLogged;
     this.blaze = t.blaze; this.wallR = t.wallR; this.wallDone = t.wallDone; this.endemicDead = t.endemicDead; this.coldTold = t.coldTold;
     this.tin = t.tin; this.bronzeAt = t.bronzeAt; this.pardonAt = t.pardonAt;
+    this.landCap = t.landCap; this.bread = t.bread;
     for (const k in t) if (!(k in this)) this[k] = t[k];
   }
 }

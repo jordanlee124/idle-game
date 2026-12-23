@@ -4551,6 +4551,29 @@ function tileYield(s, c, fx, i, soil, fert, fishy, farmF = 1) {
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
   return y;
 }
+// The land round a town is a poor guide to how many it can feed: its people till it far harder than
+// villagers do, and carts bring in more. So a town is also reckoned by its bread: how many mouths the
+// food it grew and bought over the last two years would fill, at what its people really ate. While
+// that is more than live there it is not yet crowded, and when the harvests or the carts fall short
+// of the mouths it is, so a town still stops growing where its food does.
+const BREAD_DAYS = 8, TOWN_BREAD = +(process.env.TOWN_BREAD || 1);
+function fedBy(s, st) {
+  if (!TOWN_BREAD || !st.pop || st.nomad || (st.tierName !== 'town' && st.tierName !== 'city')) {
+    if (st.bread) st.bread = undefined;
+    return 0;
+  }
+  const f = (g) => (g && g.food) || 0;
+  const b = st.bread || (st.bread = []);
+  b.push([Math.round((f(st.made) + f(st.imp) - f(st.exp)) * 10) / 10, Math.round(f(st.use) * 10) / 10]);
+  if (b.length > BREAD_DAYS) b.shift();
+  if (b.length < BREAD_DAYS) return 0; // not known yet: only the land counts
+  let got = 0, ate = 0;
+  for (const [g, a] of b) {
+    got += g;
+    ate += a;
+  }
+  return ate > 0 ? Math.round(st.pop * Math.max(0, Math.min(1.5, got / ate)) * TOWN_BREAD) : 0;
+}
 function capacityDay(s) {
   const own = landOwner(s), soil = soilOf(s), fert = fertOf(s), fishy = foodBlocks(s).fishy;
   const who = new Int16Array(W * H), bd = new Float32Array(W * H).fill(1e9);
@@ -4577,7 +4600,10 @@ function capacityDay(s) {
     const fm = c.techs.irontools || c.techs.manuring ? farmMul(c) * (bd[i] <= r ? INFIELD : 1) : 1;
     cap[st.id] = (cap[st.id] || 0) + tileYield(s, c, fxOf(c), i, soil, fert, fishy, fm);
   }
-  for (const st of s.settlements) st.cap = st.pop ? Math.max(1, Math.round(cap[st.id] || 0)) : 0;
+  for (const st of s.settlements) {
+    st.landCap = st.pop ? Math.max(1, Math.round(cap[st.id] || 0)) : 0;
+    st.cap = Math.max(st.landCap, fedBy(s, st));
+  }
   for (const c of s.clans) {
     c.cap = 0;
     c.capPop = 0;
@@ -4626,7 +4652,7 @@ const crowdBirth = (k) => (k <= 0.7 ? 1 : Math.max(0.05, 1 - (k - 0.7) * 2.4));
 const SAFE_POP = +(process.env.MAX_POP || 1200);
 // The ceiling rises with the age the world has reached: bronze-age lands feed more than first
 // farmers', iron ploughs and towns more again, and the castle age most of all.
-const AGE_CAP = (process.env.AGE_CAP || '1,1,1,1.3,1.75,2.2').split(',').map(Number);
+const AGE_CAP = (process.env.AGE_CAP || '1,1,1,1.8,2.3,2.8').split(',').map(Number);
 const capMemo = new WeakMap();
 function popCap(s) {
   const d = Math.floor(s.tick / DAY);
