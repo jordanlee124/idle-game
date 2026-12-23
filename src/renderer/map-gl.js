@@ -43,6 +43,7 @@ uniform vec4 uMood2; // vignette, night ambient (how dark the unlit land gets), 
 uniform vec4 uMoon;  // where the moonlight comes from (x, y), its strength (0 by day), the strength of the glow (bloom)
 uniform vec4 uAir;   // wind strength, how far it has blown (tiles), lightning, how wet the ground is
 
+` + Hills.glsl + `
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -119,14 +120,9 @@ void main() {
   vec3 col = base.rgb;
   if (base.a > 0.0 && uSun.w > 0.0) {
     // the lie of the land: slopes toward the sun lit, slopes away in shade (it moves with the sun through the day)
-    vec2 wuv = world / uView.zw, e = 0.8 / uView.zw;
+    vec2 wuv = world / uView.zw;
     vec4 land = texture(uLand, wuv);
-    float hl = texture(uLand, wuv - vec2(e.x, 0.0)).r, hr = texture(uLand, wuv + vec2(e.x, 0.0)).r;
-    float hu = texture(uLand, wuv - vec2(0.0, e.y)).r, hd = texture(uLand, wuv + vec2(0.0, e.y)).r;
-    vec3 n = normalize(vec3((hl - hr) * 1.5, (hu - hd) * 1.5, 1.0));
-    vec3 L = normalize(vec3(uSun.x, uSun.y, 0.35 + uSun.z));
-    float shade = dot(n, L) / L.z;
-    col *= mix(1.0, clamp(shade, 0.8, 1.14), uSun.w * 0.8);
+    col = hillGround(col, world, texture(uMat, wuv).rgb, clamp(uMood2.w * 1.25, 0.0, 1.0), s);
     // wind running over the grass and the crops in gusts, and a finer stir in the stalks
     float g = land.g * clamp((s - 4.0) / 6.0, 0.0, 1.0);
     if (g > 0.0) {
@@ -527,6 +523,9 @@ out vec4 finalColor;
 uniform sampler2D uTexture; // the crowns (premultiplied)
 uniform sampler2D uMask;    // alpha: something stands here
 uniform vec4 uView;
+uniform vec4 uCam;
+uniform vec4 uSun;
+` + Hills.glsl + `
 void main() {
   vec4 c = texture(uTexture, vUV);
   if (c.a <= 0.0) { finalColor = vec4(0.0); return; }
@@ -534,6 +533,7 @@ void main() {
   float m = texture(uMask, vUV).a * 2.0 + texture(uMask, vUV + px).a + texture(uMask, vUV - px).a + texture(uMask, vUV + py).a + texture(uMask, vUV - py).a;
   float under = smoothstep(0.03, 0.35, m / 6.0);
   float tall = smoothstep(0.53, 0.56, m / 6.0); // over walls, towers and the great halls hardly a leaf is left
+  c.rgb *= hillLight(uCam.xy + (vUV - 0.5) * uView.xy / uCam.z); // a wood on a slope is lit as the slope is
   finalColor = c * (1.0 - 0.62 * under) * (1.0 - 0.8 * tall);
 }`;
   // Where the sun's shadows fall, worked out once a frame into a picture of its own (shadeRT), then smoothed along
@@ -898,6 +898,7 @@ void main() {
         uFront: { value: new Float32Array(4), type: 'vec4<f32>' },
         uMoon: { value: new Float32Array(4), type: 'vec4<f32>' },
         uShade: { value: new Float32Array(4), type: 'vec4<f32>' },
+        uHill: { value: new Float32Array(4), type: 'vec4<f32>' },
       });
       const quad = () => new P.MeshGeometry({
         positions: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
@@ -905,7 +906,8 @@ void main() {
         indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
       });
       // the scene, drawn into a texture: ground and water, then tree shadows and crowns, then everything built
-      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, mood } });
+      const relief = Hills.create(P, vertex, landTex, shoreTex);
+      groundShader = P.Shader.from({ gl: { vertex, fragment: groundFrag }, resources: { uTexture: worldTex.source, uWater: waterTex.source, uShore: shoreTex.source, uLand: landTex.source, uMat: matTex.source, uDetail: detailTex.source, uSnowD: snowTex.source, ...relief, mood } });
       groundMesh = new P.Mesh({ geometry: quad(), shader: groundShader });
       Pref = P;
       terrRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
@@ -931,7 +933,7 @@ void main() {
       picBox = new P.Container();
       scene = new P.Container();
       canopyRT = P.RenderTexture.create({ width: 2, height: 2, resolution: window.devicePixelRatio || 1 });
-      canopyMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: canopyFrag }, resources: { uTexture: canopyRT.source, uMask: maskTex.source, mood } }) });
+      canopyMesh = new P.Mesh({ geometry: quad(), shader: P.Shader.from({ gl: { vertex, fragment: canopyFrag }, resources: { uTexture: canopyRT.source, uMask: maskTex.source, ...relief, mood } }) });
       scene.addChild(groundMesh, shadowPC, objSprite, canopyMesh);
       weather = WeatherGL.create(P);
       scene.addChild(weather.smokePC); // smoke over the roofs, lit (and darkened) by the light pass with everything else
@@ -1051,6 +1053,7 @@ void main() {
     waterTex.source.update();
   }
   // the lie of the land and where grass and crops grow, one texel a tile
+  let hillsOf = null, reliefDue = false; // the relief is worked out again for a new world, or when the shore moves
   function setLand(W, H, hills, grass) {
     if (!ok) return;
     landCanvas.width = W;
@@ -1066,6 +1069,10 @@ void main() {
     g.putImageData(img, 0, 0);
     landTex.source.resize(W, H);
     landTex.source.update();
+    if (hills !== hillsOf) {
+      hillsOf = hills;
+      reliefDue = true;
+    }
   }
   // what the ground is made of, one texel a tile: fill writes r grass, g bare earth, b sand (0..255)
   function setGround(W, H, fill) {
@@ -1088,6 +1095,7 @@ void main() {
     g.putImageData(img, 0, 0);
     shoreTex.source.resize(w, h);
     shoreTex.source.update();
+    reliefDue = true;
   }
 
   let lastW = 0, lastH = 0, lastR = 0;
@@ -1198,6 +1206,12 @@ void main() {
       u.uMood2[2] = o.glint;
       u.uMood2[3] = o.winter || 0;
       weather.uniforms(u, on);
+      if (reliefDue && hillsOf) {
+        reliefDue = false;
+        groundShader.resources.uRelief = canopyMesh.shader.resources.uRelief = Hills.bake(app.renderer, o.worldW, o.worldH);
+        u.uHill[1] = 1;
+      }
+      u.uHill[0] = Hills.snowLine(o.year);
       u.uSun[0] = o.light[0];
       u.uSun[1] = o.light[1];
       u.uSun[2] = o.light[2];

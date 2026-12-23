@@ -50,6 +50,7 @@ const TribeMap = (() => {
   }
 
   GroundArt.use({ h, vnoise });
+  Hills.use({ h, vnoise });
 
   // ---------- terrain ----------
   // The ground is painted pixel by pixel from smooth fields sampled between tile centres, so grass,
@@ -1065,6 +1066,7 @@ const TribeMap = (() => {
           const i = y * world.W + x, t = world.tiles[i];
           if (t === T.TREE) drawFloor(c, x, y, i, P);
           else if (t === T.SAND || t === T.GRASS) drawStrand(c, x, y, i, P);
+          if (t === T.GRASS && world.hills && !(wearLvl && wearLvl[i])) Hills.strew(c, x, y, i, P, world.hills[i], gs);
         }
     for (const kind of [T.FIELD, T.BUSH, T.TREE])
       for (let y = y0 - 1; y <= y1 + 1; y++)
@@ -5686,8 +5688,14 @@ const TribeMap = (() => {
     }
     return n;
   }
+  let tameAt = -1e9;
   function presentGL(now) {
     if (!glOn) return;
+    if (now - tameAt > 3000) {
+      // houses level the ground they stand on: no rock or boulders among them
+      tameAt = now;
+      for (const i of Hills.setTame(world.W, world.H, snap.buildings) || []) if (world.hills && world.hills[i] >= 52) dirtyDetail(i % world.W, (i / world.W) | 0);
+    }
     if (glWaterDirty && now - glWaterAt > 3000) glWater(false);
     else if (glMatDirty && now - glMatAt > 3000) glGround();
     const dark = frameClose ? darkAt(snap.tod) : 0;
@@ -5699,7 +5707,7 @@ const TribeMap = (() => {
       sun: sunShadow(snap.tod), light: sunLight(snap.tod), maskCanvas, shadowA: (1 - darkAt(snap.tod)) * (1 - 0.65 * gloom()), wind: sky.wind, camX: cam.x, camY: cam.y, s: cam.s, time: now / 1000,
       worldW: world.W, worldH: world.H, dark, warm: (frameClose ? warmAt(snap.tod) : 0) * (1 - 0.6 * gloom()),
       cloud: 0.9 * (1 - 0.7 * gloom()), water: 1, vignette: frameClose ? 0.26 : 0.16,
-      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow,
+      ambient: snap.hasFire ? 1 : 0.8, glint: (snap.season === 3 ? 0.4 : 1) * (1 - 0.7 * gloom()), winter: snap.season === undefined ? 0 : seasonAmounts().snow, year: snap.season === undefined ? 0.4 : (snap.season + (snap.seasonP || 0)) / 4,
       close: frameClose, fx: fxBuf, fxN: glFx(cam.s), rain: sky.rain, snow: sky.snow, fog: sky.fog, storm: sky.storm, season: snap.season, bloom: snap.season === undefined ? 0 : seasonAmounts().bloom,
     });
     // if handing the picture to the graphics card is slow on this machine, go back to the plain picture
