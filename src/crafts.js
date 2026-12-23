@@ -100,6 +100,10 @@ class Crafts {
     if (p.xp > 0) rec(p).y[j] = Math.max(this.years(p, j), p.xp / 6); // a skilled stranger
     p.xp = Math.max(p.xp || 0, this.years(p, j) * 3);
   }
+  // what a child picked up at a parent's side (youth.js) is a start in the craft, worth two years at most
+  headStart(p, j, taught) {
+    if (this.is(j) && taught > 0) rec(p).y[j] = Math.max(this.years(p, j), Math.min(2, taught / 10));
+  }
   // the trade someone goes to before looking at anything else: an apprentice's own, or the one they
   // were trained in and had to leave in a hungry year
   calling(s, st, p, have, fed, places) {

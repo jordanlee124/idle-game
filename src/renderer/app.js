@@ -307,6 +307,7 @@ async function refreshPerson() {
   if (p.reads != null) fam.push(p.reads ? 'Can read and write' : 'Cannot read');
   if (p.craft) fam.push(p.craft);
   if (p.raised) fam.push(p.raised);
+  if (p.young) fam.push(...p.young);
   if (p.tends) fam.push(`Nursing ${p.tends}`);
   if (p.pulled) fam.push(`Has seen ${p.pulled} ${p.pulled === 1 ? 'person' : 'people'} through a bad sickness`);
   if (p.dowry) fam.push(p.dowry);
