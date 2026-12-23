@@ -10602,17 +10602,20 @@ function weedNear(s, st, p, r) {
 // is not ripe by the end of autumn stands over to the next summer.
 const RIPE_FROM = 1.35, RIPE_SPREAD = 0.7; // seasons into the year (0 = first day of spring)
 // Good soil, dung and skill once meant more crops in a year; now they mean a thicker one. How much corn would grow
-// here in a year of fair weather, counted in crops: what is over one goes into the ear, up to THICK_MAX.
-const YEAR_GROWTH = (0.8 * (GROW[0] + GROW[1] + GROW[2]) * DAY) / 1000, THICK_MAX = 2.5;
+// here in a year of fair weather, counted in crops: what is over one goes into the ear, up to THICK_MAX. The least,
+// THICK_MIN, makes up for the second sowing that the poorest gardens used to get in.
+const YEAR_GROWTH = (0.8 * (GROW[0] + GROW[1] + GROW[2]) * DAY) / 1000, THICK_MIN = 1.15, THICK_MAX = 2.5;
 const thickness = (s, kx, i) => {
   const rich = isMine(kx) ? 1 + 0.25 * lvl(s, 'soil') : 1;
-  return Math.max(1, Math.min(THICK_MAX, YEAR_GROWTH * fxOf(kx).crop * rich * (0.4 + 1.2 * soilLeft(s, soilOf(s), i)) * (0.35 + (0.65 * fertOf(s)[i]) / 100)));
+  return Math.max(THICK_MIN, Math.min(THICK_MAX, YEAR_GROWTH * fxOf(kx).crop * rich * (0.4 + 1.2 * soilLeft(s, soilOf(s), i)) * (0.35 + (0.65 * fertOf(s)[i]) / 100)));
 };
 const yearAt = (s) => (s.tick % YEAR) / DAY;
 const canSow = (s) => seasonOf(s) === 0 || seasonOf(s) === 2;
 const blockHash = (i) => hash((((i / W) | 0) >> 2) * 4099 + ((i % W) >> 2), 17, 5);
 // how far a crop can come by now: it stands green, or just on the turn, until its time
-const ripensNow = (s, i, y) => y < 3 && y >= RIPE_FROM + RIPE_SPREAD * blockHash(i);
+const ripensNow = (i, y) => y < 3 && y >= RIPE_FROM + RIPE_SPREAD * blockHash(i);
+const GREEN_TO = 0.9; // no corn turns yellow before the last days of spring
+const growthCap = (i, y) => (y < GREEN_TO ? 74 : ripensNow(i, y) ? 100 : 99);
 // whether there is work in a field for the sower or the reaper
 const fieldWork = (s, i) => s.res[i] >= 100 || (s.res[i] === 0 && canSow(s));
 const reapW = new WeakMap(); // the ripe fields of each place, rebuilt with every growth step
@@ -17479,7 +17482,7 @@ function step(s) {
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
         const richer = sl && mine(i) ? 1 + 0.25 * sl : 1;
-        s.res[i] = Math.min(ripensNow(s, i, now) ? 100 : 99, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.max(before, Math.min(growthCap(i, now), s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100)));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
         if (richer > 1) didBless(s, 'soil', ((s.res[i] - before) * (1 - 1 / richer)) / 100);
         const o = land[i];
