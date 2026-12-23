@@ -87,7 +87,7 @@ const TECHS = [
   { id: 'medicine', learnBy: ['forage', 'socialize'], spark: 'boiled willow bark and the fever broke.', era: 2, name: 'Medicine', cost: 600, req: ['herbalism', 'pottery'], need: 'health',
     desc: 'Remedies brewed and stored for the sick. Illness kills far fewer.', fx: { death: 0.7, heal: 1.4 } },
   { id: 'irrigation', learnBy: ['farm', 'till'], spark: 'dug a ditch from the stream and watched the field turn green.', era: 2, name: 'Irrigation', cost: 680, req: ['farming', 'digging'], need: 'food',
-    desc: 'Ditches dug from rivers and lakes carry water to the fields along them. Watered crops grow half as fast again and live through a drought, but water only runs downhill, a river holds only so much, and the ditches must be cleared of mud every year.', fx: { fieldsPer: 0.8 } },
+    desc: 'Ditches dug from rivers and lakes carry water to the fields along them. Watered crops grow far faster than those that wait for rain, and live through a drought, but water only runs downhill, a river holds only so much, and the ditches must be cleared of mud every year.', fx: { fieldsPer: 0.8 } },
 
   // ---- Era 3: Bronze ----
   { id: 'kiln', learnBy: ['build'], spark: 'walled in a fire and it burned hotter than any before.', era: 3, name: 'Kilns', cost: 800, req: ['pottery', 'mudbrick'], need: 'craft',
