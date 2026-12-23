@@ -576,7 +576,8 @@ const PersonArt = (() => {
       stick(-0.1, 0.95, wood, w * 1.1);
       g.strokeStyle = '#6a6a70'; g.lineWidth = w * 1.2;
       g.beginPath(); g.moveTo(0.78, -0.42); g.quadraticCurveTo(1.0, 0, 0.78, 0.42); g.stroke();
-    } else if (k === 'staff' || k === 'stick') {
+    } else if (k === 'rake') { stick(-0.4, 1.0, wood, w); stick(1.0, 1.7, '#5a5a60', w * 0.9); g.fillStyle = '#d8602a'; g.fillRect(1.62, -0.14, 0.09, 0.28); } // the furnace iron
+    else if (k === 'staff' || k === 'stick') {
       const x = k === 'staff' ? 1.6 : 0.95;
       stick(-0.6, x, '#6e5236', w * 1.2);
       ell(g, x, 0, 0.11, 0.11, '#5a4028');
