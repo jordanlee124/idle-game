@@ -115,12 +115,8 @@ const WaterWorks = (() => {
     each((c, m) => {
       const q = m.done ? m.q : 0;
       lay(c.run, 0.12 + 0.1 * q, rgba(water(q)));
-      // light on the water; mud banks where it silts up
-      if (q > 0.3 && o.s >= 24) {
-        ctx.setLineDash([0.16, 0.9, 0.3, 1.3]);
-        lay(c.run, 0.028, `rgba(214,236,240,${0.45 * q})`);
-        ctx.setLineDash([]);
-      }
+      if (q > 0.3) lay(c.run, 0.05, `rgba(150,196,208,${0.3 * q})`); // light on the water
+      // mud banks where it silts up
       if (m.silt >= 40) {
         ctx.setLineDash([0.12, 0.55]);
         lay(c.line, 0.16, rgba([122, 98, 64], Math.min(0.95, m.silt / 90)));
@@ -165,12 +161,14 @@ const WaterWorks = (() => {
     const earth = mix(m.up ? [116, 118, 70] : [138, 110, 72], [236, 240, 245], snow * 0.85), stone = mix([140, 134, 122], [226, 230, 235], snow * 0.6);
     for (const [a, b] of parts) {
       if (b - a < 0.2) continue;
+      // (it narrows into the slope at its ends)
+      const slim = (y) => Math.sqrt(Math.max(0.12, Math.min(1, (m.up || y < 0 ? y + L : 9) / 0.9, (m.up || y > 0 ? R - y : 9) / 0.9)));
       const bank = (w0, w1, dx, dy) => {
         ctx.beginPath();
-        ctx.moveTo(-w0 + dx, a + dy);
+        ctx.moveTo(-w0 * slim(a) + dx, a + dy);
         const n = Math.max(2, Math.ceil((b - a) / 0.5));
-        for (let k = 1; k <= n; k++) ctx.lineTo(-w0 + dx + (hash(seed, k) - 0.5) * 0.06, a + ((b - a) * k) / n + dy);
-        for (let k = n; k >= 0; k--) ctx.lineTo(w1 + dx + (hash(seed, k + 40) - 0.5) * 0.14, a + ((b - a) * k) / n + dy);
+        for (let k = 1; k <= n; k++) ctx.lineTo(-w0 * slim(a + ((b - a) * k) / n) + dx + (hash(seed, k) - 0.5) * 0.06, a + ((b - a) * k) / n + dy);
+        for (let k = n; k >= 0; k--) ctx.lineTo(w1 * slim(a + ((b - a) * k) / n) + dx + (hash(seed, k + 40) - 0.5) * 0.14, a + ((b - a) * k) / n + dy);
         ctx.closePath();
         ctx.fill();
       };
@@ -185,7 +183,7 @@ const WaterWorks = (() => {
       if (o.s >= 9) for (let y = a + 0.1, k = 0; y < b - 0.05; y += 0.19, k++) {
         ctx.fillStyle = rgba(mix(stone, [70, 66, 60], hash(seed, k + 80) * 0.45));
         ctx.beginPath();
-        ctx.ellipse(-0.31 + (hash(seed, k + 90) - 0.5) * 0.05, y, 0.1, 0.095, 0, 0, Math.PI * 2);
+        ctx.ellipse(-0.31 * slim(y) + (hash(seed, k + 90) - 0.5) * 0.05, y, 0.1, 0.095, 0, 0, Math.PI * 2);
         ctx.fill();
       }
     }
