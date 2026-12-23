@@ -30,11 +30,13 @@ function live(S) {
   // by kind of place (0 village, 1 town, 2 city): people-days, of them hungry, food in store, unrest, starving days
   const kind = [0, 1, 2].map(() => ({ pd: 0, hungry: 0, food: 0, unrest: 0, starved: 0 }));
   let ids = new Set(s.people.map((p) => p.id)), died = 0, born = 0, day = Math.floor(k0 / DAY);
-  const start = s.people.length, byYear = [];
+  const start = s.people.length, byYear = [], why = {};
   // what a place is counted as stays what it was at the start, so growing into a town moves nobody between the rows
   const was = new Map(s.settlements.map((t) => [t.id, RANK[t.tierName] || 0]));
   while (s.tick < end) {
     S.step(s);
+    // what people died of today, before the day's count is told and wiped
+    if (s.tick % DAY === DAY - 1 && s.dayTally) for (const k in s.dayTally.why || {}) why[k] = (why[k] || 0) + s.dayTally.why[k];
     const d = Math.floor(s.tick / DAY);
     if (d === day) continue;
     day = d;
@@ -63,7 +65,9 @@ function live(S) {
   }
   const places = s.settlements.filter((t) => t.pop && !t.nomad);
   const pops = places.map((t) => t.pop).sort((a, b) => b - a);
+  const rate = (re) => +((1000 * Object.keys(why).reduce((n, k) => n + (re.test(k) ? why[k] : 0), 0)) / (sum.people / 4)).toFixed(3); // a thousand people a year
   return {
+    why, hungerRate: rate(/^hunger$|starv/), famineRate: rate(/famine/), deathRate: rate(/./),
     start, end: s.people.length, mean: +(sum.people / sum.days).toFixed(1), own: s.people.filter(own).length, died, born,
     places: places.length, peoples: new Set(places.map((t) => t.clan)).size, top: pops.slice(0, 3), over100: pops.filter((n) => n >= 100).length, over50: pops.filter((n) => n >= 50).length, biggest: +(sum.biggest / sum.days).toFixed(1),
     duesDay: +(sum.dues / sum.days).toFixed(1), lost: +((sum.sent - sum.dues) / sum.days).toFixed(1), payers: +(sum.payers / sum.days).toFixed(1),
