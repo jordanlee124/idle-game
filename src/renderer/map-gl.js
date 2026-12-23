@@ -224,6 +224,7 @@ void main() {
   vec3 b = texture(uBloom, vUV).rgb + texture(uBloom2, vUV).rgb * 0.8;
   col += b * uMoon.w * (1.0 - min(col, 1.0) * 0.6);
 
+  // (the waves' own glints are the ground pass's, WaterGL)
   // water gives back the sky: gold and rose while the sun is low, and broken streaks of any fire near the bank
   if (uGlow.a + uMood.x > 0.0) {
     vec2 world = uCam.xy + (vUV * uView.xy - uView.xy * 0.5) / uCam.z;
@@ -233,7 +234,7 @@ void main() {
       float t = uCam.w, near = clamp((uCam.z - 5.0) / 9.0, 0.0, 1.0);
       float rip = noise(vec2(world.x * 1.1 + t * 0.12, world.y * 3.4 - t * 0.3)) * 0.6 + noise(vec2(world.x * 2.6 - t * 0.2, world.y * 7.5 + t * 0.4)) * 0.4;
       float d = dot((vUV - 0.5) * vec2(uView.x / uView.y, 1.0), normalize(uSun.xy + 1e-4));
-      col += uGlow.rgb * uGlow.a * water * (0.11 + 0.15 * smoothstep(0.35, 0.95, rip) * near) * (0.45 + 0.55 * smoothstep(-0.8, 0.8, d));
+      col += uGlow.rgb * uGlow.a * water * (0.09 + 0.045 * smoothstep(0.35, 0.95, rip) * near) * (0.45 + 0.55 * smoothstep(-0.8, 0.8, d));
       col += texture(uLight, vUV).rgb * uMood.x * water * smoothstep(0.5, 0.78, rip) * 0.55 * near;
     }
   }

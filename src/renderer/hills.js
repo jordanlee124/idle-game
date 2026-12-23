@@ -150,7 +150,7 @@ vec3 hillGround(vec3 col, vec2 world, vec3 earth, float winter, float s) {
   }
   col = mix(col, vec3(0.93, 0.95, 0.98), cap * 0.94);
   float shade = hillShade(world, r.w) * uSun.w * (1.0 - tame);
-  float lit = min(hillLit(slope), 1.34 - 0.24 * max(winter, cap)); // snow has little brighter to go
+  float lit = min(hillLit(slope), 1.34 - 0.36 * max(winter, cap)); // snow is as bright as it gets lying flat
   vec3 to = col * lit;
   to = mix(to, to * vec3(0.60, 0.66, 0.80), shade * 0.75); // shadows a little blue, from the sky
   return mix(col, to, uHill.y);
