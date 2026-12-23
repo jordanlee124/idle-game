@@ -3,7 +3,7 @@
 // technology to see only its path (everything it needs, all the way back, and what it leads to).
 const TechTree = (() => {
   const NODE_W = 156, NODE_H = 42, COL_W = 190, ROW_H = 52, PAD = 20, HEAD = 30;
-  const NEED_ICON = { food: '🍖', home: '⌂', health: '✚', mind: '✎', craft: '⚒', spirit: '✦' };
+  const NEED_ICON = { food: 'food', home: 'build', health: 'health', mind: 'mind', craft: 'tools', spirit: 'bless' };
   let tree = null, snap = null, built = false;
   let pos = {}, nodes = {}, links = [], eraCols = [], byId = {}, unlocksOf = {};
   let width = 0, height = 0, scale = 1, fit = false;
@@ -96,7 +96,8 @@ const TechTree = (() => {
       n.className = 'tnode';
       n.style.left = pos[t.id].x + 'px';
       n.style.top = pos[t.id].y + 'px';
-      n.innerHTML = `<div class="tn-top"><span class="tn-name">${esc(t.name)}</span><span class="tn-others"></span><span class="tn-need">${NEED_ICON[t.need] || ''}</span></div><div class="tn-cost"></div><i class="tn-bar"></i>`;
+      n.innerHTML = `<div class="tn-top"><span class="tn-name">${esc(t.name)}</span><span class="tn-others"></span><span class="tn-need"></span></div><div class="tn-cost"></div><i class="tn-bar"></i>`;
+      if (NEED_ICON[t.need]) n.querySelector('.tn-need').appendChild(Ico.el(NEED_ICON[t.need]));
       n.addEventListener('mouseenter', () => {
         hoverId = t.id;
         paint();
@@ -286,7 +287,7 @@ const TechTree = (() => {
     $('treeSizer').style.width = width * scale + 'px';
     $('treeSizer').style.height = height * scale + 'px';
     $('treeFit').classList.toggle('on', fit);
-    $('treeFit').textContent = fit ? '⤡ Close up' : '⤢ Whole tree';
+    $('treeFit').querySelector('span').textContent = fit ? 'Close up' : 'Whole tree';
   }
   function scrollToX(x, smooth) {
     $('treeScroll').scrollTo({ left: Math.max(0, x * scale), behavior: smooth ? 'smooth' : 'auto' });

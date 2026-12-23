@@ -3,7 +3,15 @@ let last = null;
 let selectedId = null;
 let lastLogTick = -1;
 
-const KIND_ICON = { tally: '∑', birth: '👶', death: '✝', love: '❤', tech: '💡', build: '⌂', join: '➜', power: '✦', start: '☾', found: '⚑', idea: '✧', hurt: '🩸', trade: '⇄', work: '⚒', season: '❄', weather: '☁', farm: '🌾', move: '⇢', war: '⚔', rule: '♛', legend: '☆', faith: '☼', mile: '★', info: '·' };
+// fill an element with an icon and words, but only when they change
+function label(e, icon, text) {
+  const key = `${icon}|${text}`;
+  if (e.dataset.key === key) return;
+  e.dataset.key = key;
+  e.textContent = '';
+  if (icon) e.append(Ico.el(icon));
+  if (text) e.append(text);
+}
 
 function dayTime(tick) {
   const day = Math.floor(tick / 480) + 1;
@@ -14,36 +22,36 @@ function render(snap) {
   if (!snap) return;
   last = snap;
   TribeMap.update(snap);
-  $('day').textContent = snap.day;
+  $('day').textContent = snap.day.toLocaleString();
   $('year').textContent = snap.year;
   renderJobs(snap.jobs, snap.jobIO);
   renderStores(snap.stores);
   renderEconLine(snap);
   if (snap.seasonName) {
-    const WX = { drought: '☁ Drought', harsh: '❄ Harsh winter', flood: '🌊 Floods' };
-    const ICON = { spring: '🌱', summer: '☀', autumn: '🍂', winter: '❄' };
-    $('season').textContent = `${ICON[snap.seasonName]} ${snap.seasonName[0].toUpperCase() + snap.seasonName.slice(1)}`;
-    $('weather').textContent = WX[snap.weather] || '';
+    const WX = { drought: ['sun', 'Drought'], harsh: ['snow', 'Harsh winter'], flood: ['waves', 'Floods'] };
+    const ICON = { spring: 'spring', summer: 'sun', autumn: 'autumn', winter: 'snow' };
+    label($('season'), ICON[snap.seasonName], snap.seasonName[0].toUpperCase() + snap.seasonName.slice(1));
+    label($('weather'), ...(WX[snap.weather] || ['', '']));
     $('seasonBadge').className = `season-badge ${snap.seasonName} ${snap.weather || ''}`;
   }
   renderAhead(snap.ahead);
-  $('clock').textContent = snap.night ? '☾' : '☀';
+  label($('clock'), snap.night ? 'moon' : 'sun', '');
   renderWarBar(snap);
-  $('pop').textContent = snap.pop;
+  $('pop').textContent = snap.pop.toLocaleString();
   for (const b of $('speed').querySelectorAll('button')) b.classList.toggle('on', Number(b.dataset.s) === snap.speed);
   document.body.classList.toggle('paused', snap.speed === 0);
   $('adults').textContent = snap.adults;
   $('children').textContent = snap.children;
   $('gen').textContent = snap.generation;
-  $('faith').textContent = Math.floor(snap.faith);
-  $('food').textContent = Math.floor(snap.food);
-  $('wood').textContent = Math.floor(snap.wood);
+  $('faith').textContent = Math.floor(snap.faith).toLocaleString();
+  $('food').textContent = Math.floor(snap.food).toLocaleString();
+  $('wood').textContent = Math.floor(snap.wood).toLocaleString();
   $('settlements').textContent = snap.places ?? snap.settlements.filter((t) => t.pop).length;
   // other peoples on the land (a world begun before v0.74 has none)
   $('othersRow').classList.toggle('hidden', !snap.others);
-  if (snap.others) $('others').textContent = `${snap.others.peoples} (${snap.others.people} people)`;
-  $('born').textContent = snap.born;
-  $('died').textContent = snap.died;
+  if (snap.others) $('others').textContent = `${snap.others.peoples} · ${snap.others.people.toLocaleString()} people`;
+  $('born').textContent = snap.born.toLocaleString();
+  $('died').textContent = snap.died.toLocaleString();
   $('joined').textContent = snap.joined;
   const r = snap.research;
   $('techWho').textContent = snap.tech.filter((c) => c.alive).length > 1 ? `The ${snap.mainName}:` : '';
@@ -52,7 +60,7 @@ function render(snap) {
     $('techName').textContent = r.name;
     $('techPct').textContent = Math.floor(pct * 100) + '%';
     $('techBar').style.width = pct * 100 + '%';
-    $('techDesc').textContent = r.desc;
+    $('techDesc').textContent = $('techDesc').title = r.desc;
   } else {
     const all = snap.known.length >= snap.techCount;
     $('techName').textContent = all ? 'everything there is' : '…';
@@ -65,6 +73,7 @@ function render(snap) {
   $('extinct').classList.toggle('hidden', !snap.extinct);
 
   Blessings.update(snap);
+  sideBadge(snap);
 
   // chronicle: newest first, only re-render when something new happened
   const newest = snap.log.length ? snap.log[snap.log.length - 1].tick * 1000 + snap.log.length : -1;
@@ -79,8 +88,8 @@ function render(snap) {
       when.className = 'when';
       when.textContent = dayTime(e.tick);
       const txt = document.createElement('span');
-      txt.textContent = `${KIND_ICON[e.kind] || '·'} ${e.text}`;
-      row.append(when, txt);
+      txt.textContent = e.text;
+      row.append(when, Ico.el(Ico.KIND[e.kind]), txt);
       box.appendChild(row);
     }
   }
@@ -91,8 +100,8 @@ let warKey = '';
 const STAGE_WORD = ['drawing up', 'the archers loose', 'the lines meet', 'one side breaks'];
 function renderWarBar(snap) {
   const list = [];
-  for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `⚔ Battle at ${b[11]}: ${b[9]} against ${b[10]}${b[15] && b[4] >= 2 ? `. ${b[15].replace(/\.$/, '')}` : `, ${STAGE_WORD[b[4]]}`}. Watch` });
-  for (const g of snap.sieges || []) if (g[7]) list.push({ x: g[0], y: g[1], text: `⚔ Siege of ${g[7]}, day ${g[3]}${g[4] != null ? ': they storm the walls' : `, stores ${Math.round(g[6] * 100)}%`}. Watch` });
+  for (const b of snap.battles || []) if (b[2] === 1 && b[3] != null) list.push({ x: (b[0] + b[5]) / 2, y: (b[1] + b[6]) / 2, text: `Battle at ${b[11]}: ${b[9]} against ${b[10]}${b[15] && b[4] >= 2 ? `. ${b[15].replace(/\.$/, '')}` : `, ${STAGE_WORD[b[4]]}`}. Watch` });
+  for (const g of snap.sieges || []) if (g[7]) list.push({ x: g[0], y: g[1], text: `Siege of ${g[7]}, day ${g[3]}${g[4] != null ? ': they storm the walls' : `, stores ${Math.round(g[6] * 100)}%`}. Watch` });
   const AIM = { tin: (n) => `for the tin of ${n}`, land: (n) => `for the land of ${n}`, back: (n) => `to win back ${n}`, tribute: () => 'for tribute', throne: (n) => `for the throne at ${n}`, border: (n) => `over ${n}` };
   const clanName = (id) => ((snap.clans || [])[id - 1] || {}).name || '?';
   for (const w of snap.wars || []) if (list.length < 3) list.push({ x: w[5], y: w[6], war: true, text: `War: the ${clanName(w[0])} against the ${clanName(w[1])}, ${AIM[w[2]](w[4])}, year ${Math.floor(w[7]) + 1}${w[8] > 0 ? ', going their way' : w[8] < 0 ? ', going badly for them' : ''}. Show` });
@@ -104,11 +113,40 @@ function renderWarBar(snap) {
   bar.classList.toggle('hidden', !list.length);
   for (const w of list.slice(0, 3)) {
     const b = document.createElement('button');
-    b.textContent = w.text;
+    b.append(Ico.el(w.war ? 'flag' : 'war'), w.text);
     if (w.war) b.className = 'war';
     b.addEventListener('click', () => TribeMap.zoomTo(w.war ? 'settlements' : 'people', w.x, w.y));
     bar.appendChild(b);
   }
+}
+
+// ---------- chronicle and blessings share the lower part of the side panel ----------
+// On a tall window both show, one over the other, and the tabs are hidden (see .side-tabs in style.css).
+function sideTab(p) {
+  document.body.classList.toggle('side-powers', p === 'powers');
+  for (const b of $('sideTabs').children) b.classList.toggle('on', b.dataset.p === p);
+  try {
+    localStorage.setItem('sideTab', p);
+  } catch {}
+}
+for (const b of $('sideTabs').children) b.addEventListener('click', () => {
+  sideTab(b.dataset.p);
+  $(b.dataset.p).scrollIntoView({ block: 'nearest' }); // on a low window it lies below the edge
+});
+{
+  let kept = null;
+  try {
+    kept = localStorage.getItem('sideTab');
+  } catch {}
+  sideTab(kept === 'powers' ? 'powers' : 'log');
+}
+function sideBadge(snap) {
+  const wait = snap.upgrades.some((u) => u.gifts), n = snap.upgrades.filter((u) => u.ok).length;
+  const b = $('sideBless');
+  b.classList.toggle('hidden', !n && !wait);
+  b.classList.toggle('wait', wait);
+  b.textContent = n || '!';
+  b.title = [n && `${n} you can give now`, wait && 'a lasting choice is waiting for you'].filter(Boolean).join(', and ');
 }
 
 // ---------- professions ----------
@@ -127,11 +165,11 @@ function renderStores(stores) {
     const d = document.createElement('div');
     d.className = 'store' + (g.short ? ' short' : '');
     const name = document.createElement('span');
-    name.textContent = STORE_NAME[g.k];
+    name.append(Ico.el(g.k), STORE_NAME[g.k]);
     const n = document.createElement('b');
     n.textContent = g.n.toLocaleString();
     const ch = document.createElement('small');
-    ch.textContent = g.d > 0 ? `+${g.d}` : g.d < 0 ? `${g.d}` : '±0';
+    ch.textContent = g.d > 0 ? `+${g.d.toLocaleString()}` : g.d < 0 ? `−${(-g.d).toLocaleString()}` : '';
     ch.className = g.d < 0 ? 'down' : g.d > 0 ? 'up' : '';
     d.title = g.short ? `Running short of ${STORE_NAME[g.k].toLowerCase()}` : '';
     d.append(name, n, ch);
@@ -154,6 +192,17 @@ function renderJobs(jobs, io) {
   jobsKey = key;
   const el = $('jobs');
   el.innerHTML = '';
+  // everyone at once as one bar, then each trade by name
+  const bar = document.createElement('div');
+  bar.className = 'job-bar';
+  for (const [name, n] of list) {
+    const part = document.createElement('i');
+    part.style.flexGrow = n;
+    part.style.background = JOB_COLOR[name] || '#999';
+    part.title = `${name} ${n}`;
+    bar.appendChild(part);
+  }
+  if (list.length) el.appendChild(bar);
   for (const [name, n] of list) {
     const chip = document.createElement('span');
     chip.className = 'job';
@@ -183,7 +232,7 @@ function renderLife(p) {
   if (fresh || atEnd) box.scrollTop = box.scrollHeight; // keep the newest in view
 }
 // the people in their life: click one to follow them instead. The map marks them too
-const TIE_ICON = { mate: '♥', sweet: '♡', lost: '♡', friend: '●', foe: '✖' };
+const TIE_ICON = { mate: 'heart', sweet: 'heart', lost: 'heart', friend: 'person', foe: 'war' };
 let tiesKey = '';
 function renderTies(p) {
   const list = p && p.ties ? p.ties.people : [];
@@ -197,7 +246,8 @@ function renderTies(p) {
     const b = document.createElement('button');
     b.className = `t-${q.kind}`;
     b.title = `Follow ${q.name}`;
-    b.innerHTML = `<i>${TIE_ICON[q.kind]}</i><span><b>${esc(q.name)}</b> · ${esc(q.note)}${q.far ? ` · in ${esc(q.far)}` : ''}</span>`;
+    b.innerHTML = `<span><b>${esc(q.name)}</b> · ${esc(q.note)}${q.far ? ` · in ${esc(q.far)}` : ''}</span>`;
+    b.prepend(Ico.el(TIE_ICON[q.kind]));
     b.addEventListener('click', () => followLife(q.id));
     box.appendChild(b);
   }
@@ -326,7 +376,6 @@ $('awayOk').addEventListener('click', () => {
 });
 
 let pendingAway = null;
-const AWAY_MARK = { age: '✦', war: '⚔', plague: '☣', famine: '⚠', rule: '♛', found: '⚑', unrest: '✊', land: '≋', move: '⇶', build: '⛪', legend: '☆', mile: '★' };
 const AWAY_KIND = { war: ['conquest', 'conquests'], plague: ['plague', 'plagues'], famine: ['famine', 'famines'], rule: ['change of rulers', 'changes of rulers'], found: ['new settling', 'new settlings'], unrest: ['uprising', 'uprisings'], land: ['disaster', 'disasters'], move: ['flight', 'flights'], build: ['great work', 'great works'], legend: ['legend', 'legends'], age: ['new age', 'new ages'] };
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -370,7 +419,7 @@ function showAway(a) {
   const evList = (list, more, kinds, shown) => {
     for (const e of list) {
       const r = el('div', 'ev');
-      r.append(el('span', null, `Day ${e.day.toLocaleString()}`), el('i', null, AWAY_MARK[e.kind] || '·'), el('b', null, e.text));
+      r.append(el('span', null, `Day ${e.day.toLocaleString()}`), Ico.el(Ico.MARK[e.kind]), el('b', null, e.text));
       body.appendChild(r);
     }
     if (more > 0) {
@@ -383,14 +432,18 @@ function showAway(a) {
   if (a.reached.length) {
     body.appendChild(el('h3', null, 'Milestones reached'));
     const m = el('div', 'away-miles');
-    for (const n of a.reached) m.appendChild(el('span', null, `★ ${n}`));
+    for (const n of a.reached) {
+      const s = el('span', null, n);
+      s.prepend(Ico.el('star'));
+      m.appendChild(s);
+    }
     body.appendChild(m);
   }
   body.appendChild(el('h3', null, 'Your people'));
   if (a.mine.length) evList(a.mine, a.mineMore, a.mineKinds, a.mine);
   else body.appendChild(el('div', 'more', 'Quiet years: no wars, plagues, famines or new rulers among your own people.'));
-  if (a.learned.length) body.appendChild(el('div', 'learned', `💡 Learned ${a.learned.length > 8 ? `${a.learned.slice(0, 7).join(', ')} and ${a.learned.length - 7} more` : a.learned.join(', ')}.`));
-  if (a.blessings && a.blessings.length) body.appendChild(el('div', 'learned', `✦ By your blessings: ${a.blessings.join('; ')}.`));
+  if (a.learned.length) body.appendChild(el('div', 'learned', `Learned ${a.learned.length > 8 ? `${a.learned.slice(0, 7).join(', ')} and ${a.learned.length - 7} more` : a.learned.join(', ')}.`));
+  if (a.blessings && a.blessings.length) body.appendChild(el('div', 'learned', `By your blessings: ${a.blessings.join('; ')}.`));
   if (a.world.length) {
     body.appendChild(el('h3', null, 'The wider world'));
     evList(a.world, a.worldMore, a.worldKinds, a.world);

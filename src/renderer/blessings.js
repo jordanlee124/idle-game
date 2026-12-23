@@ -92,12 +92,13 @@ const Blessings = (() => {
     const b = q('.bl-give');
     b.classList.toggle('hidden', u.cost === null && !u.lock);
     b.disabled = !u.ok;
+    b.classList.toggle('can', !!u.ok);
     put(b, u.lock || (u.cost === null ? '' : `Give for ${u.cost.toLocaleString()} faith${wait ? ` · ${wait}` : ''}`));
   }
 
   const isOpen = () => !$('bless').classList.contains('hidden');
   function renderScreen() {
-    put($('blessFaith'), `✦ ${Math.floor(snap.faith).toLocaleString()} faith · about ${Math.round(snap.faithRate * 240).toLocaleString()} more a minute at normal speed`);
+    put($('blessFaith'), `${Math.floor(snap.faith).toLocaleString()} faith · about ${Math.round(snap.faithRate * 240).toLocaleString()} more a minute at normal speed`);
     for (const u of snap.upgrades) renderCard(u);
   }
   function update(s) {
@@ -118,9 +119,9 @@ const Blessings = (() => {
     }
     const n = s.upgrades.filter((u) => u.gifts).length;
     $('blessWaiting').classList.toggle('hidden', !n);
-    put($('blessWaiting'), `✧ ${n === 1 ? 'A lasting choice is' : `${n} lasting choices are`} waiting for you ▸`);
+    put($('blessWaiting'), `✧ ${n === 1 ? 'A lasting choice is' : `${n} lasting choices are`} waiting for you`);
     const can = s.upgrades.filter((u) => u.ok).length;
-    put($('openBless'), can ? `${can} to give now · See all ▸` : 'See all ▸');
+    put($('openBless'), can ? `${can} to give now · See all` : 'See all');
     if (isOpen()) renderScreen();
   }
   function open() {
