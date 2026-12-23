@@ -1032,18 +1032,33 @@ const stById = (s, id) => s.settlements[id - 1];
 const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
-// read them fast: people whose fields were added in different orders made the per-person loop
-// several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'tends', 'tendedAt', 'pulled', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom', 'circle', 'sweet', 'sweetOn', 'sweetAt', 'barred', 'lost', 'mate', 'wedHow', 'grief', 'crime', 'exile'];
-function shaped(p) {
-  const o = {};
-  for (const k of PERSON_KEYS) o[k] = p[k];
-  for (const k in p) if (!(k in o)) o[k] = p[k];
-  return o;
+// read them fast. The fields are written out one by one because that is what lets the engine lay a
+// person out as a compact record: filled in from a list, an object with this many fields becomes a
+// lookup table, and every read of it is several times slower. For the same reason a field is cleared
+// by setting it to undefined, never with `delete`. A new field on people belongs in this list.
+class Person {
+  constructor(p) {
+    this.settle = p.settle; this.id = p.id; this.name = p.name; this.sex = p.sex; this.born = p.born; this.x = p.x; this.y = p.y;
+    this.hunger = p.hunger; this.health = p.health; this.partner = p.partner; this.mother = p.mother; this.father = p.father; this.line = p.line;
+    this.gp = p.gp; this.gen = p.gen; this.home = p.home; this.pregnantUntil = p.pregnantUntil; this.children = p.children; this.task = p.task;
+    this.carry = p.carry; this.cause = p.cause; this.pathKey = p.pathKey; this.path = p.path; this.folk = p.folk; this.income = p.income;
+    this.incToday = p.incToday; this.content = p.content; this.piety = p.piety; this.steerI = p.steerI; this.steerK = p.steerK; this.steer = p.steer;
+    this.lore = p.lore; this.wealth = p.wealth; this.sick = p.sick; this.tends = p.tends; this.tendedAt = p.tendedAt; this.pulled = p.pulled;
+    this.immune = p.immune; this.job = p.job; this.xp = p.xp; this.lux = p.lux; this.lean = p.lean; this.alms = p.alms;
+    this.nursingUntil = p.nursingUntil; this.bridePrice = p.bridePrice; this.mourning = p.mourning; this.renown = p.renown; this.dowry = p.dowry;
+    this.foster = p.foster; this.came = p.came; this.fosterWord = p.fosterWord; this.wetTries = p.wetTries; this.owes = p.owes; this.reads = p.reads;
+    this.debt = p.debt; this.debtTo = p.debtTo; this.orphanAt = p.orphanAt; this.loans = p.loans; this.unfree = p.unfree; this.outlaw = p.outlaw;
+    this.estate = p.estate; this.bond = p.bond; this.refugee = p.refugee; this.wetWait = p.wetWait; this.prophet = p.prophet; this.deeds = p.deeds;
+    this.deedKind = p.deedKind; this.deedAt = p.deedAt; this.surname = p.surname; this.cowife = p.cowife; this.hurt = p.hurt; this.life = p.life;
+    this.fledFrom = p.fledFrom; this.circle = p.circle; this.sweet = p.sweet; this.sweetOn = p.sweetOn; this.sweetAt = p.sweetAt;
+    this.barred = p.barred; this.lost = p.lost; this.mate = p.mate; this.wedHow = p.wedHow; this.grief = p.grief; this.crime = p.crime;
+    this.exile = p.exile; this.claim = p.claim; this.warRec = p.warRec;
+    for (const k in p) if (!(k in this)) this[k] = p[k];
+  }
 }
 function addPerson(s, sex, bornTick, mother, father, settle) {
   const st = stById(s, settle || (mother && mother.settle) || 1);
-  const p = shaped({
+  const p = new Person({
     settle: st.id,
     id: s.nextId++,
     name: makeName(s, sex),
@@ -3765,7 +3780,7 @@ function goExile(s, c, p, why, quiet, stranger) {
   if (p.estate) {
     const e = s.settlements[p.estate - 1];
     if (e && e.holder === p.id) endEstate(s, e);
-    delete p.estate;
+    p.estate = undefined;
   }
   const seat = seatOf(s, host), ru = rulerOf(s, host);
   moveCourt(s, p, seat);
@@ -3818,7 +3833,7 @@ function exilesDay(s) {
     if (!p.claim) continue;
     const c = s.clans[p.claim.c - 1], host = kp(s, p);
     if (!live.includes(c) || host === c || p.unfree || p.outlaw || ageYears(s, p) > 65 || s.tick - p.claim.at > YEAR * EXILE_YEARS) {
-      delete p.claim;
+      p.claim = undefined;
       continue;
     }
     // the host brings him home with an army, in the season for it, when the throne there is weak
@@ -3845,7 +3860,7 @@ function crownExile(s, w, a, b) {
   if (!p || !seat || !seat.pop) return '';
   const house = p.claim ? p.claim.house : null;
   moveCourt(s, p, seat);
-  delete p.claim;
+  p.claim = undefined;
   b.regent = b.minorSince = null;
   b.ruler = p.id;
   b.rulerSince = s.tick;
@@ -9665,7 +9680,7 @@ function sicknessDay(s) {
         st.outbreak = null;
         // the rich who fled to the country come home
         for (const q of s.people) if (q.fledFrom === st.id) {
-          delete q.fledFrom;
+          q.fledFrom = undefined;
           if (stOf(s, q).clan !== st.clan) continue;
           q.settle = st.id;
           q.home = null;
@@ -9838,7 +9853,7 @@ function careDay(s) {
   for (const p of s.people) {
     if (p.tends) {
       const q = byId(s, p.tends);
-      if (!q || !isAbed(q) || q.settle !== p.settle) delete p.tends;
+      if (!q || !isAbed(q) || q.settle !== p.settle) p.tends = undefined;
     }
     if (isAbed(p) && !p.outlaw) (down.get(p.settle) || down.set(p.settle, []).get(p.settle)).push(p);
   }
@@ -9901,7 +9916,7 @@ function bedside(s, q, side) {
 function bedOf(s, p, st) {
   const mine = (st.beds || []).map((id) => byId(s, id)).filter((q) => q && q.sick && q.sick.by === p.id && isAbed(q) && q.settle === p.settle);
   if (!mine.length) {
-    delete p.tends;
+    p.tends = undefined;
     return null;
   }
   mine.sort((a, b) => (a.sick.nursed || 0) - (b.sick.nursed || 0) || a.id - b.id);
@@ -10270,8 +10285,8 @@ function debtRevolt(s, st, ad) {
     if (!p.loans) continue;
     if (p.bond) n++;
     all += owedOf(p);
-    delete p.loans;
-    delete p.bond;
+    p.loans = undefined;
+    p.bond = undefined;
   }
   st.riotAt = s.tick;
   st.riots = (st.riots || 0) + 1;
@@ -10334,8 +10349,8 @@ function rebellion(s, c) {
   const poor = people.filter((p) => !house.has(p.id)).sort((a, b) => (a.wealth || 0) - (b.wealth || 0)).slice(0, Math.ceil(people.length / 2));
   for (const p of poor) p.wealth = (p.wealth || 0) + seized / Math.max(1, poor.length);
   for (const p of people) {
-    delete p.loans;
-    delete p.bond;
+    p.loans = undefined;
+    p.bond = undefined;
   }
   const killed = rnd(s) < 0.4;
   if (killed) die(s, r, 'wounds taken in the uprising');
@@ -10416,8 +10431,8 @@ function takeCaptives(s, to, home, ca, n) {
     unwed(s, p, false);
     p.partner = null;
     for (const key in F) if (F[key] === p.id) F[key] = 0;
-    delete p.loans;
-    delete p.bond;
+    p.loans = undefined;
+    p.bond = undefined;
     cancel(p);
     p.carry = null;
     p.settle = home.id;
@@ -10475,7 +10490,7 @@ function captivesDay(s) {
   }
 }
 function freeCaptive(s, p, c, how) {
-  delete p.unfree;
+  p.unfree = undefined;
   p.content = Math.max(p.content ?? 50, 55);
   c.freedTold = c.freedTold || {};
   if (!c.freedTold[how]) {
@@ -10504,7 +10519,7 @@ function captiveRevolt(s, st, c, caps) {
     // home to their own people if they live near enough, else to any other people
     const f = folkOf(s, p);
     const dest = s.settlements.filter((t) => t.pop && !t.nomad && t.clan !== st.clan && Math.hypot(t.x - st.x, t.y - st.y) < 80).sort((a, b) => (folkOfClan(clanOfSt(s, b)) === f) - (folkOfClan(clanOfSt(s, a)) === f) || Math.hypot(a.x - st.x, a.y - st.y) - Math.hypot(b.x - st.x, b.y - st.y))[0];
-    delete p.unfree;
+    p.unfree = undefined;
     if (!dest) continue;
     cancel(p);
     p.settle = dest.id;
@@ -10866,8 +10881,8 @@ function loansDay(s) {
       if (!top || p.loans[k] > p.loans[top]) top = k;
     }
     if (!top) {
-      delete p.loans;
-      delete p.bond;
+      p.loans = undefined;
+      p.bond = undefined;
       continue;
     }
     if (coins && pc.techs.law) {
@@ -10876,7 +10891,7 @@ function loansDay(s) {
         pc.noBondTold = true;
         log(s, `The laws of the ${pc.name} now forbid anyone to be bound for debt. Debts must still be paid, but no one works only for a creditor.`, 'rule');
       }
-      delete p.bond;
+      p.bond = undefined;
       continue;
     }
     if (all > Math.max(40, 12 * (p.income || 0))) {
@@ -10890,7 +10905,7 @@ function loansDay(s) {
       p.bond = +top;
       const c = p.settle && clanOfSt(s, s.settlements[p.settle - 1]);
       if (c) bound.set(c.id, (bound.get(c.id) || 0) + 1);
-    } else delete p.bond;
+    } else p.bond = undefined;
   }
   for (const c of livingClans(s)) {
     const n = bound.get(c.id) || 0;
@@ -10902,8 +10917,8 @@ function loansDay(s) {
     for (const p of s.people) {
       if (!p.loans || !inClan(s, c, p)) continue;
       if (p.bond) freed++;
-      delete p.loans;
-      delete p.bond;
+      p.loans = undefined;
+      p.bond = undefined;
     }
     c.cleanSlate = s.tick + YEAR * 3;
     log(s, `${c.rulerTitle || 'Elder'} ${r.name} proclaimed every debt among the ${c.name} forgiven, and ${freed} bondsmen went home free.`, 'rule');
@@ -10960,7 +10975,7 @@ function earn(p, v) {
       if (!(p.owes[k] > 0.01) || !q) delete p.owes[k];
       if (v <= 0) break;
     }
-    if (!Object.keys(p.owes).length) delete p.owes;
+    if (!Object.keys(p.owes).length) p.owes = undefined;
     if (v <= 0) return;
   }
   // then loans, to the lender
@@ -10974,8 +10989,8 @@ function earn(p, v) {
       if (v <= 0) break;
     }
     if (!Object.keys(p.loans).length) {
-      delete p.loans;
-      delete p.bond;
+      p.loans = undefined;
+      p.bond = undefined;
     }
     if (v <= 0) return;
   }
@@ -12219,7 +12234,7 @@ function exilesHome(s) {
   for (const p of s.people) {
     if (!p.exile || p.exile.until > s.tick) continue;
     const st = s.settlements[p.exile.from - 1], q = p.partner && byId(s, p.partner);
-    delete p.exile;
+    p.exile = undefined;
     if (!st || !st.pop || st.nomad || p.outlaw || p.unfree || p.settle === st.id || !(q ? q.settle === st.id : lawRnd(s) < 0.6)) continue;
     if (!canBoat(clanOfSt(s, st)) && regionAt(s, st.x, st.y) !== regionAt(s, p.x, p.y)) continue;
     moveExile(s, p, st);
@@ -12400,7 +12415,7 @@ function justiceDay(s) {
       const w = st.wronged.shift(), p = byId(s, w.id), did = byId(s, w.did);
       if (!st.wronged.length) delete st.wronged;
       if (p) {
-        if (p.crime && --p.crime.n <= 0) delete p.crime;
+        if (p.crime && --p.crime.n <= 0) p.crime = undefined;
         p.content = Math.min(100, (p.content ?? 50) + 10);
         lifeAdd(s, p, 'court', 'Cleared at last: the truth of the old theft came out.');
         log(s, `${p.name} of ${st.name} had been blamed for a theft ${Math.max(1, Math.round((s.tick - w.at) / YEAR))} years ago. ${did ? `Now ${did.name} has owned to it` : 'Now it has come out that another did it'}, and ${p.name}'s name is clean.`, 'rule');
@@ -16351,16 +16366,16 @@ function handsYear(s, t) {
     if (p.settle !== t.id || !(p.bond || p.unfree) || ageYears(s, p) < 14) continue;
     if (towns.length && rnd(s) < k * 0.8) {
       const to = pick(s, towns);
-      delete p.bond;
-      delete p.unfree;
+      p.bond = undefined;
+      p.unfree = undefined;
       p.settle = to.id;
       p.home = null;
       p.task = null;
       p.path = null;
       ran++;
     } else if (rnd(s) < k * 0.6) {
-      delete p.bond;
-      delete p.unfree;
+      p.bond = undefined;
+      p.unfree = undefined;
       freed++;
     }
   }
@@ -18418,7 +18433,7 @@ function restore(raw, now = Date.now()) {
   useWorld(raw);
   if (!raw || raw.version !== 3 || !Array.isArray(raw.tiles) || raw.tiles.length !== W * H) return null;
   const s = { ...raw, dirty: [] };
-  s.people = (raw.people || []).map((p) => shaped({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim' || onTrip(p)) ? p.task : null }));
+  s.people = (raw.people || []).map((p) => new Person({ ...p, task: p.task && (p.task.type === 'raid' || p.task.type === 'pilgrim' || onTrip(p)) ? p.task : null }));
   for (const p of s.people) {
     // goods a trader was carrying go back to their home stores
     if (p.carry && p.carry.kind !== 'food' && p.carry.kind !== 'wood') {
