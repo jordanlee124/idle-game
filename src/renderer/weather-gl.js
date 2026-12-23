@@ -20,7 +20,6 @@ const WeatherGL = (() => {
 
   const glsl = `
 uniform sampler2D uMat;    // one texel a tile: how much of the ground is r grass, g bare earth, b sand
-uniform sampler2D uMask;   // alpha: how tall what stands here is
 uniform sampler2D uCrown;  // alpha: the crowns of the trees
 uniform vec4 uWeather; // rain, falling snow, fog, storm (0..1)
 uniform vec4 uAir;     // wind strength, how far it has blown (tiles), lightning, how wet the ground is
