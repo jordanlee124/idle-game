@@ -120,6 +120,12 @@ function makeName(s, sex) {
 const idx = (x, y) => y * W + x;
 const inMap = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
 
+// how low-lying a spot is: over 0.67 it is under water
+function lowAt(s, lands, isles, x, y) {
+  const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
+  const wet = fbm(x * 0.06, y * 0.06, s.seed + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
+  return lands ? landWet(s, lands, x, y, wet) : isles ? isleWet(s, isles, x, y, wet) : wet;
+}
 function genWorld(s) {
   const sd = s.seed;
   const tiles = new Array(W * H).fill(T.GRASS);
@@ -130,10 +136,7 @@ function genWorld(s) {
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const i = idx(x, y);
-      const edge = Math.min(x, y, W - 1 - x, H - 1 - y);
-      let wet = fbm(x * 0.06, y * 0.06, sd + 11) + (edge < 6 ? (6 - edge) * 0.08 : 0);
-      if (lands) wet = landWet(s, lands, x, y, wet);
-      else if (isles) wet = isleWet(s, isles, x, y, wet);
+      const wet = lowAt(s, lands, isles, x, y);
       low[i] = wet;
       const forest = fbm(x * 0.09, y * 0.09, sd + 23);
       if (wet > 0.67) {
@@ -261,9 +264,10 @@ function isleAt(s, x, y) {
 // when the world is made: each spot's way down to the water is found by spreading out from every lake
 // and shore, cheapest through low ground, and a river follows it back down from its spring.
 const FORD_MAX = 4; // the widest water a ford runs across
-function carveRivers(s, tiles, res, low) {
+// How the rain runs off the land: how high each spot lies (elev) and how high water stands there (fill), the
+// sea, the next spot on the way down (to), and how much land drains through it (acc).
+function drainage(s, tiles, low) {
   const sd = s.seed;
-  const A_RIVER = 150, A_WIDE = 900; // how much land must drain through a spot for a river, and for a wide one
   // the lie of the land: low where the lakes are, rising from the coast toward the middle, a little rough
   const elev = new Float32Array(W * H);
   for (let y = 0; y < H; y++)
@@ -316,13 +320,14 @@ function carveRivers(s, tiles, res, low) {
     }
     return top;
   };
-  const to = new Int32Array(W * H).fill(-1), seen = new Uint8Array(W * H), order = [];
+  const to = new Int32Array(W * H).fill(-1), seen = new Uint8Array(W * H), fill = new Float32Array(W * H), order = [];
   for (let i = 0; i < W * H; i++) if (sea[i]) {
     seen[i] = 1;
     push(elev[i], i);
   }
   while (heap.length) {
     const [h, i] = pop();
+    fill[i] = h;
     if (!sea[i]) order.push(i);
     const x = i % W, y = (i / W) | 0;
     for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -341,6 +346,27 @@ function carveRivers(s, tiles, res, low) {
     acc[i] += 1;
     if (to[i] >= 0 && !sea[to[i]]) acc[to[i]] += acc[i];
   }
+  return { elev, fill, sea, to, acc, order };
+}
+// The same, worked out again for a world already made (from its seed, so ponds and bridges change nothing)
+const lieW = new WeakMap();
+function lieOf(s) {
+  let l = lieW.get(s);
+  if (l) return l;
+  const low = new Float32Array(W * H), base = new Uint8Array(W * H), lake = new Uint8Array(W * H);
+  const lands = s.continents ? landmasses(s) : null, isles = lands ? lands.isles : s.isles ? isleSpots(s) : null;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) low[idx(x, y)] = lowAt(s, lands, isles, x, y);
+  for (let i = 0; i < W * H; i++) if (low[i] > 0.67) base[i] = T.WATER;
+  l = drainage(s, base, low);
+  for (let i = 0; i < W * H; i++) if (base[i] === T.WATER && !l.sea[i]) lake[i] = 1;
+  l.lake = lake;
+  lieW.set(s, l);
+  return l;
+}
+function carveRivers(s, tiles, res, low) {
+  const sd = s.seed;
+  const A_RIVER = 150, A_WIDE = 900; // how much land must drain through a spot for a river, and for a wide one
+  const { sea, to, acc, order } = drainage(s, tiles, low);
   const river = new Uint8Array(W * H);
   for (const i of order) {
     if (tiles[i] === T.WATER || acc[i] < A_RIVER) continue;
@@ -473,7 +499,7 @@ function soilOf(s) {
   if (soil && soil.length === W * H) return soil;
   soil = new Float32Array(W * H);
   const wet = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.WATER) wet[i] = 1;
+  for (let i = 0; i < W * H; i++) if (s.tiles[i] === T.WATER && !(s.ponds && s.ponds[i])) wet[i] = 1;
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       let v = fbm(x * 0.05, y * 0.05, s.seed + 51) * 1.7 - 0.45;
@@ -2536,12 +2562,12 @@ function waterNear(s, x, y, r) {
   return best;
 }
 function saltField(s, c, i) {
-  if (!c.techs.irrigation) return;
-  const x = i % W, y = Math.floor(i / W), d = waterNear(s, x, y, 8);
-  if (d > 8) return; // too far for the ditches: rain-fed
+  const wet = Water.wetAt(s, i, c, true);
+  if (wet <= 0) return; // no ditch reaches it: rain-fed
+  const x = i % W, y = Math.floor(i / W), d = waterNear(s, x, y, 3);
   const drain = Math.max(0.15, 1.2 - slopeOf(s, x, y) * 1.2) * (d <= 3 ? 1.3 : 1);
   const a = saltOf(s);
-  a[i] = Math.min(100, +(a[i] + SALT_GAIN * drain).toFixed(1));
+  a[i] = Math.min(100, +(a[i] + SALT_GAIN * drain * Math.min(1, 0.3 + wet)).toFixed(1));
 }
 // the woods that stood on the land before anyone cut them (from the seed, like the soil)
 const woodsW = new WeakMap();
@@ -2589,10 +2615,12 @@ function springFloods(s) {
     if (!st.pop || st.nomad || waterNear(s, Math.round(st.x), Math.round(st.y), 8) > 8) continue;
     const bare = 1 - woodsLeft(s, st.x, st.y);
     if (rnd(s) > (wetYear ? 0.3 + 0.3 * bare : 0.03 + 0.12 * bare)) continue;
-    any = true;
     const c = clanOfSt(s, st);
     const severe = wetYear && bare >= 0.35 && rnd(s) < 0.3 * bare; // a flood of a lifetime
-    const reach = 2 + (bare >= 0.35 ? 1 : 0) + (bare >= 0.7 ? 1 : 0);
+    const dam = Water.flood(s, st, severe);
+    if (dam === 'held') continue; // the dam above took the worst of it
+    any = true;
+    const reach = 2 + (bare >= 0.35 ? 1 : 0) + (bare >= 0.7 ? 1 : 0) + (dam === 'burst' ? 1 : 0);
     let lost = 0;
     const R = 26, x0 = Math.round(st.x), y0 = Math.round(st.y);
     for (let dy = -R; dy <= R; dy++)
@@ -4542,7 +4570,7 @@ function heavyLand(s) {
   m = new Uint8Array(W * H);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
-      if (s.tiles[idx(x, y)] !== T.WATER) continue;
+      if (s.tiles[idx(x, y)] !== T.WATER || (s.ponds && s.ponds[idx(x, y)])) continue; // (a pond made by people adds none)
       for (let dy = -4; dy <= 4; dy++)
         for (let dx = -4; dx <= 4; dx++) {
           const xx = x + dx, yy = y + dy;
@@ -4566,7 +4594,7 @@ function tileYield(s, c, fx, i, soil, fert, fishy, farmF = 1) {
     y += 0.02 * (K > 0.5 ? Math.min(1, (s.game ? s.game[b] : K) / K) : 0);
   }
   if (t === T.GRASS || t === T.FIELD) {
-    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) * farmF + (c.techs.husbandry ? 0.008 : 0);
+    if (c.techs.farming) y += 0.03 * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fert[i] / 100) * (1 - saltAt(s, i) / 100) * fx.crop * Water.usualGrowth(s, i, c) * (c.techs.plough ? 1.25 : 1) * heavyOf(s, c, i) * farmF + (c.techs.husbandry ? 0.008 : 0);
     else y += 0.012;
   }
   if (c.techs.fishing && fishy[i]) y += 0.15 * fx.fish;
@@ -9620,10 +9648,7 @@ const ENDEMIC_MILD = 0.25; // caught young, where it lives, it kills fewer
 const cap1 = (t) => t[0].toUpperCase() + t.slice(1);
 function sanitation(s, st, c) {
   // how much dirty water and crowding there is: lower is better
-  let w = 1;
-  if (housesOf(s, st.id).some((b) => b.built && b.type === 'well' && b.settle === st.id)) w *= 0.5;
-  if (c.techs.aqueducts) w *= 0.35;
-  return w;
+  return Water.foul(s, st);
 }
 // the sicknesses a people has known (a people from before this was kept has known the spotted plague if it trades)
 const metOf = (s, c) => (c.met = c.met || (c.techs.barter ? { pox: s.tick } : {}));
@@ -14291,6 +14316,10 @@ function act(s, p, task) {
       buildBridge(s, st, task, kx);
       return true;
     }
+    case 'canal':
+    case 'dredge':
+    case 'dam':
+    case 'aqueduct':
     case 'street':
     case 'road':
     case 'wall': {
@@ -14307,11 +14336,12 @@ function act(s, p, task) {
       }
       if (!walk(s, p, task.tx, task.ty)) return false;
       task.work = (task.work || 0) + STRIDE;
-      if (task.work < (task.type === 'wall' ? 120 : task.stone ? 80 : 60) * workMul(s, kx, p)) return false;
+      if (task.work < (Water.WORK[task.type] || task.type === 'wall' ? Water.WORK[task.type] || 120 : task.stone ? 80 : 60) * workMul(s, kx, p)) return false;
       p.carry = null;
       chestPay(s, st, p, task.stone ? 3 : 1.5);
-      addKnowledge(s, 0.3, p, 'haul');
-      if (task.type === 'wall') {
+      addKnowledge(s, 0.3, p, Water.WORK[task.type] ? (task.stone ? 'build' : 'till') : 'haul');
+      if (Water.WORK[task.type]) Water.done(s, st, task);
+      else if (task.type === 'wall') {
         st.wallDone = (st.wallDone || 0) + 1;
         if (st.wallR && st.wallDone >= wallLen(st.wallR) && !st.wallTold) {
           st.wallTold = true;
@@ -14491,7 +14521,7 @@ function planHut(s, st) {
   // everyone housed: put up the next public building, close to the fire
   if (st.wood < 6) return;
   const have = new Set(housesOf(s, st.id).filter((b) => b.settle === st.id).map((b) => b.type));
-  const next = CIVIC.find((c) => !have.has(c.kind) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)) && (!c.only || c.only(s, st, kx)));
+  const next = CIVIC.find((c) => (!have.has(c.kind) || (c.kind === 'well' && Water.wantsWell(s, st))) && kx.techs[c.tech] && st.pop >= c.pop && (!c.water || nearWater(s, Math.floor(st.x), Math.floor(st.y), 10)) && (!c.only || c.only(s, st, kx)));
   if (!next) return;
   const b = placeWithAccess(s, st, () => civicSite(s, st, next.kind), (spot) => ({ id: s.nextId++, type: next.kind, style: homeStyle(kx), settle: st.id, x: spot.x, y: spot.y, wood: 0, need: civicWood(next.kind), work: 0, built: false, owner: null, ...(next.days ? { slow: next.days } : {}) }));
   if (b) clearPlot(s, b);
@@ -14815,13 +14845,13 @@ function worksLeft(s, st) {
   if (r && !st.nomad) n += r.len - r.done + (c.techs.roads ? r.len - r.paved : 0);
   const wn = wallNow(s, st, pl);
   const wl = wn ? wn.len - Math.min(wn.len, st.wallDone || 0) : 0;
-  n += wl;
+  n += wl + Water.left(s, st);
   // stone the plan still needs, so miners know to cut it
   if (c.techs.masonry) {
     let stone = 0;
     if (pl && pl.paved) for (const i of streetOrder(s, st, pl)) if (streetLevel(st, i) < 2) stone++;
     if (r && c.techs.roads) stone += r.len - r.paved;
-    stone += wl * 2;
+    stone += wl * 2 + Water.stoneLeft(st);
     if (housesOf(s, st.id).some((b) => b.slow && !b.built && b.settle === st.id)) stone += 20; // a great work eats stone
     st.stoneWant = Math.min(60, stone);
   }
@@ -14831,6 +14861,8 @@ function worksLeft(s, st) {
 function nextWork(s, st) {
   if (st.nomad || !st.pop) return null;
   const c = clanOfSt(s, st);
+  const wet = Water.work(s, st, claimed);
+  if (wet && rnd(s) < 0.6) return wet;
   const pl = planOf(s, st);
   if (pl) {
     const want = pl.paved ? 2 : 1;
@@ -15276,7 +15308,7 @@ function yieldAt(s, x, y, c) {
   if (!s.dearths) return f;
   const yr = Math.floor(s.tick / YEAR);
   f *= 0.82 + 0.36 * smooth(x / 55 + yr * 7.3, y / 55 + yr * 3.1, 91); // this year's local luck, +-18%
-  for (const d of s.dearths) if (d.until > s.tick && Math.hypot(d.x - x, d.y - y) < d.r) f *= d.f;
+  for (const d of s.dearths) if (d.until > s.tick && Math.hypot(d.x - x, d.y - y) < d.r) f *= d.f + (1 - d.f) * Water.dearthEase(s, x, y, c);
   return f;
 }
 // Now and then the harvest fails over a whole stretch of country, and fails again the next year,
@@ -15793,6 +15825,7 @@ function dailyEvents(s) {
       if (s.deer.length - herdDeer(s) < 6 + 3 * g + hunting.length * 2 && rnd(s) < (seasonOf(s) === 3 ? 0.15 : 0.7) * (st.gameShare ?? 1) * (1 + 0.15 * g)) spawnDeer(s, st);
     }
   seasonWeather(s);
+  Water.day(s);
   disasterDay(s);
   refugeeDay(s);
   banditDay(s);
@@ -16253,7 +16286,7 @@ function lanesNow(s) {
 }
 function onRoad(s, x, y) {
   const L = layoutNow(s), cx = x + 0.5, cy = y + 0.5;
-  if (inMap(x, y) && roadGrid(s, L)[idx(x, y)]) return true;
+  if (inMap(x, y) && (roadGrid(s, L)[idx(x, y)] || Water.on(s, x, y))) return true;
   if (inMap(x, y) && lanesNow(s).grid[idx(x, y)]) return true;
   for (const { st, pl } of L.plans) {
     if (Math.abs(cx - st.x) > pl.R + 3 || Math.abs(cy - st.y) > pl.R + 3) continue;
@@ -17551,7 +17584,7 @@ function step(s) {
     // blessings on the land reach only the spirit's own people's land
     const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
     const winterFruit = s.gifts && s.gifts.fertile === 'winter' && seasonOf(s) === 3 ? 0.3 : 0;
-    const spareDry = wx === 'drought' && s.weather.spare;
+    const spareDry = wx === 'drought' && s.weather.spare, watered = Water.grower(s, land);
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
       if (t === T.BUSH && s.res[i] < 5) {
@@ -17566,7 +17599,7 @@ function step(s) {
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
         const richer = sl && mine(i) ? 1 + 0.25 * sl : 1;
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * watered(i, spareDry && mine(i)) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
         if (richer > 1) didBless(s, 'soil', ((s.res[i] - before) * (1 - 1 / richer)) / 100);
         const o = land[i];
@@ -18004,7 +18037,7 @@ const TASK_LABEL = {
   sleep: 'Sleeping', eat: 'Eating', follow: 'Following mother', wander: 'Wandering', play: 'Playing', socialize: 'By the fire', court: 'Hearing a case before the judges',
   forage: 'Gathering berries', kindle: 'Fetching kindling', grind: 'Grinding grain', chop: 'Chopping wood', hunt: 'Hunting', fish: 'Fishing', till: 'Clearing a field', farm: 'Farming', hoe: 'Hoeing the crop', thresh: 'Threshing', hay: 'Making hay',
   haul: 'Carrying wood', build: 'Building', herd: 'Minding the flock', craft: 'At the forge', smelt: 'Smelting at the bloomery', spin: 'Spinning', plant: 'Planting trees', heal: 'Tending the sick and hurt', nurse: 'Nursing the sick', sew: 'Making clothes', pot: 'Firing pots', mine: 'Digging ore',
-  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
+  march: 'Walking to the next camp', drive: 'On the great hunt', raid: 'Off raiding', trade: 'Carrying goods to trade', street: 'Laying a street', canal: 'Digging a canal', dredge: 'Clearing mud from a canal', dam: 'Building a dam', aqueduct: 'Building an aqueduct', road: 'Building a road', bridge: 'Building a bridge', wall: 'Building the city wall',
 };
 // a home's size on the map: 0 a poor cottage, 1 an ordinary house, 2 a wealthy family's
 const houseTier = (w) => (w >= 70 ? 2 : w >= 15 ? 1 : 0);
@@ -18155,7 +18188,7 @@ function economyView(s, clanId) {
       .sort((a, b) => b.pop - a.pop)
       .map((t) => ({
         id: t.id, name: t.name, pop: t.pop, tier: tierOf(s, t), prosperity: t.prosperity == null ? null : t.prosperity, mood: moodOf(t.prosperity),
-        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, keeper: (() => { const k = t.keeper && byId(s, t.keeper); return k ? k.name : null; })(), fest: feasting(s, t) ? t.feastName : null, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, keeps: t.pop && t.beasts && t.herd > 0 && !t.steppe ? { n: BEAST_KINDS.map((k) => [BEASTS[k].many, Math.round(t.beasts[k] || 0)]).filter(([, n]) => n > 0), oxen: clanOfSt(s, t).techs.plough ? Math.round(oxenFor(s, t, clanOfSt(s, t)) * 100) : null, hay: fieldAge(clanOfSt(s, t)) && t.hayFed != null ? Math.round(t.hayFed * 100) : null, starved: Math.round(t.starved || 0), killed: Math.round(t.killedLast || 0), care: Math.round((t.care || 0) * 100), stolen: t.stolen || 0 } : null, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && (b.type === 'barrow' || b.type === 'mound' || b.type === 'henge') && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, justice: t.jus && t.pop >= CRIME_MIN && !t.steppe ? { thefts: Math.round(t.jus.thefts), caught: Math.round(t.jus.caught), word: orderWord(orderOf(t)), low: orderOf(t) < 40, watch: !!t.watch } : null, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, wild: t.pop ? (() => { const hs = (s.herds || []).filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < HERD_NEAR), pk = packNear(s, t.x, t.y); return hs.length || pk ? { deer: hs.filter((h) => h.k === 'deer').length, cattle: hs.filter((h) => h.k === 'aurochs').length, pack: pk ? pk.n : 0, gone: !!s.aurochsGone } : null; })() : null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, infields: t.pop ? infieldCount(s, t) : 0, farming: t.pop ? farmWord(clanOfSt(s, t)) : null, salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, guilds: crafts.guildView(s, t), uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
+        wealth: t.wealth || 0, chest: Math.round(t.chest || 0), wage: t.wage || 0, unrest: t.pop >= 12 ? Math.round(t.unrest || 0) : null, unrestWord: unrestWord(t.unrest || 0), why: (t.why || []).map((k) => GRIEF[k]), riots: t.riots || 0, stage: stageOf(s, t), feast: t.feast || 0, servants: t.servants || 0, relief: Math.round(t.poorRelief || 0), folks: t.folkMix && (t.foreign || 0) >= 0.1 ? Object.entries(t.folkMix).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, n]) => ({ name: folkName(s, +f), share: Math.round((100 * n) / Object.values(t.folkMix).reduce((x, y) => x + y, 0)) })) : null, unfree: t.unfree || 0, steppe: !!t.steppe, lord: t.holder ? { name: (byId(s, t.holder) || {}).name, defiant: !!t.defiant, free: !!t.freeLord, fields: t.estateFields || 0 } : null, faiths: t.fs && Object.keys(t.fs).length > 1 ? Object.entries(t.fs).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, x]) => ({ name: (faithById(s, +k) || {}).name, share: Math.round(x * 100) })) : null, clash: !!t.faithClash, keeper: (() => { const k = t.keeper && byId(s, t.keeper); return k ? k.name : null; })(), fest: feasting(s, t) ? t.feastName : null, salt: t.saltSrc || null, rare: Object.keys(t.lodes || {}).filter((k) => (k === 'amber' || k === 'dye') && RARE_OK[k](clanOfSt(s, t))), tradeTown: !!t.tradeTown, finery: t.finery > s.tick - DAY * 2, outlaws: (() => { const b = (s.bands || []).find((q) => Math.hypot(q.x - t.x, q.y - t.y) < 30); return b ? { men: b.men || 0, robbed: b.robbed || 0 } : null; })(), refugees: t.refugeesAt > s.tick - YEAR && t.refugees ? { n: t.refugees, from: t.refugeesFrom } : null, charcoal: Math.round(t.smelt || 0), woodFar: (t.chopD || 0) >= 18 ? Math.round(t.chopD) : 0, coldForge: (t.coldForge || 0) >= 4, struck: ['quake', 'locusts', 'storm', 'wildfire'].filter((k) => t[k] && s.tick - t[k] < YEAR).map((k) => ({ quake: 'an earthquake', locusts: 'locusts', storm: 'a great storm', wildfire: 'a wildfire' })[k]), reaping: t.reapCall > s.tick, dear: t.pop ? dearAt(s, t) : false, rebound: t.rebound > s.tick, keeps: t.pop && t.beasts && t.herd > 0 && !t.steppe ? { n: BEAST_KINDS.map((k) => [BEASTS[k].many, Math.round(t.beasts[k] || 0)]).filter(([, n]) => n > 0), oxen: clanOfSt(s, t).techs.plough ? Math.round(oxenFor(s, t, clanOfSt(s, t)) * 100) : null, hay: fieldAge(clanOfSt(s, t)) && t.hayFed != null ? Math.round(t.hayFed * 100) : null, starved: Math.round(t.starved || 0), killed: Math.round(t.killedLast || 0), care: Math.round((t.care || 0) * 100), stolen: t.stolen || 0 } : null, herds: t.pop && (t.herdIll || t.herdLoss || t.herdDead) ? { ill: t.herdIll ? HERD_ILLS[t.herdIll.k].name : null, down: t.herdLoss || t.herdIll ? Math.round((1 - herdNow(s, t)) * 100) : 0, years: t.herdLoss ? Math.max(1, Math.ceil((t.herdLoss.back - s.tick) / YEAR)) : 0, times: t.herdDead || 0, ban: !!t.herdBan } : null, wolves: t.herd > 0 ? { n: t.wolves || 0, killed: t.wolfKills || 0, bounty: !!t.bounty, thin: t.flockLoss && t.flockLoss.until > s.tick ? Math.round(t.flockLoss.f * 100) : 0 } : null, fireRules: !!t.fireRules, crossings: t.bridges || t.ferries ? { bridges: t.bridges || 0, ferries: t.ferries || 0, stone: !!(s.bridges && Object.values(s.bridges).some((b) => b.st === t.id && b.stone)) } : null, holy: t.pop ? (() => { const h = (s.holy || []).filter((q) => q.st === t.id).sort((a, b) => b.fame - a.fame)[0]; if (!h) return null; const now = h.n > 0, f = faithById(s, h.faith); return { name: h.name, kind: h.kind, fame: Math.round(h.fame), god: f ? f.god : null, n: now ? h.n : h.last ? h.last.n : 0, cured: now ? h.cured : h.last ? h.last.cured : 0, gifts: Math.round(now ? h.gifts : h.last ? h.last.gifts : 0), from: now ? h.from.length : h.last ? h.last.from || 0 : 0, now }; })() : null, sea: t.pop && (t.seaRaids || t.landing && t.landing.x >= 0 && s.seaAge) ? { raids: t.seaRaids || 0, ago: t.seaAt ? Math.floor((s.tick - t.seaAt) / YEAR) : null, watch: !!t.seaWatch, age: s.seaAge ? s.seaAge.name : null } : null, pilgrims: t.pop && (t.pilOut || t.pilLast) ? { n: (t.pilOut || t.pilLast).n, to: (t.pilOut || t.pilLast).to, now: !!t.pilOut } : null, monuments: t.pop && (t.barrow || t.henge) ? s.buildings.filter((b) => b.built && (b.type === 'barrow' || b.type === 'mound' || b.type === 'henge') && (b.settle === t.id || (b.type !== 'henge' && Math.hypot(b.x - t.x, b.y - t.y) < 12))).map((b) => ({ kind: b.type, who: b.who || null, gather: b.type === 'henge' && clanOfSt(s, t).gatherAt > s.tick })).slice(0, 4) : null, burned: t.burned || 0, burning: !!t.blaze, justice: t.jus && t.pop >= CRIME_MIN && !t.steppe ? { thefts: Math.round(t.jus.thefts), caught: Math.round(t.jus.caught), word: orderWord(orderOf(t)), low: orderOf(t) < 40, watch: !!t.watch } : null, feuds: (s.feuds || []).filter((f) => f.at === t.id).map((f) => ({ a: f.aName, b: f.bName, n: f.n })), custom: t.pop ? customOf(clanOfSt(s, t)) : null, readers: t.pop && clanOfSt(s, t).techs.writing ? (() => { const g = s.people.filter((p) => p.settle === t.id && ageYears(s, p) >= 12); return g.length ? Math.round((100 * g.filter((p) => p.reads).length) / g.length) : 0; })() : null, shed: (() => { const now = (t.reaped || 0) + (t.shed || 0), last = (t.reapedLast || 0) + (t.shedLast || 0); return now >= 40 ? Math.round((100 * (t.shed || 0)) / now) : last >= 40 ? Math.round((100 * (t.shedLast || 0)) / last) : 0; })(), cheap: t.pp && t.pp < 0.9 ? Math.round((1 - t.pp) * 100) : 0, kinHelp: t.favour || 0, ration: t.ration || 0, lent: t.lent || 0, alms: Math.round(t.alms || 0), pubPay: Math.round(t.pubPay || 0), rent: t.landShared ? t.rent || 0 : null, tenancy: t.landShared ? t.tenancy ?? null : null, market: marketOf(s, t), takings: r1(t.takings), land: t.cap || 0, game: t.gameShare ?? null, wild: t.pop ? (() => { const hs = (s.herds || []).filter((h) => Math.hypot(h.x - t.x, h.y - t.y) < HERD_NEAR), pk = packNear(s, t.x, t.y); return hs.length || pk ? { deer: hs.filter((h) => h.k === 'deer').length, cattle: hs.filter((h) => h.k === 'aurochs').length, pack: pk ? pk.n : 0, gone: !!s.aurochsGone } : null; })() : null, mines: Object.keys(t.lodes || {}).filter((k) => (k === 'copper' && clanOfSt(s, t).techs.copper) || (k === 'tin' && clanOfSt(s, t).techs.bronze) || (k === 'iron' && clanOfSt(s, t).techs.iron)), bronze: t.tinWant ? !!t.bronzeOk : null, endemic: Object.keys(t.endemic || {}).map((k) => ({ name: DISEASES[k].name, dead: (t.endemicDead || {})[k] || 0 })), soilLost: t.soilLost || 0, infields: t.pop ? infieldCount(s, t) : 0, farming: t.pop ? farmWord(clanOfSt(s, t)) : null, water: Water.tell(s, t, landOwner(s)), salty: t.salty || 0, saltLost: t.saltLost || 0, barley: !!t.barley, woods: t.woods ?? null, floods: t.floods || 0, mended: t.mended || 0, fellOld: t.fellOld || 0, guild: !!t.guild, guilds: crafts.guildView(s, t), uni: !!t.uni, monk: !!t.monk, gateAlms: Math.round(t.gateAlms || 0), castle: !!t.castle, cathedral: t.cathedral ? 100 : (() => { const b = s.buildings.find((q) => q.settle === t.id && q.type === 'cathedral' && !q.built); return b ? Math.round(100 * Math.min(1, b.work / (b.slow || 48))) : null; })(), drawn: t.drawn || 0, foul: t.pop ? Math.round((urbanOf(s, t) - 1) * 100) : 0, summer: t.pop && t.summer ? { far: Math.round(Math.hypot(t.summer.x - t.x, t.summer.y - t.y)), up: !!summerOn(s, t) } : null, kin: Object.entries(t.ties || {}).filter(([, v]) => v >= 1).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => (s.settlements[k - 1] || {}).name).filter(Boolean), fishLow: !!t.fishLow, crowd: t.cap ? Math.round(crowdOf(s, t) * 100) : 0, cap: Math.round(storeCap(s, t)), rot: Math.round(t.rotDay || 0), granary: !!t.granary, grain: Math.round(Math.min(t.food, t.grain || 0)), arms: t.armsWant ? { have: Math.round(t.arms || 0), want: t.armsWant, made: t.armsMadeDay || 0 } : null, metal: t.smeltedDay || t.metal >= 1 ? { n: Math.round(t.metal || 0), made: t.smeltedDay || 0 } : null, cloth: clanOfSt(s, t).techs.weaving ? { fibre: Math.round(t.fibre || 0), yarn: Math.round(t.yarn || 0), spun: t.spunDay || 0, woven: t.wovenDay || 0 } : null, ground: t.groundDay || 0, milled: t.milled ? { n: t.milledDay || 0, at: t.milled === t.id ? null : (s.settlements[t.milled - 1] || {}).name } : null, ale: t.aleDay >= 0.05, diet: t.diet ? Object.entries(t.diet).filter(([, v]) => v >= 0.03).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ k, n: Math.round(v * 100) })) : null, poorDiet: !!t.poorDiet, made: r1(t.made), use: r1(t.use), imp: r1(t.imp), exp: r1(t.exp), short: t.short || [],
         stock: Object.fromEntries(GOODS.map((g) => [g, Math.floor(t[g] || 0)])),
         price: Object.fromEntries(GOODS.map((g) => [g, +(priceOf(t, g) / BASE_PRICE[g]).toFixed(2)])),
         traders: s.people.filter((p) => p.settle === t.id && p.job === 'trader').length, trips: t.trips || 0,
@@ -18434,7 +18467,7 @@ function snapshot(s) {
     food: ownPlaces.reduce((n, t) => n + t.food, 0), wood: ownPlaces.reduce((n, t) => n + t.wood, 0), knowledge: s.knowledge, faith: s.faith, faithRate: s.faithRate || 0,
     places: ownPlaces.filter((t) => t.pop).length,
     others: s.peopled ? { peoples: live.filter((c) => !isMine(c)).length, people: s.people.length - mineN } : null,
-    settlements: s.settlements.map((t) => ({ gale: t.storm && s.tick - t.storm < DAY * 0.6 ? 1 : 0, id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null })),
+    settlements: s.settlements.map((t) => ({ gale: t.storm && s.tick - t.storm < DAY * 0.6 ? 1 : 0, id: t.id, name: t.name, x: t.x, y: t.y, pop: t.pop, peak: t.peak, tier: t.pop ? tierOf(s, t) : 'ruins', plan: t.pop ? planOf(s, t) : null, clan: t.clan, parent: t.parent, food: Math.floor(t.food), fire: !!clanOfSt(s, t).techs.fire, roads: !!clanOfSt(s, t).techs.roads, style: homeStyle(clanOfSt(s, t)), nomad: !!t.nomad, song: Culture.tonight(s, t), steppe: !!t.steppe, clamp: t.pop && t.clamp ? t.clamp : null, trail: t.nomad ? t.trail || [] : null, herd: Math.min(60, t.herd || 0), beasts: t.beasts ? BEAST_KINDS.map((k) => Math.round(t.beasts[k] || 0)) : null, herdIll: t.pop && t.herdIll ? { k: t.herdIll.k, p: +Math.min(1, (s.tick - t.herdIll.at) / Math.max(1, t.herdIll.until - t.herdIll.at)).toFixed(2), f: t.herdIll.f } : null, needFire: t.pop && t.needFire > s.tick, pasture: (t.pop && grazeAt(s, t)) || t.pasture || null, shieling: t.pop && summerOn(s, t) ? [t.summer.x, t.summer.y] : null, prosperity: t.prosperity == null ? null : t.prosperity, sick: t.pop && t.outbreak ? DISEASES[t.outbreak.k].name : null, raided: !!(t.pop && t.raided && s.tick - t.raided < DAY), built: t.pop && t.streets ? Object.entries(t.streets).map(([i, v]) => +i * 4 + v) : [], wall: t.pop && t.wallR && (t.wallDone || t.oldWall) ? { r: t.wallR, f: Math.min(1, (t.wallDone || 0) / wallLen(t.wallR)), old: t.oldWall || 0 } : null, road: roadView(s, t), oldRoad: oldRoadView(t), seat: t.pop ? seats[t.id] || null : null, stalls: t.pop && !t.nomad && stageOf(s, t) === 3 && t.pop >= 15 ? Math.min(8, 2 + Math.floor(t.pop / 15)) : 0, conquered: t.conquered && s.tick - t.conquered.at < DAY * 2 ? t.conquered.by : null, woe: t.pop ? woeView(s, t) : null, water: Water.view(s, t) })),
     // raids under way: from, to, fighting, kind (0 war band, 1 army, 2 siege), where the men are now (their middle), how many, whose
     raids: (() => {
       const live = (s.raids || []).filter((r) => !r.done);
@@ -18614,6 +18647,14 @@ const withWorld = (f) => function (s, ...rest) {
   if (s && typeof s === 'object' && Array.isArray(s.tiles)) useWorld(s);
   return f.call(this, s, ...rest);
 };
+// wells, canals, dams and aqueducts
+const Water = require('./water')({
+  T, DAY, YEAR, hash, rnd, log, histMark, setTile, clanOfSt, landOwner, lieOf, inTown, planOf, waterMoved, weatherNow, wxFor, isMine, onRoad,
+  size: () => [W, H],
+  lodeTiles: (s) => new Set(lodeView(s).map(([x, y]) => idx(x, y))),
+  freshNear: (s, st, r) => { const sea = lieOf(s).sea; for (let y = Math.floor(st.y) - r; y <= st.y + r; y++) for (let x = Math.floor(st.x) - r; x <= st.x + r; x++) if (inMap(x, y) && s.tiles[idx(x, y)] === T.WATER && !sea[idx(x, y)]) return true; return false; },
+  tension: (s, a, b, n) => { const k = relKey(a, b), r = (s.rel[k] = s.rel[k] || { t: 0, truce: 0, raids: 0, taken: 0 }); r.t = Math.min(1, (r.t || 0) + n); },
+});
 // songs, art and monuments live in a file of their own
 const Culture = require('./culture')({
   DAY, YEAR, hash, log, histMark, livingClans, isMine, byId, clanOfSt, seatOf, ageYears, folkOf, folkOfClan, fullName, lifeAdd, civicSite, clearPlot, nearestTile, slopeOf, canHunt,
@@ -18695,6 +18736,8 @@ const api = {
   cultureView: (s, id) => Culture.view(s, id),
   _culture: Culture,
   _youth: youth,
+  _water: Water,
+  _lieOf: (s) => lieOf(s),
   _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
 };
 for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);

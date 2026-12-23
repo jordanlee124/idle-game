@@ -324,6 +324,13 @@ const Economy = (() => {
       if (t.infields || t.farming) top.appendChild(el('span', 'muted', [t.infields ? `${t.infields} infield${t.infields > 1 ? 's' : ''} mucked from the byres` : '', t.farming ? `fields in ${t.farming}` : ''].filter(Boolean).join(' · ')));
       if (t.soilLost >= 10) top.appendChild(el('span', t.soilLost >= 30 ? 'e-short' : 'muted', `${t.soilLost}% of its fields' soil washed away`));
       if (t.salty >= 10 || t.saltLost) top.appendChild(el('span', t.salty >= 30 || t.saltLost >= 5 ? 'e-short' : 'muted', `salt in its fields ${t.salty}%${t.barley ? ' · sows barley' : ''}${t.saltLost ? ` · ${t.saltLost} field${t.saltLost > 1 ? 's' : ''} given up to salt` : ''}`));
+      const wa = t.water;
+      if (wa) {
+        const say = [wa.fields ? `${wa.wet} of ${wa.fields} fields watered` : '', wa.canal ? `${wa.canal * 15} paces of ditches${wa.silt >= 60 ? ', choked with mud' : ''}` : '', wa.dam === 'up' ? 'a dam' : wa.dam === 'work' ? 'building a dam' : wa.dam === 'broke' ? 'its dam burst' : '', wa.aqua ? 'an aqueduct' : '', wa.wells ? `${wa.wells} well${wa.wells > 1 ? 's' : ''}` : ''].filter(Boolean);
+        if (say.length) top.appendChild(el('span', 'muted', say.join(' · ')));
+        if (wa.dry) top.appendChild(el('span', 'e-short', 'its wells have run dry'));
+        else if (wa.low) top.appendChild(el('span', 'e-short', 'the river is too low to fill its ditches'));
+      }
       const fl = t.floods ? `flooded ${t.floods} time${t.floods > 1 ? 's' : ''}` : '';
       if (t.woods != null && t.woods < 60) top.appendChild(el('span', t.woods <= 30 ? 'e-short' : 'muted', `${100 - t.woods}% of the woods around it cut${fl ? ` · ${fl}` : ''}`));
       else if (fl) top.appendChild(el('span', 'muted', fl));
@@ -413,7 +420,7 @@ const Economy = (() => {
     }
     s.appendChild(list);
     s.appendChild(el('p', 'muted small-text', 'The harvest comes in as grain, which keeps for years in a dry granary but must be ground before it is eaten: hours at the quern every day in every household, mostly women\'s work, until a water- or windmill nearby grinds it for them. Grain boiled whole when nothing is ground feeds less. Meat, fish, berries and milk rot within days. Ale is brewed from a little grain every day where there are ovens. A place living almost on grain alone raises smaller, sicklier children.'));
-    s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
+    s.appendChild(el('p', 'muted small-text', 'The land wears out. Fields lose soil on bare slopes. Ditches dug from the rivers and lakes water the fields along them, so they grow faster and live through droughts, as long as the river holds enough and the ditches are cleared of mud every year; a dam keeps the spring flood for the summer. Irrigated fields on flat land by the water slowly gather salt, which lowers the harvest: farmers turn to barley, which bears salt better, and give up fields that turn white until the salt washes out, which takes generations. Where the woods around a place are cut, the rain runs straight off the hills and the rivers flood more often, washing out crops and now and then sweeping away houses by the water; floodwater also leaves fresh silt and washes salt out of the fields.'));
     box.appendChild(s);
   }
 

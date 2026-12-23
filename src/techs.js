@@ -87,7 +87,7 @@ const TECHS = [
   { id: 'medicine', learnBy: ['forage', 'socialize'], spark: 'boiled willow bark and the fever broke.', era: 2, name: 'Medicine', cost: 600, req: ['herbalism', 'pottery'], need: 'health',
     desc: 'Remedies brewed and stored for the sick. Illness kills far fewer.', fx: { death: 0.7, heal: 1.4 } },
   { id: 'irrigation', learnBy: ['farm', 'till'], spark: 'dug a ditch from the stream and watched the field turn green.', era: 2, name: 'Irrigation', cost: 680, req: ['farming', 'digging'], need: 'food',
-    desc: 'Ditches carry water to the fields. Crops grow faster and need fewer hands.', fx: { crop: 1.3, fieldsPer: 0.8 } },
+    desc: 'Ditches dug from rivers and lakes carry water to the fields along them. Watered crops grow far faster than those that wait for rain, and live through a drought, but water only runs downhill, a river holds only so much, and the ditches must be cleared of mud every year.', fx: { fieldsPer: 0.8 } },
 
   // ---- Era 3: Bronze ----
   { id: 'kiln', learnBy: ['build'], spark: 'walled in a fire and it burned hotter than any before.', era: 3, name: 'Kilns', cost: 800, req: ['pottery', 'mudbrick'], need: 'craft',
@@ -114,6 +114,8 @@ const TECHS = [
     desc: 'Signs pressed into clay. Knowledge is no longer lost when the old die.', fx: { know: 1.5 } },
   { id: 'masonry', learnBy: ['build'], spark: 'cut stones square so they sat on one another without mortar.', era: 3, name: 'Masonry', cost: 2000, req: ['mining', 'mudbrick'], need: 'home',
     desc: 'Cut-stone houses. Each holds a large family, and towns grow tall.', fx: { hutCap: 2, split: 6 } },
+  { id: 'dams', learnBy: ['till', 'build'], spark: 'watched beavers stop a stream with mud and sticks, and thought of the dry months.', era: 3, name: 'Dams and ponds', cost: 2100, req: ['irrigation', 'masonry'], need: 'food',
+    desc: 'A bank of earth and stone across a small river holds the spring flood back for the summer. The pond behind it keeps the ditches running in a drought, lifts the water to higher fields and holds fish. A great flood may burst it.' },
   { id: 'roads', learnBy: ['haul'], spark: 'laid flat stones in the mud where the carts always got stuck.', era: 3, name: 'Roads', cost: 2300, req: ['wheel', 'masonry'], need: 'craft',
     desc: 'Packed and paved paths. Everyone walks faster.', fx: { walk: 1.15 } },
   { id: 'temples', learnBy: ['build', 'socialize'], spark: 'built a house for the spirit, finer than their own.', era: 3, name: 'Temples', cost: 2500, req: ['masonry', 'burial'], need: 'spirit',
@@ -139,7 +141,7 @@ const TECHS = [
   { id: 'coinage', learnBy: ['haul'], spark: 'stamped a mark onto lumps of bronze so all would trust their weight.', era: 4, name: 'Coinage', cost: 6000, req: ['bronze', 'writing', 'barter'], need: 'home',
     desc: 'Stamped metal for trade. Markets grow and towns get larger.', fx: { split: 8 } },
   { id: 'aqueducts', learnBy: ['build', 'farm'], spark: 'carried a stream across the valley in a stone channel.', era: 4, name: 'Aqueducts', cost: 7500, req: ['masonry', 'mathematics', 'irrigation'], need: 'health',
-    desc: 'Clean water carried in stone channels. Healthier people and greener fields.', fx: { death: 0.8, crop: 1.15 } },
+    desc: 'Clean water carried into the towns in stone channels, from far enough upstream that nobody has fouled it. A town with one no longer drinks from its ditches, and far fewer die of the flux.', fx: { death: 0.8 } },
   { id: 'watermill', learnBy: ['farm', 'build'], spark: 'set a paddle wheel in the river and tied it to the millstone.', era: 4, name: 'Watermills', cost: 8000, req: ['wheel', 'masonry', 'grinding'], need: 'food',
     desc: 'The river turns the millstone and grinds a whole town\'s grain, with nobody at the quern. The hours every household spent grinding go to other work.' },
   { id: 'schools', learnBy: ['socialize'], spark: 'gathered children each morning to teach them their letters.', era: 4, name: 'Schools', cost: 9000, req: ['writing', 'mathematics'], need: 'mind',
