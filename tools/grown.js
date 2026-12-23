@@ -5,7 +5,10 @@
 // Prints one line of JSON per world.
 const path = require('path'), fs = require('fs');
 const [src, grow, years, basePath, headPath] = process.argv.slice(2);
-const sims = { base: require(path.resolve(basePath)), head: require(path.resolve(headPath || path.join(__dirname, '../src/sim'))) };
+const sims = { base: require(path.resolve(basePath)) };
+// HEAD = settings for the head version only, joined by + (HEAD=AGE_CAP=9,9,9,9,9,9+MAX_PLACES=60)
+for (const kv of (process.env.HEAD || '').split('+').filter(Boolean)) process.env[kv.slice(0, kv.indexOf('='))] = kv.slice(kv.indexOf('=') + 1);
+sims.head = require(path.resolve(headPath || path.join(__dirname, '../src/sim')));
 const G = sims.base, YEAR = G.YEAR, DAY = 480;
 let save;
 if (/\.json$|\.save$/.test(src)) save = fs.readFileSync(src, 'utf8');
@@ -62,7 +65,7 @@ function live(S) {
   const pops = places.map((t) => t.pop).sort((a, b) => b - a);
   return {
     start, end: s.people.length, mean: +(sum.people / sum.days).toFixed(1), own: s.people.filter(own).length, died, born,
-    places: places.length, peoples: new Set(places.map((t) => t.clan)).size, top: pops.slice(0, 3), over50: pops.filter((n) => n >= 50).length, biggest: +(sum.biggest / sum.days).toFixed(1),
+    places: places.length, peoples: new Set(places.map((t) => t.clan)).size, top: pops.slice(0, 3), over100: pops.filter((n) => n >= 100).length, over50: pops.filter((n) => n >= 50).length, biggest: +(sum.biggest / sum.days).toFixed(1),
     duesDay: +(sum.dues / sum.days).toFixed(1), lost: +((sum.sent - sum.dues) / sum.days).toFixed(1), payers: +(sum.payers / sum.days).toFixed(1),
     kind: kind.map((k) => ({ people: +(k.pd / sum.days).toFixed(1), hungry: k.pd ? +((100 * k.hungry) / k.pd).toFixed(2) : 0, food: k.pd ? +(k.food / k.pd).toFixed(2) : 0, unrest: k.pd ? +(k.unrest / k.pd).toFixed(1) : 0, starved: k.starved })),
     riots: s.settlements.reduce((n, t) => n + (t.riots || 0), 0), byYear, ms: +((Date.now() - t0) / (s.tick - k0)).toFixed(2),
