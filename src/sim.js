@@ -2283,7 +2283,7 @@ function foodTarget(s, p, only) {
   if (kx.techs.farming && landBy && landBy.size && (landBy.has(p.id) || landBy.has(p.partner))) {
     for (const o of [p.id, p.partner]) {
       for (const i of (o && landBy.get(o)) || []) {
-        if (s.tiles[i] !== T.FIELD || !(s.res[i] >= 100 || s.res[i] === 0) || claimed.has(i)) continue;
+        if (s.tiles[i] !== T.FIELD || !fieldWork(s, i) || claimed.has(i)) continue;
         const x = i % W, y = (i / W) | 0, d = Math.hypot(x + 0.5 - p.x, y + 0.5 - p.y);
         if (d > 20 || (reach !== null && regionAt(s, x + 0.5, y + 0.5) !== reach)) continue;
         const sc = d * 0.3 * mul('farm');
@@ -2297,7 +2297,7 @@ function foodTarget(s, p, only) {
   const st = stOf(s, p);
   const berryW = livesByFields(kx, st) && st.food >= st.pop * 10 && !((p.wealth || 0) < 2 && marketOf(s, st)) ? BERRY_W : 1;
   const searches = only ? [] : [{ type: 'forage', w: berryW, r: berryW > 1 ? BERRY_R : 30, blk: fb.bush, ok: (i) => s.tiles[i] === T.BUSH && s.res[i] > 0 && !claimed.has(i) }];
-  if (kx.techs.farming) searches.push({ type: 'farm', w: 0.5, r: 20, blk: fb.field, ok: (i) => s.tiles[i] === T.FIELD && (s.res[i] >= 100 || s.res[i] === 0) && !claimed.has(i) });
+  if (kx.techs.farming) searches.push({ type: 'farm', w: 0.5, r: 20, blk: fb.field, ok: (i) => s.tiles[i] === T.FIELD && fieldWork(s, i) && !claimed.has(i) });
   // a shore where the water in front still has fish
   if (kx.techs.fishing && !only) searches.push({ type: 'fish', w: 0.9, r: 30, blk: fb.shore, ok: (i) => fb.fishy[i] === 1 && !claimed.has(i) });
   for (const q of searches) q.w *= mul(q.type);
@@ -10595,6 +10595,26 @@ function weedNear(s, st, p, r) {
   }
   return best;
 }
+// The farming year. Seed goes into the ground in spring, or in autumn once the harvest is in: corn sown in
+// autumn comes up before the snow, lies still through the winter and goes on in spring. Whenever it was sown
+// and however good the land, corn turns gold only when the sun has done its work, from the middle of summer
+// to early autumn, the fields of a place one block after another. So a field gives one harvest a year; what
+// is not ripe by the end of autumn stands over to the next summer.
+const RIPE_FROM = 1.35, RIPE_SPREAD = 0.7; // seasons into the year (0 = first day of spring)
+// Good soil, dung and skill once meant more crops in a year; now they mean a thicker one. How much corn would grow
+// here in a year of fair weather, counted in crops: what is over one goes into the ear, up to THICK_MAX.
+const YEAR_GROWTH = (0.8 * (GROW[0] + GROW[1] + GROW[2]) * DAY) / 1000, THICK_MAX = 2.5;
+const thickness = (s, kx, i) => {
+  const rich = isMine(kx) ? 1 + 0.25 * lvl(s, 'soil') : 1;
+  return Math.max(1, Math.min(THICK_MAX, YEAR_GROWTH * fxOf(kx).crop * rich * (0.4 + 1.2 * soilLeft(s, soilOf(s), i)) * (0.35 + (0.65 * fertOf(s)[i]) / 100)));
+};
+const yearAt = (s) => (s.tick % YEAR) / DAY;
+const canSow = (s) => seasonOf(s) === 0 || seasonOf(s) === 2;
+const blockHash = (i) => hash((((i / W) | 0) >> 2) * 4099 + ((i % W) >> 2), 17, 5);
+// how far a crop can come by now: it stands green, or just on the turn, until its time
+const ripensNow = (s, i, y) => y < 3 && y >= RIPE_FROM + RIPE_SPREAD * blockHash(i);
+// whether there is work in a field for the sower or the reaper
+const fieldWork = (s, i) => s.res[i] >= 100 || (s.res[i] === 0 && canSow(s));
 const reapW = new WeakMap(); // the ripe fields of each place, rebuilt with every growth step
 function ripeFields(s, st) {
   let c = reapW.get(s);
@@ -13740,7 +13760,7 @@ function act(s, p, task) {
       if (s.tiles[task.i] !== T.GRASS) return true;
       task.work = (task.work || 0) + STRIDE;
       if (task.work < 20 * workMul(s, kx, p) * fxOf(kx).till * (1 + 0.8 * (1 - oxenFor(s, st, kx)))) return false; // too few oxen to pull the plough
-      setTile(s, task.i, T.FIELD, 1);
+      setTile(s, task.i, T.FIELD, canSow(s) ? 1 : 0); // broken out of season it lies bare until the sowing
       delete hoedOf(s)[task.i];
       st.fields++;
       // where there is a market, ground nobody owned belongs to the household that broke it
@@ -13768,7 +13788,7 @@ function act(s, p, task) {
         if (s.res[task.i] >= 100) {
           const f = fertOf(s);
           const heavy = gifted(s, kx, 'soil', 'heavy');
-          const full = (1 - 0.12 * (1 - oxenFor(s, st, kx))) * fxOf(kx).harvest * (heavy ? 1.15 : 1) * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
+          const full = thickness(s, kx, task.i) * (1 - 0.12 * (1 - oxenFor(s, st, kx))) * fxOf(kx).harvest * (heavy ? 1.15 : 1) * (0.5 + 0.5 * f[task.i] / 100) * yieldAt(s, task.tx, task.ty, kx) * saltYield(s, st, task.i) * heavyOf(s, kx, task.i) * farmMul(kx) * infieldMul(s, kx, st, task.i % W, Math.floor(task.i / W)), left = ripeLeft(s.res[task.i]);
           const hoed = hoedOf(s), weeds = WEEDS[Math.min(2, hoed[task.i] || 0)]; // a crop nobody hoed shares the field with weeds
           delete hoed[task.i];
           p.carry = { kind: 'food', n: full * left * weeds, field: task.i };
@@ -17443,6 +17463,7 @@ function step(s) {
     // blessings on the land reach only the spirit's own people's land
     const mine = mineLand(s, land), fl = lvl(s, 'fertile'), sl = lvl(s, 'soil'), wl = lvl(s, 'waters');
     const winterFruit = s.gifts && s.gifts.fertile === 'winter' && seasonOf(s) === 3 ? 0.3 : 0;
+    const now = yearAt(s), sowing = canSow(s);
     const spareDry = wx === 'drought' && s.weather.spare;
     for (let i = 0; i < s.tiles.length; i++) {
       const t = s.tiles[i];
@@ -17458,7 +17479,7 @@ function step(s) {
       } else if (t === T.FIELD && s.res[i] > 0 && s.res[i] < 100) {
         const before = s.res[i];
         const richer = sl && mine(i) ? 1 + 0.25 * sl : 1;
-        s.res[i] = Math.min(100, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
+        s.res[i] = Math.min(ripensNow(s, i, now) ? 100 : 99, s.res[i] + 0.8 * K * (spareDry && mine(i) ? rain * 4 : rain) * richer * own.fx(i).crop * (0.4 + 1.2 * soilLeft(s, soil, i)) * (0.35 + 0.65 * fertOf(s)[i] / 100));
         if (Math.floor(before / 25) !== Math.floor(s.res[i] / 25)) s.dirty.push(i);
         if (richer > 1) didBless(s, 'soil', ((s.res[i] - before) * (1 - 1 / richer)) / 100);
         const o = land[i];
@@ -17468,7 +17489,7 @@ function step(s) {
           a.push(i);
         }
       } else if (t === T.FIELD && s.res[i] === 0) {
-        const o = land[i];
+        const o = sowing && land[i];
         if (o) sowBy.set(o, (sowBy.get(o) || 0) + 1);
       } else if (t === T.FIELD && s.res[i] >= 100) {
         // ripe grain left standing spoils, and the place it belongs to needs hands to cut it
@@ -18541,6 +18562,8 @@ const api = {
   cultureView: (s, id) => Culture.view(s, id),
   _culture: Culture,
   _wayFit: (s, c, id) => wayFit(s, c, BY_ID[id]),
+  _canSow: canSow,
+  _thickness: (s, i) => thickness(s, s.clans[0], i),
 };
 for (const k of Object.keys(api)) if (typeof api[k] === 'function') api[k] = withWorld(api[k]);
 // the size of the world last worked on
