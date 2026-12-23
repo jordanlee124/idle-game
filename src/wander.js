@@ -74,7 +74,7 @@ module.exports = (sim) => {
     st.walked = (st.walked || 0) + d;
     // those who died at the camp they are leaving stay behind
     const left = (st.graves || []).filter((g) => g.tick > (st.lastMove || 0));
-    delete st.graves;
+    st.graves = undefined;
     const mark = left.length ? { grave: left[0].name } : {};
     if (isMine(c)) {
       const stayed = Math.max(1, Math.round((s.tick - (st.lastMove || 0)) / DAY));
@@ -124,11 +124,11 @@ module.exports = (sim) => {
   }
   function huntTick(s, st) {
     const H = st.hunt, h = (s.herds || []).find((q) => q.id === H.herd), t = tod(s);
-    if (!h || t > 0.6 || s.tick - H.at >= DAY) return void delete st.hunt;
+    if (!h || t > 0.6 || s.tick - H.at >= DAY) return void (st.hunt = undefined);
     const men = s.people.filter((p) => H.party.includes(p.id) && p.task && p.task.type === 'drive');
     const up = men.filter((p) => Math.hypot(p.x - h.x, p.y - h.y) < HUNT_RING + 1.6);
     if (up.length < HUNT_MIN || (up.length < men.length && t < HUNT_STRIKE)) return;
-    delete st.hunt;
+    st.hunt = undefined;
     const bull = h.k === 'aurochs', c = clanOfSt(s, st);
     const kills = Math.max(0, Math.min(bull ? 2 : 4, Math.floor(h.n / 3), Math.floor(up.length * (0.25 + rnd(s) * 0.45))));
     // the animals break out through the ring, and now and then through a man
@@ -183,7 +183,7 @@ module.exports = (sim) => {
   }
   function meetTick(s, st) {
     const M = st.meet;
-    if (s.tick >= M.until) return void delete st.meet;
+    if (s.tick >= M.until) return void (st.meet = undefined);
     if (!M.host || M.done || tod(s) < nightStart - 0.03) return;
     M.done = true;
     const o = s.settlements[M.with - 1], ca = clanOfSt(s, st), cb = clanOfSt(s, o);
@@ -246,7 +246,7 @@ module.exports = (sim) => {
     for (const st of s.settlements) {
       if (st.hunt) huntTick(s, st);
       if (st.meet) meetTick(s, st);
-      if (st.march && (tod(s) > MARCH_LAST || s.tick - st.march.at >= DAY)) delete st.march;
+      if (st.march && (tod(s) > MARCH_LAST || s.tick - st.march.at >= DAY)) st.march = undefined;
     }
   }
   // what the band is doing together right now, for one of its people (null: their own business)
