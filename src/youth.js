@@ -460,7 +460,7 @@ class Youth {
       minded: kids.filter((p) => p.minder && byId(s, p.minder)).length, sibs: kids.filter((p) => { const q = p.minder && byId(s, p.minder); return q && ageYears(s, q) < 13; }).length,
       ready: near.length >= 3 ? Math.round((100 * near.filter((p) => top(p) >= 8).length) / near.length) : null,
       thin: kids.filter((p) => p.thin > 2).length,
-      tellers: all.filter((p) => ids.has(p.id)).sort((a, b) => (b.told || 0) - (a.told || 0)).slice(0, 5).map((p) => ({ name: p.name, age: Math.floor(ageYears(s, p)), place: stOf(s, p).name, kids: all.filter((k) => (k.tales || []).some((e) => e[0] === p.id && e[1] >= 3)).length, told: Math.round(100 * this.handed(p)) })),
+      tellers: all.filter((p) => ids.has(p.id)).sort((a, b) => (b.told || 0) - (a.told || 0)).slice(0, 5).map((p) => ({ name: p.name, age: Math.floor(ageYears(s, p)), place: stOf(s, p).name, kids: all.filter((k) => (k.tales || []).some((e) => e[0] === p.id)).length, told: Math.round(100 * this.handed(p)) })),
     };
   }
 }
