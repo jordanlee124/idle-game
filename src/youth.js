@@ -3,17 +3,19 @@
 //
 // The smallest stay with their mother. From three to five they are left at home with a grandmother, or
 // with a sister or brother hardly older than themselves. From six they go out with the parent whose
-// work will be theirs, to watch and to help, and every hour of it teaches them (p.taught = {trade:
+// work will be theirs, to watch and to help, and every hour of it teaches them (p.grow.taught = {trade:
 // skill}): at sixteen they take up that trade already knowing part of it. A child with no one to teach
 // them starts with nothing. The rest of the day they play together, and the games are those of their
 // world: little bows among hunters, markets among traders, snowballs in winter.
 //
 // At dusk the old people who know the most tell the children the tales. What they have told
-// (p.told) is not lost when they die; what nobody sat and listened to is. Where there is a school the
+// (p.grow.told) is not lost when they die; what nobody sat and listened to is. Where there is a school the
 // children of families who can spare them have lessons in the mornings, in autumn and winter.
 //
-// A child who goes hungry for long grows up small (p.thin), and tires sooner all their life. In the
+// A child who goes hungry for long grows up small (p.grow.thin), and tires sooner all their life. In the
 // spring those who have turned fifteen come of age together, after the custom of their people.
+//
+// Everything a childhood leaves behind is kept in one place, p.grow.
 //
 // Chances here come from this file's own dice (a hash of the person and the day), not the world's.
 const TEACH = process.env.YOUTH_TEACH !== '0'; // 0: nothing learnt in childhood counts (growth checks)
@@ -63,10 +65,10 @@ class Youth {
     const { YEAR, DAY, ageYears, isAbed, graves } = this.K;
     const at = new Map(), old = new Map();
     // yesterday evening: who sat and listened, if the old one came home to tell
-    for (const p of s.people) if (p.taleWith) {
-      const q = this.K.byId(s, p.taleWith);
-      p.taleWith = undefined;
-      if (q && q.taleDay > s.tick - DAY) this.heard(s, p, q);
+    for (const p of s.people) if (p.grow.taleWith) {
+      const q = this.K.byId(s, p.grow.taleWith);
+      p.grow.taleWith = undefined;
+      if (q && q.grow.taleDay > s.tick - DAY) this.heard(s, p, q);
     }
     for (const p of s.people) {
       const a = ageYears(s, p);
@@ -74,8 +76,8 @@ class Youth {
       else if (a >= 48 && !p.outlaw && !p.unfree && !isAbed(p)) (old.get(p.settle) || old.set(p.settle, []).get(p.settle)).push(p);
       if (a >= 1 && a < 14) {
         // short rations while they are growing; good years make up for some of it
-        if (p.lean > s.tick - DAY) p.thin = Math.min(THIN_MAX * 2, (p.thin || 0) + 1);
-        else if (p.thin) p.thin = Math.max(0, p.thin - 0.25) || undefined;
+        if (p.lean > s.tick - DAY) p.grow.thin = Math.min(THIN_MAX * 2, (p.grow.thin || 0) + 1);
+        else if (p.grow.thin) p.grow.thin = Math.max(0, p.grow.thin - 0.25) || undefined;
       }
     }
     const schools = new Map();
@@ -92,7 +94,7 @@ class Youth {
       for (const p of kids) this.childDay(s, st, p, ageYears(s, p), kids);
     }
     // an old teller has died: the children who listened still know the tales
-    for (const g of graves.values()) if (g.at > s.tick - DAY && !g.gone && g.p.told >= 15) this.tellerGone(s, g);
+    for (const g of graves.values()) if (g.at > s.tick - DAY && !g.gone && g.p.grow.told >= 15) this.tellerGone(s, g);
     if (s.tick % YEAR === DAY || !s.youthOn) this.comeOfAge(s, !s.youthOn);
     s.youthOn = 1;
   }
@@ -104,8 +106,8 @@ class Youth {
     };
     const sib = (q) => q !== p && ((p.mother && q.mother === p.mother) || (p.father && q.father === p.father));
     const mother = here(p.mother), father = here(p.father), foster = here(p.foster);
-    p.minder = undefined;
-    p.minds = undefined;
+    p.grow.minder = undefined;
+    p.grow.minds = undefined;
     if (a < 6) {
       // a grandmother (or grandfather) at home, else the nearest sister or brother old enough
       let best = null, r = 99;
@@ -127,7 +129,7 @@ class Youth {
         }
       }
       best = best || (mother ? null : foster || father);
-      if (best) p.minder = best.id;
+      if (best) p.grow.minder = best.id;
       return;
     }
     // whoever will teach them their work: a parent of their own sex, whoever raises them, other kin
@@ -139,11 +141,11 @@ class Youth {
     }
     if (!t) t = kids.length ? this.bigSib(s, p) : null;
     if (!t) t = [mother, father].find((q) => q && q.job) || null;
-    p.mentor = t ? t.id : undefined;
+    p.grow.mentor = t ? t.id : undefined;
     // school: the sons of families who can spare them, some daughters, and a few of the rest
     const c = kp(s, p);
-    p.school = st.lessons && c.techs.writing && a >= 7 && a < 15 && !p.unfree && this.fixed(s, p.id, 2) < (familyWealth(s, p) >= (st.midWealth || 0) ? 0.75 : 0.2) * (p.sex === 'f' ? 0.45 : 1) ? 1 : undefined;
-    if (p.school) this.once(s, p, 'school', `Sent to the school in ${st.name}, to learn letters and numbers.`);
+    p.grow.school = st.lessons && c.techs.writing && a >= 7 && a < 15 && !p.unfree && this.fixed(s, p.id, 2) < (familyWealth(s, p) >= (st.midWealth || 0) ? 0.75 : 0.2) * (p.sex === 'f' ? 0.45 : 1) ? 1 : undefined;
+    if (p.grow.school) this.once(s, p, 'school', `Sent to the school in ${st.name}, to learn letters and numbers.`);
   }
   bigSib(s, p) {
     const sibs = this.K.childrenOf(s, p.sex === 'f' ? p.mother : p.father) || [];
@@ -155,8 +157,8 @@ class Youth {
   }
   // a line of a childhood is told once
   once(s, p, k, text) {
-    if ((p.firsts || '').includes(`${k} `)) return false;
-    p.firsts = `${p.firsts || ''}${k} `;
+    if ((p.grow.firsts || '').includes(`${k} `)) return false;
+    p.grow.firsts = `${p.grow.firsts || ''}${k} `;
     this.tell(s, p, text);
     return true;
   }
@@ -165,25 +167,25 @@ class Youth {
   // three to five years old: kept by whoever minds them, near home
   small(s, p, st, age) {
     if (age < 3 && this.K.byId(s, p.mother)) return null;
-    const q = this.K.byId(s, p.minder || p.foster);
+    const q = this.K.byId(s, p.grow.minder || p.foster);
     if (!q || q.settle !== p.settle || q.outlaw || Math.hypot(q.x - st.x, q.y - st.y) > 22) return null;
     if (age >= 3 && this.K.ageYears(s, q) < 13) {
-      if (q.minds !== p.id) this.once(s, q, 'minds', `Had the minding of little ${p.name} while their mother worked.`);
-      q.minds = p.id;
+      if (q.grow.minds !== p.id) this.once(s, q, 'minds', `Had the minding of little ${p.name} while their mother worked.`);
+      q.grow.minds = p.id;
     }
     return { type: 'follow', who: q.id, t: 40, minder: true };
   }
   // six to twelve: lessons, or out with a grown-up. Null leaves them to their chores and games
   lessons(s, p, st, age) {
     const tod = (s.tick % this.K.DAY) / this.K.DAY;
-    if (!p.school || age < 7 || !st.lessons || tod > 0.3 || this.K.seasonOf(s) < 2 || st.reapCall > s.tick) return null;
+    if (!p.grow.school || age < 7 || !st.lessons || tod > 0.3 || this.K.seasonOf(s) < 2 || st.reapCall > s.tick) return null;
     const a = this.dice(s, p.id, 3) * 6.283, r = 0.5 + this.dice(s, p.id, 4) * 1.4;
     const x = st.lessons[0] + Math.cos(a) * r, y = st.lessons[1] + Math.abs(Math.sin(a)) * r;
     const ok = this.K.openGround(s, st, x, y);
     return { type: 'socialize', tx: ok ? x : st.lessons[0], ty: ok ? y : st.lessons[1], t: Math.max(20, Math.round(this.K.DAY * (0.31 - tod))), lesson: true };
   }
   along(s, p, st, age) {
-    const q = p.mentor && !p.minds && this.K.byId(s, p.mentor);
+    const q = p.grow.mentor && !p.grow.minds && this.K.byId(s, p.grow.mentor);
     if (!q || q.settle !== p.settle || !q.task || !(ALONG[q.task.type] <= age)) return null;
     // the older they are the more of the day it takes; and nobody walks a child half a day's march
     if (this.K.hash(p.id, s.tick, s.seed + 9702) >= (age < 8 ? 0.22 : 0.42)) return null;
@@ -210,7 +212,7 @@ class Youth {
     if (age >= 48) {
       const seat = st.tellers.find((e) => e[0] === p.id);
       if (!seat) return null;
-      p.taleDay = s.tick;
+      p.grow.taleDay = s.tick;
       return this.evening(s, seat[1], seat[2]);
     }
     if (age < 5 || age >= 14 || this.dice(s, p.id, 5) >= 0.62) return null;
@@ -224,14 +226,14 @@ class Youth {
       const a = this.dice(s, p.id, 6 + k) * 6.283, r = 0.8 + this.dice(s, p.id, 12 + k) * 0.8;
       const x = seat[1] + Math.cos(a) * r, y = seat[2] + Math.sin(a) * r;
       if (!openGround(s, st, x, y)) continue;
-      p.taleWith = q.id;
+      p.grow.taleWith = q.id;
       return this.evening(s, x, y, { tale: q.id });
     }
     return null;
   }
   heard(s, p, q) {
-    q.told = (q.told || 0) + (this.K.kp(s, q).techs.storytelling ? 1.25 : 1); // stories with a shape to them stay in the mind
-    const L = p.tales || (p.tales = []);
+    q.grow.told = (q.grow.told || 0) + (this.K.kp(s, q).techs.storytelling ? 1.25 : 1); // stories with a shape to them stay in the mind
+    const L = p.grow.tales || (p.grow.tales = []);
     let e = L.find((x) => x[0] === q.id);
     if (!e) {
       if (L.length >= 3) L.splice(L.indexOf(L.reduce((a, b) => (b[1] < a[1] ? b : a))), 1);
@@ -247,13 +249,13 @@ class Youth {
     return TEACH ? LOST_K * (1 - this.handed(p) * KEPT) : 1;
   }
   handed(p) {
-    return 1 - Math.exp(-(p.told || 0) / PASSED_ON);
+    return 1 - Math.exp(-(p.grow.told || 0) / PASSED_ON);
   }
   tellerGone(s, g) {
-    const kids = s.people.filter((q) => (q.tales || []).some((e) => e[0] === g.p.id && e[1] >= 6));
+    const kids = s.people.filter((q) => (q.grow.tales || []).some((e) => e[0] === g.p.id && e[1] >= 6));
     if (!kids.length) return;
     for (const q of kids) this.tell(s, q, `${this.K.cap1(this.kinName(q, g.p))} was dead, whose tales ${this.K.heShe(q)} had grown up with. ${this.K.cap1(this.K.heShe(q))} could still tell them.`);
-    if (g.p.told >= 60 && kids.length >= 3 && this.K.mine(s, g.p)) {
+    if (g.p.grow.told >= 60 && kids.length >= 3 && this.K.mine(s, g.p)) {
       const st = this.K.stOf(s, g.p), n = kids.slice(0, 2).map((q) => q.name);
       this.K.log(s, `Old ${g.p.name} of ${st.name}, dead at ${g.age}, told the children all ${this.K.heShe(g.p)} knew. ${n.join(', ')} and ${kids.length - 2 === 1 ? 'one other' : `${kids.length - 2} others`} who sat and listened will tell it to their own.`, 'info');
     }
@@ -327,7 +329,7 @@ class Youth {
       const q = this.K.byId(s, task.who);
       if (q && q.job && Math.hypot(q.x - p.x, q.y - p.y) < 4) this.lesson(s, p, q);
     } else if (task.type !== 'play' && task.type !== 'follow' && AGE_OF_CHORE[task.type]) this.learn(s, p, AGE_OF_CHORE[task.type], CHORE);
-    else if (p.mentor && task.type !== 'socialize') {
+    else if (p.grow.mentor && task.type !== 'socialize') {
       // from thirteen they work at a parent's trade beside them
       const j = this.K.prenticeOf(s, p);
       if (j && this.K.jobs[j].tasks.includes(task.type)) this.learn(s, p, j, CHORE * 1.5);
@@ -337,23 +339,23 @@ class Youth {
   lesson(s, p, q) {
     const kind = 0.8 + 0.4 * this.fixed(s, q.id, 1), able = (q.xp || 0) > 60 ? 1.3 : (q.xp || 0) > 20 ? 1.1 : 0.9;
     this.learn(s, p, q.job, LESSON * kind * able, q);
-    q.told = (q.told || 0) + 0.25; // working side by side, much is said
+    q.grow.told = (q.grow.told || 0) + 0.25; // working side by side, much is said
     const T = this.K.kp(s, p).techs, before = q.job === 'tailor' ? !T.weaving : q.job === 'toolmaker' && !T.copper, words = before ? FIRST_OLD[q.job] : FIRST[q.job];
     if (words) this.once(s, p, 'work', `Began to go with ${this.K.hisHer(p)} ${this.word(p, q)} ${words}.`);
   }
   learn(s, p, job, n, from) {
-    const a = this.K.ageYears(s, p), T = p.taught || (p.taught = {}), was = T[job] || 0;
+    const a = this.K.ageYears(s, p), T = p.grow.taught || (p.grow.taught = {}), was = T[job] || 0;
     const quick = (0.7 + 0.6 * this.fixed(s, p.id, 4)) * (a < 8 ? 0.6 : a < 11 ? 0.85 : 1);
     T[job] = Math.round(Math.min(TAUGHT_MAX, was + n * quick * (1 - was / (TAUGHT_MAX * 1.5))) * 100) / 100;
-    if (from) p.taughtBy = [job, `${this.word(p, from)} ${from.name}`];
+    if (from) p.grow.taughtBy = [job, `${this.word(p, from)} ${from.name}`];
   }
   // the skill someone brings to a trade from their childhood
   start(p, job) {
-    return (TEACH && p.taught && p.taught[job]) || 0;
+    return (TEACH && p.grow.taught && p.grow.taught[job]) || 0;
   }
   // people who grew up hungry are small, and tire sooner
   small4life(p) {
-    return TEACH && p.thin > 2 ? 1 + Math.min(THIN_MAX, p.thin) * 0.01 : 1;
+    return TEACH && p.grow.thin > 2 ? 1 + Math.min(THIN_MAX, p.grow.thin) * 0.01 : 1;
   }
 
   // ---- mishaps ----
@@ -393,8 +395,8 @@ class Youth {
     const { ageYears, kp, stOf, mine, log } = this.K, by = new Map();
     for (const p of s.people) {
       const a = ageYears(s, p);
-      if (p.grown || a < 15 || p.outlaw || p.unfree) continue;
-      p.grown = 1;
+      if (p.grow.grown || a < 15 || p.outlaw || p.unfree) continue;
+      p.grow.grown = 1;
       if (quiet || a >= 17) continue;
       const st = stOf(s, p);
       this.tell(s, p, `Came of age: ${this.rite(s, kp(s, p), st, p.sex)}.`);
@@ -429,38 +431,38 @@ class Youth {
   // lines for the card of one person
   view(s, p) {
     const { ageYears, byId, jobName, kp, hisHer, heShe } = this.K, a = ageYears(s, p), out = [];
-    if (a >= 3 && a < 6 && p.minder) {
-      const q = byId(s, p.minder);
+    if (a >= 3 && a < 6 && p.grow.minder) {
+      const q = byId(s, p.grow.minder);
       if (q) out.push(`Minded by ${hisHer(p)} ${this.word(p, q)} ${q.name}`);
     }
-    if (a >= 6 && p.taught) {
-      const [j, n] = Object.entries(p.taught).sort((x, y) => y[1] - x[1])[0] || [];
-      const who = p.taughtBy && p.taughtBy[0] === j ? ` from ${hisHer(p)} ${p.taughtBy[1]}` : '';
+    if (a >= 6 && p.grow.taught) {
+      const [j, n] = Object.entries(p.grow.taught).sort((x, y) => y[1] - x[1])[0] || [];
+      const who = p.grow.taughtBy && p.grow.taughtBy[0] === j ? ` from ${hisHer(p)} ${p.grow.taughtBy[1]}` : '';
       const w = j && jobName(j, kp(s, p)).toLowerCase();
       if (a < 16 && n >= 1) out.push(`${n >= 15 ? 'Knows much of' : n >= 6 ? 'Is learning' : 'Is just beginning to learn'} a ${w}'s work${who}`);
       else if (a >= 16 && n >= 8) out.push(`Learned a ${w}'s work as a child${who}`);
     }
-    if (a >= 6 && a < 16 && !p.mentor) out.push('Has no one to teach a trade');
-    if (p.school && a < 15) out.push('Goes to school in autumn and winter');
-    if (p.thin > 2) out.push(a < 16 ? 'Small for the years: there has been too little to eat' : `Grew up in hungry years, and ${heShe(p)} is small for it`);
-    if (a >= 48 && p.told >= 10) out.push(`Has told the children ${p.told >= 150 ? 'nearly all' : p.told >= 60 ? 'much' : 'some'} of what ${heShe(p)} knows`);
+    if (a >= 6 && a < 16 && !p.grow.mentor) out.push('Has no one to teach a trade');
+    if (p.grow.school && a < 15) out.push('Goes to school in autumn and winter');
+    if (p.grow.thin > 2) out.push(a < 16 ? 'Small for the years: there has been too little to eat' : `Grew up in hungry years, and ${heShe(p)} is small for it`);
+    if (a >= 48 && p.grow.told >= 10) out.push(`Has told the children ${p.grow.told >= 150 ? 'nearly all' : p.grow.told >= 60 ? 'much' : 'some'} of what ${heShe(p)} knows`);
     return out;
   }
   // the growing-up part of the People screen
   people(s, all) {
     const { ageYears, byId, stOf } = this.K, kids = all.filter((p) => ageYears(s, p) < 16), grow = kids.filter((p) => ageYears(s, p) >= 6);
     const near = all.filter((p) => { const a = ageYears(s, p); return a >= 15 && a < 19; });
-    const top = (p) => Math.max(0, ...Object.values(p.taught || {}));
-    const is = (p, id) => id && p.mentor === id;
+    const top = (p) => Math.max(0, ...Object.values(p.grow.taught || {}));
+    const is = (p, id) => id && p.grow.mentor === id;
     const ids = new Set(s.settlements.filter((t) => t.tellers).flatMap((t) => t.tellers.map((e) => e[0])));
     return {
       small: kids.length - grow.length, grow: grow.length,
-      parent: grow.filter((p) => is(p, p.mother) || is(p, p.father)).length, kin: grow.filter((p) => p.mentor && !is(p, p.mother) && !is(p, p.father)).length, none: grow.filter((p) => !p.mentor).length,
-      school: kids.filter((p) => p.school).length, schools: all.some((p) => stOf(s, p).lessons),
-      minded: kids.filter((p) => p.minder && byId(s, p.minder)).length, sibs: kids.filter((p) => { const q = p.minder && byId(s, p.minder); return q && ageYears(s, q) < 13; }).length,
+      parent: grow.filter((p) => is(p, p.mother) || is(p, p.father)).length, kin: grow.filter((p) => p.grow.mentor && !is(p, p.mother) && !is(p, p.father)).length, none: grow.filter((p) => !p.grow.mentor).length,
+      school: kids.filter((p) => p.grow.school).length, schools: all.some((p) => stOf(s, p).lessons),
+      minded: kids.filter((p) => p.grow.minder && byId(s, p.grow.minder)).length, sibs: kids.filter((p) => { const q = p.grow.minder && byId(s, p.grow.minder); return q && ageYears(s, q) < 13; }).length,
       ready: near.length >= 3 ? Math.round((100 * near.filter((p) => top(p) >= 8).length) / near.length) : null,
-      thin: kids.filter((p) => p.thin > 2).length,
-      tellers: all.filter((p) => ids.has(p.id)).sort((a, b) => (b.told || 0) - (a.told || 0)).slice(0, 5).map((p) => ({ name: p.name, age: Math.floor(ageYears(s, p)), place: stOf(s, p).name, kids: all.filter((k) => (k.tales || []).some((e) => e[0] === p.id)).length, told: Math.round(100 * this.handed(p)) })),
+      thin: kids.filter((p) => p.grow.thin > 2).length,
+      tellers: all.filter((p) => ids.has(p.id)).sort((a, b) => (b.told || 0) - (a.told || 0)).slice(0, 5).map((p) => ({ name: p.name, age: Math.floor(ageYears(s, p)), place: stOf(s, p).name, kids: all.filter((k) => (k.grow.tales || []).some((e) => e[0] === p.id)).length, told: Math.round(100 * this.handed(p)) })),
     };
   }
 }

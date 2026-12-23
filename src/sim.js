@@ -1035,11 +1035,12 @@ const stOf = (s, p) => s.settlements[(p.settle || 1) - 1];
 // Every person has the same fields in the same order (unset ones are undefined), so the engine can
 // read them fast: people whose fields were added in different orders made the per-person loop
 // several times slower in a big world.
-const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'tends', 'tendedAt', 'pulled', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom', 'circle', 'sweet', 'sweetOn', 'sweetAt', 'barred', 'lost', 'mate', 'wedHow', 'grief', 'crime', 'exile', 'taught', 'taughtBy', 'mentor', 'minder', 'minds', 'tales', 'taleDay', 'taleWith', 'told', 'thin', 'school', 'firsts', 'grown'];
+const PERSON_KEYS = ['settle', 'id', 'name', 'sex', 'born', 'x', 'y', 'hunger', 'health', 'partner', 'mother', 'father', 'line', 'gp', 'gen', 'home', 'pregnantUntil', 'children', 'task', 'carry', 'cause', 'pathKey', 'path', 'folk', 'income', 'incToday', 'content', 'piety', 'steerI', 'steerK', 'steer', 'lore', 'wealth', 'sick', 'tends', 'tendedAt', 'pulled', 'immune', 'job', 'xp', 'lux', 'lean', 'alms', 'nursingUntil', 'bridePrice', 'mourning', 'renown', 'dowry', 'foster', 'came', 'fosterWord', 'wetTries', 'owes', 'reads', 'debt', 'debtTo', 'orphanAt', 'loans', 'unfree', 'outlaw', 'estate', 'bond', 'refugee', 'wetWait', 'prophet', 'deeds', 'deedKind', 'deedAt', 'surname', 'cowife', 'hurt', 'life', 'fledFrom', 'circle', 'sweet', 'sweetOn', 'sweetAt', 'barred', 'lost', 'mate', 'wedHow', 'grief', 'crime', 'exile', 'grow'];
 function shaped(p) {
   const o = {};
   for (const k of PERSON_KEYS) o[k] = p[k];
   for (const k in p) if (!(k in o)) o[k] = p[k];
+  if (!o.grow) o.grow = {}; // what they learnt and lived through as a child: youth.js
   return o;
 }
 function addPerson(s, sex, bornTick, mother, father, settle) {
@@ -1833,7 +1834,7 @@ function workMul(s, c, p) {
   if (p.content != null) m *= p.content > 75 ? 0.95 : p.content < 30 ? 1.12 : 1; // content people work with a will
   if (p.sick) m *= 1.6; // the sick drag themselves through the day
   if (p.hurt || ageYears(s, p) > OLD_SLOW) m *= bodyMul(s, p);
-  if (p.thin) m *= youth.small4life(p);
+  if (p.grow.thin) m *= youth.small4life(p);
   const job = p.job && JOBS[p.job];
   if (job && p.task && job.tasks.includes(p.task.type)) {
     p.xp = (p.xp || 0) + (gifted(s, c, 'backs', 'hands') ? 0.02 : 0.01) * STRIDE;
@@ -5780,7 +5781,7 @@ function readDay(s) {
     if (a < 15) {
       const st = p.settle && s.settlements[p.settle - 1];
       if ([p.mother, p.father, p.foster].some((id) => { const r = id && byId(s, id); return r && r.reads && r.settle === p.settle; })) q += 0.16;
-      if (st && schools.has(st.id)) q += p.school ? 0.37 : 0; // who is sent there: youth.js
+      if (st && schools.has(st.id)) q += p.grow.school ? 0.37 : 0; // who is sent there: youth.js
       if (st && cloisters.has(st.id) && p.sex === 'm') q += 0.02; // a novice of the priests
       if (prenticeOf(s, p) === 'priest') q += 0.4;
     } else {
@@ -13209,7 +13210,7 @@ function decide(s, p) {
     if (f) return { ...f, child: true };
   }
   if (age < 13) {
-    const school = p.school && youth.lessons(s, p, st, age);
+    const school = p.grow.school && youth.lessons(s, p, st, age);
     if (school) return school;
     // children work more each year: a little at six, most of the day by twelve. Boys of eight and up
     // mind the flocks, every child fetches kindling, and the rest of their work is picking berries
