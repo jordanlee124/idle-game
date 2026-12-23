@@ -1896,11 +1896,25 @@ const TribeMap = (() => {
   const JOB_TOOL = [null, 'basket', 'spear', 'rod', 'hoe', 'crook', 'axe', 'hammer', 'hammer', null, null, null, 'pick', null, 'staff', null];
   const SWING = { chop: 1, till: 1, farm: 1, build: 1, mend: 1, craft: 1, smelt: 1, mine: 1 };
   // all that shows of one person: their build, clothes and gear (person-art.js paints it)
+  // What each person's people know how to make (0 tied pelts to 5 full dyes; the snapshot's dress digits). New ways
+  // spread slowly: a quarter of folk, and half the old, still dress the way of the age before
+  let dressSnap = null;
+  const dressAt = new Map();
+  function dressOf(pr) {
+    if (dressSnap !== snap) {
+      dressSnap = snap;
+      dressAt.clear();
+      if (snap.dress) snap.people.forEach((q, i) => dressAt.set(q[0], +snap.dress[i]));
+    }
+    const d = dressAt.has(pr[0]) ? dressAt.get(pr[0]) : 5;
+    return d > 1 && !pr[12] && h(pr[0], 33) < (pr[4] > 55 ? 0.5 : 0.25) ? d - 1 : d;
+  }
   function lookOf(pr, cloth, skin, war) {
     const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
     const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0;
     const style = Math.floor(h(id, 23) * 3);
     return {
+      era: dressOf(pr), v: id % 3,
       cloth, skin, sex, band, job: job || 0, rank: rank || 0, starving: starving ? 1 : 0, war: war ? 1 : 0, pilgrim: task === 'pilgrim' ? 1 : 0,
       cold, hood: cold && band >= 2 && h(id, 29) > 0.5 ? 1 : 0, style,
       hair: band === 3 ? (h(id, 13) > 0.5 ? '#e6e4de' : '#bdb9b0') : HAIR[Math.floor(h(id, 13) * HAIR.length)],
@@ -1915,10 +1929,10 @@ const TribeMap = (() => {
   function personLook(pr, r, cloth, skin, war) {
     const [id, , , sex, age, , task, , , , job, , rank, starving] = pr;
     const qi = Math.min(24, Math.ceil(Math.log(Math.max(1, r * pK)) / Math.log(HOME_STEP)));
-    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0;
+    const band = age < 3 ? 0 : age < 12 ? 1 : age > 55 ? 3 : 2, cold = snowNow > 0.35 && band > 0 ? 1 : 0, grown = age >= 19 ? 1 : 0, era = dressOf(pr);
     const sig = ((((((((qi * 16 + (job || 0)) * 3 + (rank || 0)) * 2 + (starving ? 1 : 0)) * 4 + band) * 2 + cold) * 2 + grown) * 2) + (war ? 1 : 0)) * 2 + (task === 'pilgrim' ? 1 : 0);
     let e = pplLook.get(id);
-    if (e && e.sig === sig && e.cloth === cloth && e.skin === skin) return e;
+    if (e && e.sig === sig && e.era === era && e.cloth === cloth && e.skin === skin) return e;
     const L = lookOf(pr, cloth, skin, war);
     const q = '|' + qi, rq = Math.pow(HOME_STEP, qi);
     const part = (k) => {
@@ -1927,15 +1941,15 @@ const TribeMap = (() => {
       return e;
     };
     // a trade's things are not worn by children, the great or men at war, so those share pictures whatever their trade
-    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex].join();
+    const gear = PersonArt.gearOf(L), wears = [band < 2 ? 0 : L.job, L.rank, L.war, L.pilgrim, band, sex, era].join();
     const set = {
       qi, rq, L,
-      body: part(['b', cloth, wears, L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
-      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? L.wool : ''].join('|') + q),
+      body: part(['b', cloth, wears, band < 2 || L.war || L.rank ? '' : L.v, era === 0 ? skin : '', L.starving, cold, cold || band === 3 ? L.wool : '', cold && band < 2 ? L.scarfC : '', L.apron].join('|') + q),
+      head: part(['h', skin, L.hair, L.style, L.beard, gear.head ? '' : L.scarf, wears, L.hood, L.hood ? (era <= 1 ? cloth : L.wool) : ''].join('|') + q),
       arm: part(['a', cloth, skin, wears, cold, cold ? L.wool : ''].join('|') + q),
     };
     // the look they had (at the last zoom step, say) stands in while the new one's pictures are painted
-    if (e) { e.prev = e.set; e.sig = sig; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, cloth, skin, set, prev: null }));
+    if (e) { e.prev = e.set; e.sig = sig; e.era = era; e.cloth = cloth; e.skin = skin; e.set = set; } else pplLook.set(id, (e = { sig, era, cloth, skin, set, prev: null }));
     return e;
   }
   // body, head and arms, each turned to way i of 16 (side -1, the right arm, is the left one mirrored), with the light
@@ -1993,7 +2007,8 @@ const TribeMap = (() => {
     const skin = sick ? '#b8c08a' : SKIN[Math.floor(h(id, 11) * SKIN.length)]; // the sick look sallow
     // at war a man wears his people's colour, no two dyed quite alike, and mail dulls it
     const A = war || (task === 'homeward' && warSide.has(id)) ? armsFor(foe ? foe.B[foe.atk ? 7 : 8] : warSide.get(id), pr) : null;
-    const cloth = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const era = dressOf(pr), dyed = A ? WarArt.mix(WarArt.shade(A.main, [0, -0.16, 0.12][id % 3]), '#8b9096', pr[15] === 5 || pr[15] === 7 ? 0.45 : 0.08) : rank ? PersonArt.rankCloth(id, rank) : age < 12 ? KID_CLOTH[Math.floor(h(id, 12) * KID_CLOTH.length)] : job ? JOB_CLOTH[job] : CLOTH[Math.floor(h(id, 12) * CLOTH.length)];
+    const cloth = A ? (era <= 1 ? WarArt.mix(dyed, '#8a6440', 0.45) : dyed) : PersonArt.clothOf(dyed, era, id, rank);
     const px = sx(x), py = sy(y);
     if (asleep === 2 && selected !== id) return; // asleep indoors: the roof hides them
     if (asleep === 3) {
@@ -2066,7 +2081,7 @@ const TribeMap = (() => {
     const pics = !!(bodyE && headE);
     if (limbs) {
       // feet, one ahead and one behind as they walk, together when they stand
-      const st = r * (pics && band === 3 ? 0.75 : 0.95) * mv, fr = Math.max(0.9, r * 0.3), shoe = age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
+      const st = r * (pics && band === 3 ? 0.75 : 0.95) * mv, fr = Math.max(0.9, r * 0.3), shoe = era === 0 && snowNow < 0.35 ? skin : age < 12 ? '#7a5a40' : h(id, 22) > 0.5 ? '#4a3626' : '#5e4630';
       ctx.fillStyle = shoe;
       ctx.beginPath();
       for (const side of [1, -1]) {

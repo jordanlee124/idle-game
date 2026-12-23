@@ -15711,6 +15711,8 @@ function clanEra(c) {
   eraMemo.set(c, { t: eraTick, e });
   return e;
 }
+// What a people can make to wear: 0 pelts tied on, 1 sewn hides, 2 undyed cloth, then by its age 3 to 5
+const dressLevel = (c) => (c.techs.weaving ? Math.max(2, clanEra(c)) : c.techs.sewing ? 1 : 0);
 const urban = (c) => clanEra(c) >= 3;
 function tierOf(s, st) {
   const pop = st.pop;
@@ -18358,6 +18360,7 @@ function snapshot(s) {
 
       return [p.id, +p.x.toFixed(2), +p.y.toFixed(2), p.sex, +ageYears(s, p).toFixed(1), p.carry ? p.carry.kind : '', p.task ? (p.task.court ? 'court' : p.task.hearth || p.task.supper ? 'hearth' : p.task.type === 'court' ? 'socialize' : p.task.type) : '', p.task && p.task.asleep ? (indoors(p, homesBuilt) ? 2 : 1) : p.task && p.task.abed && Math.hypot(p.task.tx - p.x, p.task.ty - p.y) < 0.4 ? (seasonOf(s) === 3 && indoors(p, homesBuilt) ? 2 : 3) : 0, p.name, boat, p.outlaw ? 15 : JOB_CODE[p.job] || 0, p.sick ? 1 : 0, rulers.has(p.id) ? 2 : nobleSet.has(p.id) ? 1 : 0, p.hunger < 20 ? 1 : 0, p.refugee && s.tick - p.refugee.at < DAY ? 1 : 0, war ? war.k : 0, war ? war.b : 0];
     }),
+    dress: s.people.map((p) => dressLevel(kp(s, p))).join(''), // how each of them dresses, one digit a person
     deer: s.deer.map((d) => [+d.x.toFixed(2), +d.y.toFixed(2), d.k || 0]),
     // wild herds: id, x, y, head, kind (0 deer, 1 wild cattle), on the move; wolf packs: id, x, y, wolves, raiding
     herds: (s.herds || []).map((h) => [h.id, +h.x.toFixed(2), +h.y.toFixed(2), h.n, h.k === 'aurochs' ? 1 : 0, h.walk || h.scared > s.tick ? 1 : 0]),
