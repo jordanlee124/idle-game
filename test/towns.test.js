@@ -6,11 +6,14 @@ const S = require('../src/sim');
 
 test('a town is as crowded as its bread is short, and a village as its land is', () => {
   const s = S.newTribe(0, 5), st = s.settlements[0];
-  Object.assign(st, { pop: 100, nomad: false, tierName: 'town', imp: { food: 30 }, exp: { food: 10 }, made: { food: 340 }, use: { food: 300 } });
+  Object.assign(st, { pop: 100, food: 3000, nomad: false, tierName: 'town', imp: { food: 30 }, exp: { food: 10 }, made: { food: 340 }, use: { food: 300 } });
   // two years of days have to pass before its bread is known
   for (let k = 0; k < 7; k++) assert.strictEqual(S._fedBy(s, st), 0);
   assert.strictEqual(S._fedBy(s, st), 120); // 360 come in for the 300 eaten by a hundred people
-  Object.assign(st, { made: { food: 130 }, imp: {}, exp: {} });
+  st.food = 1400; // the same harvests, but little laid by for a bad year
+  for (let k = 0; k < 7; k++) S._fedBy(s, st);
+  assert.strictEqual(S._fedBy(s, st), 15);
+  Object.assign(st, { food: 3000, made: { food: 130 }, imp: {}, exp: {} });
   for (let k = 0; k < 8; k++) S._fedBy(s, st);
   assert.ok(S._fedBy(s, st) < 50, 'bad years count against it');
   st.tierName = 'village';

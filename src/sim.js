@@ -4604,8 +4604,10 @@ function tileYield(s, c, fx, i, soil, fert, fishy, farmF = 1) {
 // villagers do, and carts bring in more. So a town is also reckoned by its bread: how many mouths the
 // food it grew and bought over the last two years would fill, at what its people really ate. While
 // that is more than live there it is not yet crowded, and when the harvests or the carts fall short
-// of the mouths it is, so a town still stops growing where its food does.
-const BREAD_DAYS = 8, TOWN_BREAD = +(process.env.TOWN_BREAD || 1);
+// of the mouths it is, so a town still stops growing where its food does. A prudent town counts what
+// it has laid by as well: once its stores fall under BREAD_STORE a head it is reckoned fuller, so it
+// slows down while it can still sit out a dearth (see DEAR_RATION) instead of growing into a famine.
+const BREAD_DAYS = 8, TOWN_BREAD = +(process.env.TOWN_BREAD || 1), BREAD_STORE = +(process.env.BREAD_STORE || 28), BREAD_CARE = +(process.env.BREAD_CARE || 3);
 function fedBy(s, st) {
   if (!TOWN_BREAD || !st.pop || st.nomad || (st.tierName !== 'town' && st.tierName !== 'city')) {
     if (st.bread) st.bread = undefined;
@@ -4613,15 +4615,17 @@ function fedBy(s, st) {
   }
   const f = (g) => (g && g.food) || 0;
   const b = st.bread || (st.bread = []);
-  b.push([Math.round((f(st.made) + f(st.imp) - f(st.exp)) * 10) / 10, Math.round(f(st.use) * 10) / 10]);
+  b.push([Math.round((f(st.made) + f(st.imp) - f(st.exp)) * 10) / 10, Math.round(f(st.use) * 10) / 10, Math.round((st.food / st.pop) * 10) / 10]);
   if (b.length > BREAD_DAYS) b.shift();
   if (b.length < BREAD_DAYS) return 0; // not known yet: only the land counts
-  let got = 0, ate = 0;
-  for (const [g, a] of b) {
+  let got = 0, ate = 0, laid = 0;
+  for (const [g, a, by] of b) {
     got += g;
     ate += a;
+    laid += (by || 0) / BREAD_DAYS;
   }
-  return ate > 0 ? Math.round(st.pop * Math.max(0, Math.min(1.5, got / ate)) * TOWN_BREAD) : 0;
+  if (!(ate > 0)) return 0;
+  return Math.round(st.pop * Math.max(0, Math.min(1.5, got / ate)) * Math.min(1, laid / BREAD_STORE) ** BREAD_CARE * TOWN_BREAD);
 }
 function capacityDay(s) {
   const own = landOwner(s), soil = soilOf(s), fert = fertOf(s), fishy = foodBlocks(s).fishy;
