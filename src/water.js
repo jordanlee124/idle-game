@@ -15,7 +15,10 @@ module.exports = (d) => {
   const { T, DAY, YEAR, hash, rnd, log, histMark, setTile, clanOfSt, landOwner, lieOf, inTown, planOf, waterMoved, weatherNow, wxFor, isMine, livingClans, tension, hasCivicAt } = d;
   const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const WET_R = 3; // how far to each side of a ditch the water can be led
-  const GREEN = +(process.env.WATER_GREEN || 1.1); // how much faster a well-watered crop grows (the land feeds about as many as when every field of a people that knew ditches grew 1.3 times as fast)
+  // How fast crops grow against plain rain-fed fields, for a people that knows how to lead water: banked
+  // fields hold the rain a little better, and those a ditch reaches do far better still. (Together the land
+  // feeds about as many as when every field of such a people grew 1.3 times as fast.)
+  const BANKED = +(process.env.WATER_BANKED || 1.1), GREEN = +(process.env.WATER_GREEN || 1);
   const LIFT = 0.06; // how much higher than the water a field may lie: dug a little deeper, or lifted by buckets
   const DAM_HEAD = 0.1; // how much a dam raises the water behind it
   const DIG_R = 24, DIG_MAX = 18, BRANCHES = 8, SILT_YEAR = 16, CLEAN_AT = 25;
@@ -98,10 +101,10 @@ module.exports = (d) => {
       if (!ok[land[i]]) return 1;
       const w = bk[i] ? Math.max(m[i], dry ? 0.5 : 0.8) : m[i];
       // a drought leaves a quarter of the rain: water from the river makes up most of the rest
-      return dry && !spared ? 1 + 3 * w : 1 + GREEN * w;
+      return dry && !spared ? 1 + 3 * w : BANKED + GREEN * w;
     };
   }
-  const usualGrowth = (s, i, c) => 1 + GREEN * wetAt(s, i, c, true);
+  const usualGrowth = (s, i, c) => (c.techs.irrigation ? BANKED + GREEN * wetAt(s, i, c, true) : 1);
   // a harvest failing for want of rain fails less where the river waters the field
   const dearthEase = (s, x, y, c) => 0.5 * wetAt(s, Math.floor(y) * W() + Math.floor(x), c);
   const on = (s, x, y) => !!levels(s).on[y * W() + x];
@@ -468,7 +471,12 @@ module.exports = (d) => {
   // ---- wells ----
   const wellsOf = (s, st) => s.buildings.reduce((n, b) => n + (b.type === 'well' && b.built && b.settle === st.id ? 1 : 0), 0);
   // a town digs another well when the ones it has must serve too many
-  const wantsWell = (s, st) => !piped(st) && st.pop > s.buildings.reduce((n, b) => n + (b.type === 'well' && b.settle === st.id ? 1 : 0), 0) * WELL_FOLK * 1.2 && s.buildings.reduce((n, b) => n + (b.type === 'well' && b.settle === st.id ? 1 : 0), 0) < 5;
+  function wantsWell(s, st) {
+    if (piped(st) || st.pop <= WELL_FOLK * 1.2) return false; // one is enough, and the first is planned with the rest
+    let n = 0;
+    for (const b of s.buildings) if (b.type === 'well' && b.settle === st.id) n++;
+    return n < 5 && st.pop > n * WELL_FOLK * 1.2;
+  }
   // how foul the water people drink is (1: straight from the ditch and the pond)
   function foul(s, st) {
     const n = wellsOf(s, st), cover = st.wellDry ? 0 : Math.min(1, (n * WELL_FOLK) / Math.max(1, st.pop));
@@ -540,9 +548,10 @@ module.exports = (d) => {
       } else if (worst < 30) st.siltTold = undefined;
       // twice a year they walk the land and settle what to dig next
       if ((Math.floor(s.tick / DAY) + st.id) % 2 || st.pop < 12) continue;
-      if (!(st.canals || []).some((b) => b.n < b.p.length)) {
+      if (!(st.canals || []).some((b) => b.n < b.p.length) && !(st.canalTried > s.tick)) {
         const b = planCanal(s, st);
         if (b) (st.canals = st.canals || []).push(b);
+        else st.canalTried = s.tick + YEAR * 2; // no way for the water: they look again when the fields have spread
       }
       if (c.techs.dams && !st.dam && st.pop >= 25 && (st.canals || []).length && (Math.floor(s.tick / DAY) >> 1) % 4 === st.id % 4) {
         const m = planDam(s, st);
