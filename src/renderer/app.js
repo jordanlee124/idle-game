@@ -255,6 +255,7 @@ async function refreshPerson() {
   if (p.mother || p.father) fam.push(`Parents: ${[p.mother, p.father].filter(Boolean).join(' & ')}`);
   else fam.push(p.gen === 1 ? 'Came from beyond the hills' : '');
   if (p.reads != null) fam.push(p.reads ? 'Can read and write' : 'Cannot read');
+  if (p.craft) fam.push(p.craft);
   if (p.raised) fam.push(p.raised);
   if (p.tends) fam.push(`Nursing ${p.tends}`);
   if (p.pulled) fam.push(`Has seen ${p.pulled} ${p.pulled === 1 ? 'person' : 'people'} through a bad sickness`);

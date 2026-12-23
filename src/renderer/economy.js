@@ -253,8 +253,14 @@ const Economy = (() => {
     const s2 = section('Trades', p.market ? 'what each trade earns a day, its savings and mood' : 'average savings and mood');
     s2.appendChild(table(['Trade', 'People', 'Women', 'Earns/day', 'Savings', 'Mood'], p.jobs.map((j) => [j.job, j.n, j.women == null ? '' : `${j.women}%`, j.income ?? '', j.wealth, (() => { const w = el('div', 'e-cell'); w.append(meter(j.content, moodColor(j.content)), el('span', 'muted', j.content)); return w; })()])));
     s2.appendChild(el('p', 'muted small-text', 'Work is split by sex, as it was almost everywhere: men hunt, mine, fell timber, build, work metal and travel to trade; women gather, pot, spin and weave, and are the midwives and herb healers. New ways move work between them: the plough takes men into the fields, the wheel makes potting a man\'s trade, and physicians and temple priests are mostly men. A mother with a baby stays near home. Children help from six, more each year (berries, kindling, and boys mind the flocks); from thirteen they work beside a parent at the parent\'s trade; the old work on into their sixties, and a grandmother nearby means more small children live.'));
-    if (p.market) s2.appendChild(el('p', 'muted small-text', 'Where there is a market, people choose their trade by what it pays. Young people mostly follow a parent; each day a few of the worst paid move to a trade that pays clearly more. Crafts take apprentices slowly, so skilled work stays scarce and earns more. Builders, priests and healers are paid partly from the town chest, and their numbers are set by the work, the shrines and the sick.'));
+    if (p.market) s2.appendChild(el('p', 'muted small-text', 'Where there is a market, people choose their trade by what it pays. Young people mostly follow a parent; each day a few of the worst paid move to a trade that pays clearly more. Few leave a craft they spent years learning, and few get into one without a master. Builders, priests and healers are paid partly from the town chest, and their numbers are set by the work, the shrines and the sick.'));
     box.appendChild(s2);
+    if (p.crafts && p.crafts.length) {
+      const sc = section('Crafts', 'who has learned a trade, and who is learning');
+      sc.appendChild(table(['Craft', 'Masters', 'Journeymen', 'Self-taught', 'Apprentices', 'Most practised master'], p.crafts.map((k) => [k.job, k.masters, k.journey, k.self, k.app, k.best || '·'])));
+      sc.appendChild(el('p', 'muted small-text', 'These trades take years to learn. A child of twelve to fifteen is bound to a master and serves seven years for food, a bed and the craft; a village with nobody of the trade sends a child away to learn it. Once free they are journeymen, who go home, or travel to work beside other masters, and after some ten years at the craft are masters themselves. Without a teacher it takes twice as long. Masters work faster and their goods last longer. Where coin is used and guilds are known, the masters of a town decide who may join them.'));
+      box.appendChild(sc);
+    }
     const s3 = section('Best-off households');
     s3.appendChild(table(['Name', 'Trade', 'Lives in', 'Savings', 'Mood'], p.richest.map((r) => [r.name, r.job, r.place, r.wealth, r.mood || '·'])));
     box.appendChild(s3);
@@ -304,7 +310,8 @@ const Economy = (() => {
       if (t.summer) top.appendChild(el('span', 'muted', t.summer.up ? `the flocks are up on the summer pasture, ${t.summer.far} away` : `takes its flocks up to a summer pasture ${t.summer.far} away`));
       if (t.kin && t.kin.length) top.appendChild(el('span', 'muted', `married into ${t.kin.join(', ')}`));
       if (t.castle) top.appendChild(el('span', 'muted', 'a castle: hard to take, and a lord in it is hard to bring to heel'));
-      if (t.guild) top.appendChild(el('span', 'muted', 'its smiths, weavers and potters keep guilds: better goods, few apprentices'));
+      for (const g of t.guilds || []) top.appendChild(el('span', 'muted', `the ${g.who} keep a guild${g.warden ? `, ${g.warden} its warden` : ''}: room for ${g.seats} masters · ${g.box} in its box${g.paid ? ` · keeping ${g.paid} sick, old or widowed` : ''}`));
+      if (t.guild) top.appendChild(el('span', 'muted', 'a guildhall, where every piece is looked over before it is sold'));
       if (t.uni) top.appendChild(el('span', 'muted', 'a university: its scholars learn half as fast again'));
       if (t.monk) top.appendChild(el('span', 'muted', `a monastery nurses the sick${t.gateAlms ? ` and gives ${t.gateAlms} a day at its gate` : ''}`));
       if (t.cathedral != null) top.appendChild(el('span', 'muted', t.cathedral >= 100 ? 'its cathedral is the pride of its people' : `a cathedral is rising: ${t.cathedral}% built`));
