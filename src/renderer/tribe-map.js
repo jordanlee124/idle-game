@@ -2542,173 +2542,6 @@ const TribeMap = (() => {
     ctx.strokeRect(x0, y0, w, hh);
   }
 
-  function drawHome(style, cx, cy, s, id) {
-    const r = s * 0.85;
-    if (style === 'mud') {
-      // a flat-roofed house of mud brick, no two alike: longer or squarer, some with a lean-to at the side,
-      // reed matting on the roof, beam ends through the walls, and a woodpile or pots by the door
-      const v = Math.round((h(id, 43) - 0.5) * 24), w = r * (1.5 + h(id, 47) * 0.35), hh = w * (0.72 + h(id, 48) * 0.28);
-      const wall = `rgb(${150 + v},${112 + v},${72 + v})`, roof = `rgb(${196 + v},${154 + v},${102 + v})`, roof2 = `rgb(${180 + v},${134 + v},${84 + v})`;
-      const side = h(id, 49), lean = side < 0.45 ? (side < 0.22 ? -1 : 1) : 0, lw = w * 0.42, lh = hh * 0.62;
-      const lx = cx + lean * (w / 2 + lw / 2 - s * 0.04), ly = cy + hh / 2 - lh / 2;
-      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.2, 'rgba(0,0,0,0.3)');
-      if (lean) rect(lx - lw / 2 + s * 0.15, ly - lh / 2 + s * 0.2, lw, lh + s * 0.12, 'rgba(0,0,0,0.25)');
-      // the sunlit front wall below the roof edge, with a dark doorway
-      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.28, wall);
-      const door = cx - w * 0.1 + (h(id, 46) - 0.5) * w * 0.4;
-      rect(door, cy + hh / 2, w * 0.2, s * 0.23, '#3a2818');
-      rect(cx - w / 2, cy - hh / 2, w, hh, roof);
-      rect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08, w * 0.84, hh - w * 0.16, roof2); // flat roof inside its parapet
-      // reed matting laid across the roof
-      ctx.fillStyle = `rgba(120,86,48,0.22)`;
-      const mats = 3 + ((h(id, 50) * 3) | 0);
-      for (let k = 1; k <= mats; k++) ctx.fillRect(cx - w / 2 + w * 0.08, cy - hh / 2 + w * 0.08 + ((hh - w * 0.16) * k) / (mats + 1), w * 0.84, Math.max(1, s * 0.035));
-      ctx.strokeStyle = '#8f6a40';
-      ctx.lineWidth = Math.max(1, s * 0.05);
-      ctx.strokeRect(cx - w / 2, cy - hh / 2, w, hh);
-      // beam ends poking out of the front and back walls
-      ctx.fillStyle = '#5e4128';
-      const beams = 3 + ((h(id, 51) * 2) | 0), bz = Math.max(1, s * 0.07);
-      for (let k = 0; k < beams; k++) {
-        const bx = cx - w / 2 + (w * (k + 0.5)) / beams - bz / 2;
-        ctx.fillRect(bx, cy - hh / 2 - bz * 0.8, bz, bz);
-        ctx.fillRect(bx, cy + hh / 2 - bz * 0.2, bz, bz * 0.8);
-      }
-      if (fine(s)) {
-        // the mud plaster: mottled where it was patched, a few cracks, rain-darkened along the parapet,
-        // a window with shutters beside the door and a worn step before it
-        const fd = matFade(), ix = cx - w / 2 + w * 0.08, iy = cy - hh / 2 + w * 0.08, iw = w * 0.84, ih = hh - w * 0.16;
-        for (let k = 0; k < 7; k++) {
-          ctx.fillStyle = k % 2 ? `rgba(226,190,140,${0.22 * fd})` : `rgba(120,84,48,${0.16 * fd})`;
-          ctx.beginPath();
-          ctx.ellipse(ix + h(id, 320 + k) * iw, iy + h(id, 330 + k) * ih, s * (0.06 + h(id, 340 + k) * 0.1), s * (0.04 + h(id, 350 + k) * 0.06), h(id, 360 + k) * 3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.strokeStyle = `rgba(80,52,26,${0.4 * fd})`;
-        ctx.lineWidth = Math.max(0.6, s * 0.012);
-        ctx.beginPath();
-        for (let k = 0; k < 3; k++) {
-          let x = ix + h(id, 370 + k) * iw, y = iy + h(id, 375 + k) * ih;
-          ctx.moveTo(x, y);
-          for (let j = 0; j < 3; j++) {
-            x += (h(id, 380 + k * 4 + j) - 0.5) * s * 0.16;
-            y += (h(id, 395 + k * 4 + j) - 0.3) * s * 0.12;
-            ctx.lineTo(x, y);
-          }
-        }
-        ctx.stroke();
-        ctx.strokeStyle = `rgba(90,60,30,${0.3 * fd})`;
-        ctx.lineWidth = Math.max(1.5, s * 0.06);
-        ctx.strokeRect(ix, iy, iw, ih);
-        const wx = door < cx ? cx + w * 0.24 : cx - w * 0.26;
-        shutteredWindow(wx, cy + hh / 2 + s * 0.02, s * 0.1, s * 0.1, id);
-        doorStep(door, cy + hh / 2 + s * 0.22, w * 0.2, s);
-      }
-      rect(cx + (h(id, 44) > 0.5 ? w * 0.12 : -w * 0.3), cy + (h(id, 45) > 0.5 ? -hh * 0.25 : hh * 0.06), w * 0.18, w * 0.18, '#6e5236'); // roof hatch
-      if (lean) {
-        // a lower lean-to for the goats or the stores, roofed with thatch
-        rect(lx - lw / 2, ly + lh / 2 - s * 0.04, lw, s * 0.2, wall);
-        rect(lx - lw / 2, ly - lh / 2, lw, lh, h(id, 52) < 0.5 ? '#a48a52' : '#9a7c48');
-        ctx.fillStyle = 'rgba(80,60,30,0.3)';
-        for (let k = 1; k < 4; k++) ctx.fillRect(lx - lw / 2 + (lw * k) / 4, ly - lh / 2, Math.max(1, s * 0.03), lh);
-      }
-      // by the door: a stack of firewood, or water jars
-      const by = h(id, 53), dx = door + (by < 0.5 ? w * 0.3 : -w * 0.16), dy = cy + hh / 2 + s * 0.3;
-      if (by < 0.35) {
-        ctx.fillStyle = '#6b4a2c';
-        for (let k = 0; k < 3; k++) ctx.fillRect(dx, dy - k * s * 0.07, s * 0.28, Math.max(1, s * 0.06));
-      } else if (by < 0.7) {
-        circle(dx + s * 0.05, dy, Math.max(0.8, s * 0.08), '#b0643a');
-        circle(dx + s * 0.22, dy + s * 0.02, Math.max(0.8, s * 0.07), '#9a5432');
-      }
-      return;
-    }
-    if (style === 'stone') {
-      const w = r * 1.8, hh = r * 1.5;
-      rect(cx - w / 2 + s * 0.2, cy - hh / 2 + s * 0.25, w, hh + s * 0.25, 'rgba(0,0,0,0.3)');
-      rect(cx - w / 2, cy - hh / 2, w, hh, '#8d8a82');
-      rect(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, '#7a776f'); // stone front wall
-      for (let k = 1; k < 4; k++) rect(cx - w / 2, cy + hh / 2 + k * s * 0.08, w, 1, 'rgba(0,0,0,0.15)');
-      rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
-      if (fine(s)) {
-        stoneCourses(cx - w / 2, cy + hh / 2 - s * 0.05, w, s * 0.32, s * 0.6, id);
-        rect(cx - w * 0.08, cy + hh / 2 + s * 0.04, w * 0.16, s * 0.23, '#3a2a1a');
-        shutteredWindow(cx + (h(id, 22) > 0.5 ? w * 0.28 : -w * 0.28), cy + hh / 2 + s * 0.08, s * 0.1, s * 0.11, id);
-        doorStep(cx - w * 0.08, cy + hh / 2 + s * 0.26, w * 0.16, s);
-      }
-      roofPitched(cx, cy, w * 0.92, hh * 0.92, h(id, 21) > 0.5 ? '#a0543c' : '#8a4a36', '#6e3a2a', 'tile', id, s);
-      if (fine(s)) chimney(cx + w * 0.28, cy - hh * 0.32, w * 0.12, true, s);
-      else rect(cx + w * 0.22, cy - hh * 0.38, w * 0.12, w * 0.12, '#5a5650'); // chimney
-      return;
-    }
-    // a hide tent: each one sewn from different skins, some patched, the poles not quite evenly spaced
-    const tone = Math.round((h(id, 54) - 0.5) * 30), hr = r * (0.9 + h(id, 55) * 0.18);
-    circle(cx + s * 0.12, cy + s * 0.15, hr, 'rgba(0,0,0,0.3)');
-    circle(cx, cy, hr, `rgb(${139 + tone},${106 + tone},${62 + tone * 0.6})`);
-    if (h(id, 56) < 0.6) {
-      // a patch of a paler or darker hide
-      const pa = h(id, 57) * Math.PI * 2;
-      ctx.fillStyle = h(id, 58) < 0.5 ? 'rgba(200,170,120,0.45)' : 'rgba(70,50,30,0.35)';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, hr, pa, pa + 0.9);
-      ctx.fill();
-    }
-    ctx.strokeStyle = '#6e5230';
-    ctx.lineWidth = Math.max(1, s * 0.05);
-    const poles = 7 + ((h(id, 59) * 3) | 0), turn = h(id, 60) * 3;
-    for (let k = 0; k < poles; k++) {
-      const a = (k / poles) * Math.PI * 2 + turn + (h(id, 70 + k) - 0.5) * 0.25;
-      const r = hr;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-      ctx.stroke();
-    }
-    if (fine(s)) {
-      // the skins sewn edge to edge (stitched seams between the poles), worn paler on top, sooty round the smoke hole
-      const fd = matFade();
-      ctx.strokeStyle = `rgba(60,40,20,${0.45 * fd})`;
-      ctx.lineWidth = Math.max(0.6, s * 0.014);
-      ctx.setLineDash([Math.max(1, s * 0.03), Math.max(1, s * 0.025)]);
-      ctx.beginPath();
-      for (let k = 0; k < poles; k++) {
-        const a = ((k + 0.5) / poles) * Math.PI * 2 + turn + (h(id, 90 + k) - 0.5) * 0.3;
-        ctx.moveTo(cx + Math.cos(a) * hr * 0.3, cy + Math.sin(a) * hr * 0.3);
-        ctx.lineTo(cx + Math.cos(a) * hr * 0.97, cy + Math.sin(a) * hr * 0.97);
-      }
-      ctx.moveTo(cx + hr * 0.82, cy);
-      ctx.arc(cx, cy, hr * 0.82, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      const g = ctx.createRadialGradient(cx - hr * 0.3, cy - hr * 0.3, hr * 0.1, cx, cy, hr);
-      g.addColorStop(0, `rgba(255,236,200,${0.18 * fd})`);
-      g.addColorStop(0.6, 'rgba(255,236,200,0)');
-      g.addColorStop(1, `rgba(30,18,8,${0.22 * fd})`);
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(cx, cy, hr, 0, Math.PI * 2);
-      ctx.fill();
-      circle(cx, cy, hr * 0.36, `rgba(26,18,10,${0.35 * fd})`);
-      // a hide flap tied back over the door, on the side away from the wind
-      const da = h(id, 61) * Math.PI * 2;
-      ctx.fillStyle = `rgba(90,64,36,${0.8 * Math.max(fd, 0.5)})`;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(da - 0.18) * hr * 0.55, cy + Math.sin(da - 0.18) * hr * 0.55);
-      ctx.lineTo(cx + Math.cos(da - 0.25) * hr * 1.02, cy + Math.sin(da - 0.25) * hr * 1.02);
-      ctx.lineTo(cx + Math.cos(da + 0.25) * hr * 1.02, cy + Math.sin(da + 0.25) * hr * 1.02);
-      ctx.closePath();
-      ctx.fill();
-    }
-    circle(cx, cy, hr * 0.22, '#5a4228');
-    if (fine(s)) circle(cx, cy, hr * 0.14, '#1e150d');
-    ctx.strokeStyle = '#a3814e';
-    ctx.lineWidth = Math.max(1, s * 0.04);
-    ctx.beginPath();
-    ctx.arc(cx, cy, hr * 0.6, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
   // a round roof seen from above (a cone of thatch, boards, slate or lead), lit from the upper left
   function coneThatch(cx, cy, R, seed, s, mat) {
     const fd = matFade(), n = Math.max(8, Math.round((R * 2 * Math.PI) / Math.max(2, s * (mat === 'thatch' ? 0.035 : mat === 'board' ? 0.12 : mat === 'lead' ? 0.16 : 0.1))));
@@ -2826,7 +2659,7 @@ const TribeMap = (() => {
         circle(cx - s * 0.1, cy - s * 0.1, s * 0.12, 'rgba(160,190,220,0.5)');
         rect(cx - s * 0.7, cy - s * 0.08, s * 1.4, s * 0.16, '#6e5236');
         rect(cx + s * 0.18, cy - s * 0.02, s * 0.16, s * 0.22, '#9a7a44');
-        break;
+        return; // (a break here once painted a house over every well)
       }
       case 'shrine': { // a ring of standing stones around a flat altar
         circle(cx, cy, s * 0.9, 'rgba(120,110,90,0.35)');
@@ -3402,7 +3235,7 @@ const TribeMap = (() => {
         return;
       }
     }
-    drawHome(b.style, cx, cy, s, b.id);
+    HomeArt.paint(ctx, { id: b.id, kind: { hide: 'round', mud: 'flat' }[b.style] || 'stone', style: b.style, w: 1, town: false, wing: false, rot: 0, snow: snowNow }, s, !glOn); // a kind with no picture of its own
   }
 
   // Which way a town home faces: towards the nearest street or the square. Worked out once per home and plan.
@@ -3799,107 +3632,6 @@ const TribeMap = (() => {
     }
     return out;
   }
-  // a terraced town home: fills its tile so neighbours join into rows, front wall and door on the street side
-  // a hipped roof seen from above, its four slopes lit from the top left: thatch on a cob or timber house
-  // (combed in courses along the eaves), red tiles in rows on a stone one; the door shows under the front eave
-  function hipRoof(b, w, v, s) {
-    const stone = b.style === 'stone', e = w / 2, r = w * (0.12 + 0.12 * h(b.id, 48));
-    // a stone house is roofed with clay tiles, or (one in four) with grey slate; others with thatch
-    const slate = stone && h(b.id, 61) < 0.25, mat = slate ? 'slate' : stone ? 'tile' : 'thatch', fn = fine(s);
-    const base = slate ? [108, 112, 120] : stone ? (b.id % 2 ? [150, 76, 54] : [132, 70, 52]) : [184, 150, 92];
-    // snow lies on the slopes in winter, still lit and shaded by the way each one faces (thinner on the steep tiles)
-    const sn = Math.min(0.85, snowNow * (stone ? 0.95 : 1.05));
-    const col = (d) => {
-      const c = [base[0] + v + d, base[1] + v * (stone ? 0.5 : 1) + d, base[2] + (stone ? 0 : v) + d * 0.7];
-      if (sn > 0.02) for (let k = 0; k < 3; k++) c[k] = Math.round(mix(c[k], [232, 237, 244][k] + d * 0.6, sn));
-      return `rgb(${c[0]},${c[1]},${c[2]})`;
-    };
-    // the walls just show at the front, with the door
-    rect(-e, e - w * 0.1, w, w * 0.14, stone ? '#8f8b82' : `rgb(${150 + v},${112 + v},${72 + v})`);
-    const dx = -w * 0.08 + (h(b.id, 46) - 0.5) * w * 0.4;
-    if (fn) {
-      // the front wall: a window or two with shutters either side of the door, and the step before it
-      if (stone) stoneCourses(-e, e - w * 0.1, w, w * 0.14, s * 0.55, b.id, 0.8);
-      else {
-        ctx.fillStyle = 'rgba(70,48,26,0.55)'; // timber framing in the daub
-        for (let k = 0; k <= 4; k++) ctx.fillRect(-e + (k * (w - s * 0.03)) / 4, e - w * 0.1, Math.max(1, s * 0.03), w * 0.14);
-      }
-      const n = (b.w || 0) > 0 ? 2 : 1;
-      for (let k = 0; k < n; k++) {
-        const wx = dx < 0 ? w * (0.22 + k * 0.17) : -w * (0.22 + k * 0.17);
-        shutteredWindow(wx, e - w * 0.06, w * 0.07, w * 0.065, b.id + k * 7);
-      }
-      doorStep(dx, e + w * 0.035, w * 0.15, s);
-    }
-    rect(dx, e - w * 0.08, w * 0.15, w * 0.12, '#33241a');
-    const faces = [
-      [[-e, -e], [e, -e], [r, 0], [-r, 0], 16], // back slope, toward the light
-      [[-e, -e], [-r, 0], [-e, e * 0.86], 6], // left
-      [[e, -e], [e, e * 0.86], [r, 0], -12], // right
-      [[-e, e * 0.86], [-r, 0], [r, 0], [e, e * 0.86], -22], // front, in shade
-    ];
-    for (const f of faces) {
-      ctx.fillStyle = col(f[f.length - 1]);
-      ctx.beginPath();
-      for (let k = 0; k < f.length - 1; k++) ctx.lineTo(f[k][0], f[k][1]);
-      ctx.closePath();
-      ctx.fill();
-      if (fn) {
-        const P = f.slice(0, -1), fall = f === faces[0] ? 0 : f === faces[1] ? 3 : f === faces[2] ? 1 : 2;
-        roofFace(P, fall, mat, b.id * 4 + fall, s, 1 - sn * 0.95);
-      }
-    }
-    if (s >= 18 && !fn) {
-      // courses of thatch or rows of tiles, running along the eaves of the back and front slopes
-      ctx.strokeStyle = stone ? 'rgba(70,30,20,0.28)' : 'rgba(90,64,30,0.22)';
-      ctx.lineWidth = Math.max(0.6, s * 0.018);
-      ctx.beginPath();
-      const n = stone ? 5 : 4;
-      for (let k = 1; k < n; k++) {
-        const f = k / n, yb = -e + f * e, xb = e - f * (e - r), yf = e * 0.86 - f * e * 0.86, xf = e - f * (e - r);
-        ctx.moveTo(-xb, yb);
-        ctx.lineTo(xb, yb);
-        ctx.moveTo(-xf, yf);
-        ctx.lineTo(xf, yf);
-      }
-      ctx.stroke();
-    }
-    // the ridge and the hips
-    ctx.strokeStyle = stone ? 'rgba(60,28,20,0.55)' : 'rgba(96,70,36,0.55)';
-    ctx.lineWidth = Math.max(1, s * 0.035);
-    ctx.beginPath();
-    ctx.moveTo(-r, 0);
-    ctx.lineTo(r, 0);
-    for (const [a, c] of [[-e, -e], [-e, e * 0.86]]) {
-      ctx.moveTo(-r, 0);
-      ctx.lineTo(a, c);
-      ctx.moveTo(r, 0);
-      ctx.lineTo(-a, c);
-    }
-    ctx.stroke();
-    if (fn) ridgeCap([[-r, 0, r, 0], [-r, 0, -e, -e], [r, 0, e, -e], [-r, 0, -e, e * 0.86], [r, 0, e, e * 0.86]], mat, s, 1 - sn * 0.95);
-    // a chimney on the ridge where the hearth is (every home whose fire smokes), its flue black with soot
-    if (fn && h(b.id, 47) >= 0.3) chimney((h(b.id, 49) - 0.5) * r * 1.6, 0, w * 0.15, stone, s);
-    else if (h(b.id, 47) > 0.4) rect((h(b.id, 49) - 0.5) * r * 1.6 - w * 0.05, -w * 0.05, w * 0.1, w * 0.1, stone ? '#6e6a62' : '#5a4430');
-  }
-  function drawTownHome(b, cx, cy, s, rot, wing) {
-    // a poor family's cottage is small; a wealthy family's house fills its plot and has a back wing
-    const tier = b.w || 0, w = s * [0.72, 0.94, 0.98][tier], v = Math.round((h(b.id, 43) - 0.5) * 22);
-    ctx.save();
-    ctx.translate(cx, cy);
-    rect(-w / 2 + s * 0.12, -w / 2 + s * 0.16, w, w, 'rgba(0,0,0,0.28)');
-    ctx.rotate(rot);
-    if (wing) {
-      const ww = w * 0.62, wd = w * 0.4;
-      rect(-ww / 2 + s * 0.1, -w / 2 - wd + s * 0.12, ww, wd, 'rgba(0,0,0,0.25)');
-      rect(-ww / 2, -w / 2 - wd, ww, wd + 1, b.style === 'stone' ? `rgb(${120 + v},${64 + v / 2},48)` : `rgb(${176 + v},${136 + v},${90 + v})`);
-      rect(-ww / 2, -w / 2 - wd, ww, Math.max(1, s * 0.05), 'rgba(0,0,0,0.2)');
-    }
-    if (b.style === 'stone' || b.style === 'mud') hipRoof(b, w, v, s);
-    else drawHome('hide', 0, 0, s * 0.62, b.id);
-    ctx.restore();
-  }
-
   // The plot behind a town home: a kitchen garden, or the household's workshop, barn or pen,
   // fenced off from its neighbours' plots. It is drawn turned the way the house faces.
   function drawYard(b, s, t) {
@@ -4275,8 +4007,8 @@ const TribeMap = (() => {
     ctx.save();
     ctx.globalAlpha = Math.min(0.9, snowNow * 1.05);
     ctx.fillStyle = '#eef2f7';
-    const r = s * (b.kind === 'hut' ? 0.6 : b.kind === 'hall' ? 0.9 : 0.65);
-    if (b.kind === 'hut' && b.style === 'hide' || b.kind === 'granary' || b.kind === 'kiln') {
+    const r = s * (b.kind === 'hall' ? 0.9 : 0.65);
+    if (b.kind === 'granary' || b.kind === 'kiln') {
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -4852,41 +4584,34 @@ const TribeMap = (() => {
   // sharpness a little above the zoom, and that picture is stamped down after; it is painted again only
   // when the home, the snow on it or the zoom step changes.
   const homePics = new Map();
-  let homePicFrame = 0, homePicBytes = 0;
+  let homePicFrame = 0, homePicBytes = 0, homePicMs = 0; // homePicMs: spent painting homes this frame
   const HOME_PIC_BYTES = 48e6, HOME_STEP = Math.pow(2, 0.25);
-  function homePic(b, f, s) {
-    const snowQ = Math.round(snowNow * 12) / 12;
+  // what HomeArt needs to know to paint a home: its kind follows what its people have learned
+  function homeLook(b, f) {
+    const st = snap.settlements[b.settle - 1], w = b.w || 0;
+    let state;
+    if (!b.built) state = b.progress < 0.05 && (b.burnt || b.fell) ? (b.burnt ? 'burnt' : 'fell') : Math.round(b.progress * 16) / 16;
+    return { id: b.id, kind: HomeArt.kindOf(b, !!f.town, (id) => !!st && knows(st.clan, id)), style: b.style, w, town: !!f.town, wing: !!f.wing, rot: f.r, snow: Math.round(snowNow * 12) / 12, state };
+  }
+  function homePic(b, s, o) {
     const sq = Math.pow(HOME_STEP, Math.ceil(Math.log(s * dpr) / Math.log(HOME_STEP))); // device pixels a tile, a step up
-    const key = b.kind + '|' + b.style + '|' + (b.w || 0) + '|' + (f.town ? 1 : 0) + '|' + f.r.toFixed(3) + '|' + (f.wing ? 1 : 0) + '|' + snowQ + '|' + sq.toFixed(2) + '|' + (glOn ? 1 : 0);
+    const key = `${o.kind}|${o.w}|${o.town ? 1 : 0}|${o.rot.toFixed(3)}|${o.wing ? 1 : 0}|${o.snow}|${o.state}|${glOn ? 1 : 0}`;
     let e = homePics.get(b.id);
-    if (!e || e.key !== key) {
+    // while the view is zoomed, a home keeps the picture it has, a little soft, until there is time to paint it afresh
+    if (!e || e.key !== key || (e.sq !== sq && homePicMs < 6)) {
+      const t0 = performance.now();
       const R = 1.25; // tiles from the middle to the picture's edge (the house, its back wing and shadow)
       const n = Math.max(4, Math.ceil(sq * R * 2));
       if (e) homePicBytes -= e.c.width * e.c.height * 4;
       const c = e && e.c.width === n ? e.c : document.createElement('canvas');
       c.width = c.height = n;
-      const g = c.getContext('2d'), keep = ctx, keepSnow = snowNow;
-      g.clearRect(0, 0, n, n);
+      const g = c.getContext('2d');
       g.setTransform(1, 0, 0, 1, n / 2, n / 2);
-      ctx = g;
-      snowNow = snowQ;
-      noBaked = glOn;
-      painting = true;
-      try {
-        if (f.town) drawTownHome(b, 0, 0, sq, f.r, f.wing);
-        else {
-          drawHome(b.style, 0, 0, sq, b.id);
-          roofSnow(b, 0, 0, sq);
-        }
-      } finally {
-        ctx = keep;
-        snowNow = keepSnow;
-        noBaked = false;
-        painting = false;
-      }
+      HomeArt.paint(g, o, sq, !glOn);
       e = { key, c, sq, R: n / 2 / sq, ver: (e ? e.ver : 0) + 1 };
       homePics.set(b.id, e);
       homePicBytes += n * n * 4;
+      homePicMs += performance.now() - t0;
     }
     e.used = homePicFrame;
     return e;
@@ -4934,6 +4659,7 @@ const TribeMap = (() => {
   // forget the pictures of homes not seen for longest, past the budget
   function trimHomePics() {
     homePicFrame++;
+    homePicMs = 0;
     if (homePicBytes <= HOME_PIC_BYTES) return;
     const old = [...homePics].sort((a, b) => a[1].used - b[1].used);
     for (const [k, e] of old) {
@@ -4950,6 +4676,24 @@ const TribeMap = (() => {
     const f = fit.at.get(b.id) || { x: b.x + 0.5, y: b.y + 0.5, r: 0, k: 1, kb: 1, box: [0.5, 0.5, 0, 0] };
     const cx = sx(f.x), cy = sy(f.y);
     const hx = f.box[0] * f.kb * s, hy = f.box[1] * f.kb * s, ox = f.box[2] * f.kb * s, oy = f.box[3] * f.kb * s;
+    if (b.kind === 'hut') {
+      // a home, one being built, or what is left of one: painted once, then stamped
+      const o = homeLook(b, f), e = homePic(b, s, o), r = e.R * s * f.k, up = o.state;
+      if (b.fire) ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2); // under its flames, which are drawn later
+      else stampPic(e, cx - r, cy - r, r * 2, r * 2);
+      if (up === 'burnt' && Math.sin(t * 2 + b.id) > 0.3) circle(cx + (h(b.id, 64) - 0.5) * hx, cy + (h(b.id, 65) - 0.5) * hy, Math.max(0.8, s * 0.06), 'rgba(255,120,40,0.8)'); // embers
+      const tall = up === undefined ? HomeArt.TALL[o.kind] : up > 0.3 ? HomeArt.TALL[o.kind] * Math.min(1, up) * 0.8 : 0;
+      if (tall) maskStamp((m) => {
+        m.save();
+        m.translate(cx, cy);
+        m.scale(s * f.k, s * f.k);
+        m.rotate(f.r);
+        HomeArt.plan(m, o);
+        m.fill();
+        m.restore();
+      }, tall);
+      return;
+    }
     if (!b.built && b.burnt && b.progress < 0.05) {
       // burnt out: blackened ground, charred posts and ash
       const r = Math.min(hx, hy);
@@ -4989,8 +4733,7 @@ const TribeMap = (() => {
       ctx.lineWidth = Math.max(1, s * 0.08);
       ctx.setLineDash([Math.max(2, s * 0.15), Math.max(2, s * 0.15)]);
       ctx.beginPath();
-      if (b.kind === 'hut' && b.style === 'hide') ctx.arc(0, 0, Math.min(hx, hy) * 0.95, 0, Math.PI * 2);
-      else ctx.rect(-hx * 0.95, -hy * 0.95, hx * 1.9, hy * 1.9);
+      ctx.rect(-hx * 0.95, -hy * 0.95, hx * 1.9, hy * 1.9);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = 'rgba(160,122,74,0.5)';
@@ -5001,22 +4744,10 @@ const TribeMap = (() => {
       ctx.restore();
       return;
     }
-    if ((f.town || b.kind === 'hut') && !window.__noHomePics) {
-      const e = homePic(b, f, s), r = e.R * s * f.k;
-      if (b.fire) ctx.drawImage(e.c, cx - r, cy - r, r * 2, r * 2); // under its flames, which are drawn later
-      else stampPic(e, cx - r, cy - r, r * 2, r * 2);
-      maskStamp((m) => m.drawImage(e.c, cx - r, cy - r, r * 2, r * 2), f.town ? (b.w === 2 ? 0.75 : 0.6) : b.style === 'hide' ? 0.4 : 0.5);
-      return;
-    }
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(f.k, f.k);
-    if (f.town) drawTownHome(b, 0, 0, s, f.r, f.wing);
-    else if (b.kind === 'hut') {
-      // size follows the household's wealth (set in fitSettlement, with a little jitter so a village does not look stamped out)
-      drawHome(b.style, 0, 0, s, b.id);
-      roofSnow(b, 0, 0, s);
-    } else {
+    { // a public building
       if (b.holy >= 20) {
         // a holy place known far and wide: a soft light about it
         const R = s * (1.4 + Math.min(1.6, b.holy / 40)), g = ctx.createRadialGradient(0, 0, s * 0.3, 0, 0, R);
@@ -5681,6 +5412,12 @@ const TribeMap = (() => {
       if (!home && !work) continue;
       if (home && h(b.id, 47) < 0.3) continue; // not every home has its fire lit
       const f = fit.at.get(b.id), x = (f ? f.x : b.x + 0.5) + (h(b.id, 49) - 0.5) * 0.4, y = (f ? f.y : b.y + 0.5) - 0.25;
+      if (b.kind === 'hut' && f) {
+        // out of its own chimney or smoke hole, whichever way the house is turned
+        const [a, c] = HomeArt.flueOf(homeLook(b, f)), C = Math.cos(f.r), Z = Math.sin(f.r);
+        add(f.x + (a * C - c * Z) * f.k, f.y + (a * Z + c * C) * f.k, 1, 0.5 * cold * (0.6 + h(b.id, 48) * 0.8));
+        continue;
+      }
       if (work) add(x, y, 2, 0.9);
       else add(x, y, 1, (b.kind === 'hall' ? 0.8 : 0.5) * cold * (0.6 + h(b.id, 48) * 0.8));
     }
@@ -8897,26 +8634,29 @@ const TribeMap = (() => {
   }
 
   // a herders' camp: round felt tents in a loose ring, each with its smoke hole, and a horse line
+  function yurtsOf(st, s) {
+    const out = [];
+    if (s < 3 || !st.steppe || !st.pop) return out;
+    if (sx(st.x) < -s * 8 || sy(st.y) < -s * 8 || sx(st.x) > W + s * 8 || sy(st.y) > H + s * 8) return out;
+    const n = Math.min(14, 3 + Math.floor(st.pop / 5));
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + h(st.id, k) * 0.5, d = 1.6 + h(k, st.id * 3) * 1.4;
+      out.push([sx(st.x + Math.cos(a) * d), sy(st.y + Math.sin(a) * d * 0.85), s * (0.42 + 0.12 * h(k, 7)), st.id * 97 + k]);
+    }
+    return out;
+  }
+  // how tall they stand, for their shadows (every frame, while the tents themselves are only drawn when something moves)
+  function yurtShadows(s) {
+    for (const st of snap.settlements) for (const [x, y, r] of yurtsOf(st, s)) maskStamp((m) => { m.beginPath(); m.arc(x, y, r, 0, Math.PI * 2); m.fill(); }, HomeArt.TALL.yurt);
+  }
   function drawYurts(s) {
-    if (s < 3) return;
     for (const st of snap.settlements) {
-      if (!st.steppe || !st.pop) continue;
-      const n = Math.min(14, 3 + Math.floor(st.pop / 5));
-      if (sx(st.x) < -s * 8 || sy(st.y) < -s * 8 || sx(st.x) > W + s * 8 || sy(st.y) > H + s * 8) continue;
-      for (let k = 0; k < n; k++) {
-        const a = (k / n) * Math.PI * 2 + h(st.id, k) * 0.5, d = 1.6 + h(k, st.id * 3) * 1.4;
-        const x = sx(st.x + Math.cos(a) * d), y = sy(st.y + Math.sin(a) * d * 0.85), r = s * (0.42 + 0.12 * h(k, 7));
-        circle(x + r * 0.25, y + r * 0.35, r * 1.05, 'rgba(0,0,0,0.25)');
-        circle(x, y, r, '#e9e1cf');
-        circle(x, y, r * 0.78, '#d8ceb8');
-        circle(x, y, r * 0.22, '#5a4a3a');
-        if (s >= 8) {
-          ctx.strokeStyle = 'rgba(120,60,40,0.7)';
-          ctx.lineWidth = Math.max(1, s * 0.05);
-          ctx.beginPath();
-          ctx.arc(x, y, r * 0.95, 0, Math.PI * 2);
-          ctx.stroke();
-        }
+      const tents = yurtsOf(st, s);
+      if (!tents.length) continue;
+      for (const [x, y, r, id] of tents) {
+        const e = homePic({ id: `yurt${id}` }, s, { id, kind: 'yurt', style: 'hide', w: 0, town: false, wing: false, rot: 0, snow: Math.round(snowNow * 12) / 12 });
+        const R = e.R * r * 2; // painted half a tile round, shown r
+        ctx.drawImage(e.c, x - R, y - R, R * 2, R * 2);
       }
       // horses tethered on a line
       if (s >= 6) rect(sx(st.x - 2.5), sy(st.y + 1.98), s * 0.62 * Math.min(6, 1 + Math.floor(st.pop / 10)), Math.max(1, s * 0.05), '#8a6a42');
@@ -10247,6 +9987,7 @@ const TribeMap = (() => {
       ensureFit();
       for (const b of snap.buildings) if (b.yard) drawYard(b, s, t);
       for (const b of snap.buildings) drawHut(b, s, t);
+      yurtShadows(s);
       drawWalls(s, t, false);
       trimHomePics();
       for (const st of snap.settlements) if (st.pop) drawFire(st, s, t, snap.night);
